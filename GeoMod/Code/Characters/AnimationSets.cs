@@ -101,17 +101,11 @@ public sealed class AnimationSets
 	/// <param name="exists">Whether the game has an animation's file.</param>
 	public List<Clip> Clips( string name, Func<string, bool> exists )
 	{
-		// Its own entries, then those of the sets it comes from
-		var sets = new List<Set>();
 		var entries = new List<Entry>();
-		for ( var set = Find( name ); set is not null && !sets.Contains( set ); set = set.Parent.Length > 0 ? Find( set.Parent + ".xtbl" ) : null )
+		foreach ( var entry in Entries( name ) )
 		{
-			sets.Add( set );
-			foreach ( var entry in set.Entries )
-			{
-				var file = exists( entry.File ) ? entry.File : Blended( entry );
-				if ( file is not null && exists( file ) ) entries.Add( entry with { File = file } );
-			}
+			var file = exists( entry.File ) ? entry.File : Blended( entry );
+			if ( file is not null && exists( file ) ) entries.Add( entry with { File = file } );
 		}
 
 		var clips = new List<Clip>();
@@ -134,6 +128,103 @@ public sealed class AnimationSets
 				clips.Add( new Clip( Table.WithoutEnding( entry.File ), entry.File, entry.IsState, entry.Mirrored, entry.File ) );
 		return clips;
 	}
+
+	/// <summary>A set's own entries, then those of the sets it comes from.</summary>
+	List<Entry> Entries( string name )
+	{
+		var sets = new List<Set>();
+		var entries = new List<Entry>();
+		for ( var set = Find( name ); set is not null && !sets.Contains( set ); set = set.Parent.Length > 0 ? Find( set.Parent + ".xtbl" ) : null )
+		{
+			sets.Add( set );
+			entries.AddRange( set.Entries );
+		}
+		return entries;
+	}
+
+	/// <summary>
+	/// What a set has for a kind of weapon, and for none where it has nothing for that, for game code to blend by; empty if it has nothing. A line each,
+	/// its parts with tabs between:
+	///   state or action, its name, its clip or blend, 1 if left and right change places
+	///   blend, its name, its input's low and high, how fast that changes a second; then for each clip of it
+	///   part, the clip, how many seconds its share takes to change, and the points of the input:share curve
+	///   feet, a clip, the frames (at 30 a second) the left foot and the right first come down; -1: never
+	///   step, a clip, the frame a foot comes down (each time of each), 1 for the left one
+	///   sound, a clip, the frame it starts, the sound, 1 if it goes on until the clip is over
+	/// </summary>
+	public string Listing( string name, string group, Func<string, bool> exists )
+	{
+		var lines = new List<string>();
+		var known = new HashSet<string>();
+		var clips = new List<string>();
+		var entries = Entries( name );
+		foreach ( var from in new[] { group, "default" } )
+			foreach ( var entry in entries )
+			{
+				var file = Table.WithoutEnding( entry.File );
+				bool clip = exists( entry.File );
+				var kind = entry.IsState ? "state" : "action";
+				if ( entry.Group != from || !clip && !_blends.ContainsKey( file ) || !known.Add( kind + entry.Id ) ) continue;
+				lines.Add( string.Join( '\t', kind, entry.Id, file, entry.Mirrored ? 1 : 0 ) );
+				if ( clip )
+				{
+					clips.Add( file );
+					continue;
+				}
+				if ( !known.Add( file ) ) continue;
+				var blend = _blends[file];
+				lines.Add( string.Join( '\t', "blend", file, Table.First( blend, "Control_input_low" ), Table.First( blend, "Control_input_high" ), Table.First( blend, "Ramp_speed" ) ) );
+				foreach ( var state in Table.Elements( blend, "State" ) )
+				{
+					var part = Table.WithoutEnding( Table.First( state, "Filename" ) );
+					if ( !exists( part + ".anim_pc" ) ) continue;
+					clips.Add( part );
+					var points = Table.Elements( state, "Control_point" ).Select( x => $"{Table.First( x, "Range" )}:{Table.First( x, "Value" )}" );
+					lines.Add( $"part\t{part}\t{Table.First( state, "Blend_time" )}\t{string.Join( '\t', points )}" );
+				}
+			}
+		foreach ( var clip in clips.Distinct() )
+		{
+			if ( !Feet.TryGetValue( clip, out var feet ) ) continue;
+			if ( feet.Left >= 0 || feet.Right >= 0 ) lines.Add( $"feet\t{clip}\t{feet.Left}\t{feet.Right}" );
+			foreach ( var (frame, left) in feet.Steps ) lines.Add( $"step\t{clip}\t{frame}\t{(left ? 1 : 0)}" );
+			foreach ( var (frame, sound, loops) in feet.Sounds ) lines.Add( $"sound\t{clip}\t{frame}\t{sound}\t{(loops ? 1 : 0)}" );
+		}
+		return string.Join( '\n', lines );
+	}
+
+	/// <summary>What a clip has at some of its frames: when its feet come down, and the sounds it makes.</summary>
+	sealed record Timing( int Left, int Right, List<(int Frame, bool Left)> Steps, List<(int Frame, string Sound, bool Loops)> Sounds );
+
+	Dictionary<string, Timing> Feet
+	{
+		get
+		{
+			if ( _feet is not null ) return _feet;
+			_feet = new();
+			foreach ( var file in Table.Elements( Table.Rows( _read( "anim_files.xtbl" ) ), "Anim_file" ) )
+			{
+				int left = -1, right = -1;
+				var steps = new List<(int, bool)>();
+				var sounds = new List<(int, string, bool)>();
+				foreach ( var trigger in Table.Elements( file, "Trigger" ) )
+				{
+					if ( !int.TryParse( Table.First( trigger, "Frame" ), out int frame ) ) continue;
+					var what = Table.First( trigger, "Name" ).ToLowerInvariant();
+					if ( what is "left-foot" or "right-foot" ) steps.Add( (frame, what == "left-foot") );
+					if ( what == "left-foot" && left < 0 ) left = frame;
+					if ( what == "right-foot" && right < 0 ) right = frame;
+				}
+				foreach ( var sound in Table.Elements( Table.First( file, "Sounds" ), "Sound" ) )
+					if ( int.TryParse( Table.First( sound, "Frame" ), out int frame ) && Table.First( sound, "Foley" ) is { Length: > 0 } foley )
+						sounds.Add( (frame, foley.ToLowerInvariant(), Table.First( sound, "Looping" ).Equals( "true", StringComparison.OrdinalIgnoreCase )) );
+				if ( steps.Count > 0 || sounds.Count > 0 ) _feet.TryAdd( Table.WithoutEnding( Table.First( file, "Filename" ) ), new Timing( left, right, steps, sounds ) );
+			}
+			return _feet;
+		}
+	}
+
+	Dictionary<string, Timing> _feet;
 
 	/// <summary>
 	/// The file played most by an entry that names a blend of several instead, or null: at the speed the entry is for, or on the flat for those blended by

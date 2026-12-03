@@ -9,8 +9,8 @@ namespace GeoMod.Characters;
 /// how far the whole character moves.
 /// </summary>
 /// <remarks>
-/// 0x05 flags (0x02 wide times, 0x10 an 8-byte extension, 0x20 scale keys, 0x40 weight curves, 0x80 wide counts), 0x06 frames, 0x0A bones
-/// animated, 0x0B the skeleton's, 0x1C the movement, 0x28 the list of bones (0: all of them), 0x2C the root track. Then the weights, and a block a
+/// 0x05 flags (0x02 wide times, 0x10 an 8-byte extension, 0x20 scale keys, 0x40 weight curves, 0x80 wide counts), 0x06 frames, 0x08 frames (at 30 a
+/// second) to blend in and 0x09 out, 0x0A bones animated, 0x0B the skeleton's, 0x1C the movement, 0x28 the list of bones (0: all of them), 0x2C the root track. Then the weights, and a block a
 /// bone: rotation and position (and scale) key counts, rotation runs (4 bytes; 5 in Guerrilla) and keys (3 bytes; 4) and times, position runs (8) and keys (3) and
 /// times, scale keys and times.
 /// </remarks>
@@ -70,6 +70,9 @@ public sealed class Animation
 
 	public int Frames { get; }
 	public int SkeletonBones { get; }
+	/// <summary>How many seconds it takes to blend in over what else is played, and out.</summary>
+	public float BlendIn { get; }
+	public float BlendOut { get; }
 	/// <summary>How far the character moves over the clip.</summary>
 	public Vec3 Movement { get; }
 	public List<Track> Tracks { get; } = new();
@@ -87,6 +90,8 @@ public sealed class Animation
 		if ( Bytes.U32( _d, 0 ) != 0x4D494E41 || Bytes.U8( _d, 4 ) != 10 ) throw new InvalidDataException( "not an animation (version 10)" );
 		_flags = Bytes.U8( _d, 5 );
 		Frames = Bytes.U16( _d, 6 );
+		BlendIn = Bytes.U8( _d, 8 ) / 30f;
+		BlendOut = Bytes.U8( _d, 9 ) / 30f;
 		int animated = Bytes.U8( _d, 0x0A );
 		SkeletonBones = Bytes.U8( _d, 0x0B );
 		Movement = new Vec3( Bytes.F32( _d, 0x1C ), Bytes.F32( _d, 0x20 ), Bytes.F32( _d, 0x24 ) );

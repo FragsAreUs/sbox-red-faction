@@ -8,7 +8,7 @@ namespace GeoMod.Guerrilla;
 /// <remarks>
 /// +0x04 a checksum, its size, its buffers' size; +0x10 submeshes, their table, vertices; +0x1C vertex size, format, UV sets; +0x20 where vertices are,
 /// indices, where they are; +0x2C index size, topology (0 strips). The submeshes (44 bytes, how many render blocks first), then the render
-/// blocks (20 bytes: material, first index, indices).
+/// blocks (20 bytes: material, first index, indices). Where things are is as <see cref="MeshBuffers"/> says.
 /// </remarks>
 public sealed class MeshBlock
 {
@@ -42,12 +42,12 @@ public sealed class MeshBlock
 	}
 
 	/// <summary>Where a vertex is in its buffers.</summary>
-	public int VertexAt( int vertex ) => _data + Bytes.I32( _c, _at + 0x20 ) + vertex * VertexSize;
+	public int VertexAt( int vertex ) => MeshBuffers.VertexAt( _data, 2, Bytes.I32( _c, _at + 0x24 ) ) + vertex * VertexSize;
 
 	/// <summary>Each render block's material and triangles, the other way round from the game's: s&amp;box's front is anticlockwise.</summary>
 	public List<(int Material, List<int> Triangles)> Parts()
 	{
-		int submeshes = Bytes.I32( _c, _at + 0x10 ), table = _at + Bytes.I32( _c, _at + 0x14 ), indices = _data + Bytes.I32( _c, _at + 0x28 ), blocks = 0;
+		int submeshes = Bytes.I32( _c, _at + 0x10 ), table = MeshBuffers.TableAt( _at ), indices = MeshBuffers.IndexAt( _data ), blocks = 0;
 		for ( int s = 0; s < submeshes; s++ ) blocks += Bytes.I32( _c, table + s * SubmeshSize );
 		var parts = new List<(int, List<int>)>();
 		for ( int k = 0; k < blocks; k++ )

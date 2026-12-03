@@ -6,10 +6,13 @@ namespace GeoMod.Guerrilla;
 
 /// <summary>
 /// A zone of the campaign map for game code: mount://rfg/zones/&lt;zone&gt;.zone. Little-endian, in s&amp;box's inches and axes, in the world:
-///   "RFGZ", version 2, samples across its heights (0: it has none, as the scenery round the map), the step between them, its corner (3: lowest x and y; z 0)
+///   "RFGZ", version 3, samples across its heights (0: it has none, as the scenery round the map), the step between them, its corner (3: lowest x and y; z 0)
 ///   the heights, row by row along y, each row along x (float)
 ///   how many things it places; for each: 0 building or prop / 1 rock, its uid, its name (length, bytes), position (3), forward (3), up (3), flags
 ///     (1 a loose prop, 2 it lies loose from the start, 4 people push it), and a loose prop's kilograms, friction, bounce, and damping of moving and turning
+///   its wind's least and most speed in miles an hour; what its ground is made of for sounds and effects: the materials (length, bytes each), then
+///     512 rows along Guerrilla's z of 512 along its x from the corner with the lowest of both, a metre each, two bits for the material's number, the first lowest;
+///     with no materials there are no rows
 /// Its ground near by is mount://rfg/ground/&lt;zone&gt;_n.vmdl, n from 0 to 8 (column + 3 rows, from Guerrilla's lowest x and z), and far off
 /// &lt;zone&gt;.vmdl, or &lt;zone&gt;.vmdl/far_n.vmdl for a ninth of it; all of them stand at its corner.
 /// </summary>
@@ -26,17 +29,24 @@ public class ZoneLoader : ResourceLoader<GuerrillaMount>
 		void F( float value ) => bytes.AddRange( BitConverter.GetBytes( value ) );
 		void V( Vector3 v ) { F( v.x ); F( v.y ); F( v.z ); }
 
+		Host.ReadTexturesAhead( _zone );
 		var ground = Host.ReadGround( _zone );
 		I( 0x5A474652 );
-		I( 2 );
+		I( 3 );
 		I( ground.Samples );
 		F( ground.Step );
 		V( ground.Corner );
 		foreach ( float height in ground.Heights ) F( height );
 
 		var things = new List<Placement>();
-		if ( Host.ReadFile( _zone + ".rfgzone_pc" ) is { } file ) things.AddRange( ZoneFile.Read( file ) );
-		if ( Host.ReadFile( _zone + ".cterrain_pc" ) is { } terrain ) things.AddRange( TerrainFile.Rocks( terrain ) );
+		var (least, most) = (ZoneFile.LeastWind, ZoneFile.MostWind);
+		if ( Host.ReadFile( _zone + ".rfgzone_pc" ) is { } file )
+		{
+			things.AddRange( ZoneFile.Read( file ) );
+			(least, most) = ZoneFile.Wind( file );
+		}
+		var terrain = Host.ReadFile( _zone + ".cterrain_pc" );
+		if ( terrain is not null ) things.AddRange( TerrainFile.Rocks( terrain ) );
 		things.RemoveAll( x => !Host.HasFile( x.File ) );
 		I( things.Count );
 		foreach ( var thing in things )
@@ -62,6 +72,18 @@ public class ZoneLoader : ResourceLoader<GuerrillaMount>
 			F( prop.Damping );
 			F( prop.TurnDamping );
 		}
+
+		F( least );
+		F( most );
+		var (cells, made) = terrain is null ? (null, null) : TerrainFile.LayerMap( terrain );
+		I( cells is null ? 0 : made.Count );
+		if ( cells is null ) return bytes.ToArray();
+		foreach ( var material in made )
+		{
+			I( material.Length );
+			bytes.AddRange( Encoding.ASCII.GetBytes( material ) );
+		}
+		bytes.AddRange( cells );
 		return bytes.ToArray();
 	}
 }

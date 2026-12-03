@@ -16,10 +16,13 @@ namespace GeoMod.Characters;
 /// where they are; +0x48 index size, topology, blocks; +0x4C the bone palettes' size, +0x54 how many, +0x5C the palettes, then each's size and start.
 /// Guerrilla (4 and 6): 0x1C detail levels, 0x20 each's submesh; 0x24 of a .csmesh_pc: its tags. Mesh block: +0x10 submeshes, their table, vertices;
 /// +0x1C vertex size, format, UV sets; +0x20 vertices, indices, where they are; +0x2C index size, topology, blocks. The vertices' bones are the
-/// skeleton's own.
+/// skeleton's own. Re-Mars-tered's header is as <see cref="MeshBuffers.HeaderAt"/> says, its vertex formats are for each number of UV sets.
 /// </remarks>
 public sealed class CharacterFile
 {
+	/// <summary>What one of Guerrilla's .csmesh_pc starts with.</summary>
+	const uint RigidMagic = 0xC0FFEE11;
+
 	public sealed record Part( int Material, List<int> Triangles );
 
 	public Vec3[] Positions { get; }
@@ -35,18 +38,30 @@ public sealed class CharacterFile
 	public List<List<Part>> Submeshes { get; } = new();
 	public List<GameMaterial> Materials { get; }
 
+	/// <summary>Whether a mesh file is Re-Mars-tered's, whose headers are longer: version 5 of a .csmesh_pc, 4 of a .ccmesh_pc. Armageddon's mesh blocks tell theirs.</summary>
+	static bool IsRemastered( byte[] c ) => Bytes.I32( c, Bytes.I32( c, 0x08 ) ) != 9 && Bytes.I32( c, 4 ) == (Bytes.U32( c, 0 ) == RigidMagic ? 5 : 4);
+
 	/// <param name="rig">Its skeleton. Only Armageddon's meshes need one.</param>
 	public CharacterFile( byte[] c, byte[] g, Rig rig )
 	{
 		int m = Bytes.I32( c, 0x08 ), version = Bytes.I32( c, m );
 		if ( version is not (9 or 4 or 6) ) throw new InvalidDataException( $"mesh block version {version}" );
-		bool guerrilla = version != 9;
+		bool guerrilla = version != 9, remastered = IsRemastered( c );
 		int counts = m + (guerrilla ? 0x10 : 0x14), layout = m + (guerrilla ? 0x1C : 0x20), buffers = m + (guerrilla ? 0x20 : 0x3C), shape = m + (guerrilla ? 0x2C : 0x48);
 		int submeshes = Count( Bytes.I32( c, counts ), 10_000 ), table = m + Bytes.I32( c, counts + 4 ), vertices = Count( Bytes.I32( c, counts + 8 ), 10_000_000 );
 		int size = Bytes.U8( c, layout ), format = Bytes.U8( c, layout + 1 ), uvSets = Bytes.U8( c, layout + 2 );
 		int vertexAt = Bytes.I32( c, buffers ), indices = Count( Bytes.I32( c, buffers + 4 ), 30_000_000 ), indexAt = Bytes.I32( c, buffers + 8 );
 		int indexSize = Bytes.U8( c, shape ), topology = Bytes.U8( c, shape + 1 ), blocks = Bytes.U16( c, shape + 2 );
-		int submeshSize = guerrilla ? 44 : 48, blockAt = table + submeshes * submeshSize;
+		int submeshSize = guerrilla ? 44 : 48;
+		if ( guerrilla )
+		{
+			table = MeshBuffers.TableAt( m );
+			indexAt = MeshBuffers.IndexAt( 0 );
+			vertexAt = MeshBuffers.VertexAt( 0, indexSize, indices );
+			// Re-Mars-tered's formats are for each number of UV sets
+			if ( format > 30 ) format = (format - 31) & 3;
+		}
+		int blockAt = table + submeshes * submeshSize;
 		// The block ends with its checksum
 		if ( Bytes.I32( c, guerrilla ? blockAt + blocks * 20 : m + Bytes.I32( c, m + 8 ) - 4 ) != Bytes.I32( c, m + 4 ) )
 			throw new InvalidDataException( "the mesh block doesn't end with its checksum" );
@@ -123,8 +138,8 @@ public sealed class CharacterFile
 		if ( guerrilla && rig is not null && bends && numbers.Where( ( n, i ) => Weights[i] > 0 && n >= rig.Bones.Count ).Any() )
 			throw new InvalidDataException( "it is for another skeleton" );
 
-		Materials = GameMaterial.Read( c, Bytes.I32( c, 0x10 ), Bytes.I32( c, 0x14 ), Bytes.I32( c, 0x18 ), guerrilla ? 0x20 : 0x24 );
-		Parts = guerrilla ? new() { (Bytes.I32( c, Bytes.I32( c, 0x20 ) ), 0) } : ReadParts( c );
+		Materials = GameMaterial.ReadMesh( c, guerrilla ? 0x20 : 0x24, remastered );
+		Parts = guerrilla ? new() { (Bytes.I32( c, Bytes.I32( c, MeshBuffers.HeaderAt( 4, remastered ) ) ), 0) } : ReadParts( c );
 		if ( Parts.Any( x => x.Submesh < 0 || x.Submesh >= submeshes ) ) throw new InvalidDataException( "a detail level has a submesh there isn't" );
 	}
 
@@ -151,7 +166,7 @@ public sealed class CharacterFile
 	public static Dictionary<uint, RigTag> ReadTags( byte[] c )
 	{
 		var tags = new Dictionary<uint, RigTag>();
-		int at = Bytes.I32( c, 0x24 ), count = Count( Bytes.I32( c, at ), 1024 );
+		int at = Bytes.I32( c, MeshBuffers.HeaderAt( 5, IsRemastered( c ) ) ), count = Count( Bytes.I32( c, at ), 1024 );
 		Vec3 V( int o ) => new( Bytes.F32( c, o ), Bytes.F32( c, o + 4 ), Bytes.F32( c, o + 8 ) );
 		for ( int i = 0, t = at + 4; i < count; i++, t += 52 )
 			tags.TryAdd( Bytes.U32( c, t ), new RigTag( "", 0, V( t + 4 ), V( t + 16 ), V( t + 28 ), V( t + 40 ) ) );
@@ -159,7 +174,7 @@ public sealed class CharacterFile
 	}
 
 	/// <summary>
-	/// Gives one of Guerrilla's heads a face (.morph_pc, version 2, format 1: what its first target moves).
+	/// Gives one of Guerrilla's heads a face (.morph_pc, version 2, Re-Mars-tered's 3, format 1: what its first target moves).
 	/// </summary>
 	/// <remarks>
 	/// 0x0C targets; 0x14 one each, 36 bytes: name, vertices, the most a position moves, the most a normal bends. Then, from a multiple of 16, 12 bytes
@@ -168,7 +183,7 @@ public sealed class CharacterFile
 	public void Shape( byte[] morph )
 	{
 		const int header = 0x14, targetSize = 0x24, moveSize = 12;
-		if ( Bytes.U32( morph, 0 ) != 0x0BADBEEF || Bytes.I32( morph, 4 ) != 2 || Bytes.I32( morph, 8 ) != 1 ) throw new InvalidDataException( "not a morph (version 2, format 1)" );
+		if ( Bytes.U32( morph, 0 ) != 0x0BADBEEF || Bytes.I32( morph, 4 ) is not (2 or 3) || Bytes.I32( morph, 8 ) != 1 ) throw new InvalidDataException( "not a morph (version 2 or 3, format 1)" );
 		int targets = Count( Bytes.I32( morph, 0x0C ), 1024 ), moves = targets > 0 ? Count( Bytes.I32( morph, header + 4 ), 1_000_000 ) : 0;
 		Vec3 V( int o ) => new( Bytes.F32( morph, o ), Bytes.F32( morph, o + 4 ), Bytes.F32( morph, o + 8 ) );
 		Vec3 most = V( header + 8 ), bend = V( header + 20 );

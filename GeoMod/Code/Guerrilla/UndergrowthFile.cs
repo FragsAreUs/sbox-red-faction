@@ -183,13 +183,13 @@ public sealed class UndergrowthFile
 	}
 }
 
-/// <summary>A mesh of Guerrilla's undergrowth (.cfmesh_pc version 4): a few parts, each drawn up to a distance of its own.</summary>
+/// <summary>A mesh of Guerrilla's undergrowth (.cfmesh_pc version 4, Re-Mars-tered's 5, whose vertices have no tangent): a few parts, each drawn up to a distance of its own.</summary>
 public sealed class FoliageMesh
 {
 	/// <summary>A part, and where it starts fading out and is gone, in metres.</summary>
 	public sealed record Part( int Material, List<int> Triangles, float FadeFrom, float FadeTo );
 
-	const int Block = 0x40, VertexSize = 24;
+	const int Block = 0x40, SubmeshSize = 44, BlockSize = 20;
 
 	public Vec3[] Positions { get; }
 	public Vec3[] Normals { get; }
@@ -199,35 +199,38 @@ public sealed class FoliageMesh
 
 	public FoliageMesh( byte[] c )
 	{
-		if ( Bytes.I32( c, 4 ) != 4 || Bytes.I32( c, Block ) != 5 ) throw new InvalidDataException( "not a foliage mesh (version 4)" );
-		int submeshes = Bytes.I32( c, Block + 8 ), table = Block + Bytes.I32( c, Block + 0x0C ), vertices = Bytes.I32( c, Block + 0x10 );
-		int vertexAt = Block + 0x40 + Bytes.I32( c, Block + 0x18 ), indices = Bytes.I32( c, Block + 0x1C ), indexAt = Block + 0x40 + Bytes.I32( c, Block + 0x20 );
-		if ( Bytes.U8( c, Block + 0x14 ) != VertexSize || Bytes.U8( c, Block + 0x24 ) != 2 || Bytes.U8( c, Block + 0x25 ) != 1 || submeshes is < 0 or > 256 || vertices is < 0 or > 65536 )
+		if ( Bytes.I32( c, 4 ) is not (4 or 5) || Bytes.I32( c, Block ) != 5 ) throw new InvalidDataException( "not a foliage mesh (version 4 or 5)" );
+		bool remastered = Bytes.I32( c, 4 ) == 5;
+		int submeshes = Bytes.I32( c, Block + 8 ), table = MeshBuffers.TableAt( Block ), vertices = Bytes.I32( c, Block + 0x10 ), indices = Bytes.I32( c, Block + 0x1C );
+		int vertexSize = Bytes.U8( c, Block + 0x14 ), uvAt = vertexSize - 4 * Bytes.U8( c, Block + 0x16 );
+		if ( vertexSize != (remastered ? 20 : 24) || uvAt is < 16 or > 20 || Bytes.U8( c, Block + 0x24 ) != 2 || Bytes.U8( c, Block + 0x25 ) != 1 || submeshes is < 0 or > 256 || vertices is < 0 or > 65536 || indices < 0 )
 			throw new InvalidDataException( "an unexpected foliage mesh" );
+		var firstBlock = new int[submeshes + 1];
+		for ( int s = 0; s < submeshes; s++ ) firstBlock[s + 1] = firstBlock[s] + Bytes.I32( c, table + s * SubmeshSize );
+		// Its indices and vertices are in the block, each on 16 bytes
+		int indexAt = Bytes.Align( table + submeshes * SubmeshSize + firstBlock[submeshes] * BlockSize, 16 ), vertexAt = Bytes.Align( indexAt + indices * 2, 16 );
 
 		Positions = new Vec3[vertices];
 		Normals = new Vec3[vertices];
 		Uvs = new Vec2[vertices];
 		for ( int v = 0; v < vertices; v++ )
 		{
-			int p = vertexAt + v * VertexSize;
+			int p = vertexAt + v * vertexSize;
 			Positions[v] = ZoneFile.V( c, p );
 			Normals[v] = Vec3.Normalize( new Vec3( Bytes.U8( c, p + 12 ), Bytes.U8( c, p + 13 ), Bytes.U8( c, p + 14 ) ) / 127.5f - Vec3.One );
-			Uvs[v] = new Vec2( Bytes.I16( c, p + 20 ), Bytes.I16( c, p + 22 ) ) / 1024f;
+			Uvs[v] = new Vec2( Bytes.I16( c, p + uvAt ), Bytes.I16( c, p + uvAt + 2 ) ) / 1024f;
 		}
-		Materials = GameMaterial.Read( c, Bytes.I32( c, 0x10 ), Bytes.I32( c, 0x14 ), Bytes.I32( c, 0x18 ), 0x20 );
+		Materials = GameMaterial.ReadMesh( c, 0x20, remastered );
 
-		var firstBlock = new int[submeshes + 1];
-		for ( int s = 0; s < submeshes; s++ ) firstBlock[s + 1] = firstBlock[s] + Bytes.I32( c, table + s * 44 );
 		// Its detail levels: all that are in range are drawn together
-		int levels = Bytes.I32( c, 0x1C ), levelAt = Bytes.I32( c, 0x20 );
+		int levels = Bytes.I32( c, MeshBuffers.HeaderAt( 3, remastered ) ), levelAt = Bytes.I32( c, MeshBuffers.HeaderAt( 4, remastered ) );
 		for ( int k = 0; k < levels; k++ )
 		{
 			int level = levelAt + k * 24, submesh = Bytes.I32( c, level + 16 );
 			if ( submesh < 0 || submesh >= submeshes ) continue;
 			for ( int b = firstBlock[submesh]; b < firstBlock[submesh + 1]; b++ )
 			{
-				int block = table + submeshes * 44 + b * 20, from = Bytes.I32( c, block + 4 ), many = Bytes.I32( c, block + 8 );
+				int block = table + submeshes * SubmeshSize + b * BlockSize, from = Bytes.I32( c, block + 4 ), many = Bytes.I32( c, block + 8 );
 				if ( from < 0 || many < 0 || from + many > indices ) throw new InvalidDataException( "a foliage part past its triangles" );
 				var triangles = new List<int>( many );
 				for ( int i = 0; i + 2 < many; i += 3 )

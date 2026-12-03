@@ -59,7 +59,7 @@ public sealed class BreakableBuilding : Component
 		var file = Structure.File;
 		for ( int n = 0; n < file.Pieces.Count && this.IsValid(); n++ )
 		{
-			if ( file.Pieces[n].Drawn ) _models[n] = await Model.LoadAsync( $"mount://rfg/buildings/{Building}.vmdl/piece_{n}.vmdl" );
+			if ( file.Pieces[n].Drawn ) _models[n] = await Model.LoadAsync( $"mount://{Edition.Ident}/buildings/{Building}.vmdl/piece_{n}.vmdl" );
 			if ( n % 20 == 19 ) await GameTask.DelaySeconds( 0.005f );
 		}
 		PiecesLoaded = true;
@@ -120,7 +120,7 @@ public sealed class BreakableBuilding : Component
 	{
 		var drawn = new GameObject( parent, true, part );
 		drawn.LocalPosition = at;
-		drawn.AddComponent<ModelRenderer>().Model = model ?? Model.Load( $"mount://rfg/buildings/{Building}.vmdl/{part}.vmdl" );
+		drawn.AddComponent<ModelRenderer>().Model = model ?? Model.Load( $"mount://{Edition.Ident}/buildings/{Building}.vmdl/{part}.vmdl" );
 		return drawn;
 	}
 

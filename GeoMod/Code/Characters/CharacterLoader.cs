@@ -48,7 +48,10 @@ public sealed record Character( string Mesh, string Rig, List<string> Sets )
 	public bool ClothesInBody { get; init; }
 }
 
-/// <summary>A character as a model with its skeleton, and animations made for it.</summary>
+/// <summary>
+/// A character as a model with its skeleton, and animations made for it. For game code that blends them itself there are below it what its animations
+/// are (&lt;kind of weapon&gt;.set, see AnimationSets.Listing) and each clip's data (&lt;clip&gt;.clip, or &lt;clip&gt;.mirror.clip, see ClipData).
+/// </summary>
 public class CharacterLoader : ResourceLoader<CharacterMount>
 {
 	/// <summary>The games' clips run at 60 frames a second; every second one is kept.</summary>
@@ -60,6 +63,34 @@ public class CharacterLoader : ResourceLoader<CharacterMount>
 
 	Vector3 Point( Vec3 at ) => Units.Point( at * _character.Scale );
 
+	protected override ResourceLoader ResolveChild( string name, out ResourceType type )
+	{
+		type = ResourceType.Text;
+		var parts = name.Split( '.' );
+		if ( parts.Length == 2 && parts[1] == "set" ) return new SetLoader( _character.Sets, parts[0] );
+		type = ResourceType.Binary;
+		bool mirrored = parts.Length == 3 && parts[1] == "mirror";
+		return parts[^1] == "clip" && (parts.Length == 2 || mirrored) ? new ClipLoader( this, parts[0], mirrored ) : null;
+	}
+
+	/// <summary>The skeleton and what hangs on it, once.</summary>
+	List<RigBone> _skeleton;
+
+	/// <summary>A clip's data for the model's skeleton, or null.</summary>
+	public byte[] ReadClipData( string name, bool mirrored )
+	{
+		var rig = new Rig( Host.ReadFile( _character.Rig + ".rig_pc" ) );
+		if ( _skeleton is null )
+		{
+			var bones = new List<RigBone>( rig.Bones );
+			Wear( bones, rig.Bones.Count );
+			_skeleton = bones;
+		}
+		if ( ReadClip( name + ".anim_pc", rig, new() ) is not { } clip ) return null;
+		var mirror = mirrored ? _skeleton.Select( x => OtherSide( x.Name, _skeleton ) ).ToArray() : null;
+		return ClipData.Write( clip, TracksOf( clip, rig, _skeleton.Count ), _skeleton, mirror, Skip, Point );
+	}
+
 	protected override object Load()
 	{
 		var rig = new Rig( Host.ReadFile( _character.Rig + ".rig_pc" ) );
@@ -67,9 +98,7 @@ public class CharacterLoader : ResourceLoader<CharacterMount>
 		var file = new CharacterFile( Host.ReadFile( bodyFile ), Host.ReadFile( _character.Mesh + ".gcmesh_pc" ), rig );
 
 		var bones = new List<RigBone>( rig.Bones );
-		var worn = new List<Worn>();
-		foreach ( var item in _character.Clothes )
-			if ( Host.HasFile( item.Mesh + ".ccmesh_pc" ) && Host.HasFile( item.Rig + ".rig_pc" ) ) worn.Add( PutOn( item, bones, rig.Bones.Count ) );
+		var worn = Wear( bones, rig.Bones.Count );
 
 		var builder = Model.Builder.WithName( Path );
 		var names = new List<string>();
@@ -96,6 +125,15 @@ public class CharacterLoader : ResourceLoader<CharacterMount>
 
 		AddClips( builder, rig, bones );
 		return builder.Create();
+	}
+
+	/// <summary>What it wears, whose bones are added to its own.</summary>
+	List<Worn> Wear( List<RigBone> bones, int body )
+	{
+		var worn = new List<Worn>();
+		foreach ( var item in _character.Clothes )
+			if ( Host.HasFile( item.Mesh + ".ccmesh_pc" ) && Host.HasFile( item.Rig + ".rig_pc" ) ) worn.Add( PutOn( item, bones, body ) );
+		return worn;
 	}
 
 	static (int, int, int) Cell( Vec3 at ) => ((int)MathF.Floor( at.X * 1000 ), (int)MathF.Floor( at.Y * 1000 ), (int)MathF.Floor( at.Z * 1000 ));

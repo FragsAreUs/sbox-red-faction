@@ -5,21 +5,25 @@ namespace GeoMod.Guerrilla;
 /// <summary>A wave's samples: 16 bits, its channels' by turns.</summary>
 public sealed record Wave( short[] Samples, int Channels, int Rate );
 
-/// <summary>One of Guerrilla's wave banks (.xwb_pc: XACT's "WBND", version 44). Only the waves asked for are read: some banks are hundreds of megabytes.</summary>
+/// <summary>One of Guerrilla's wave banks (.xwb_pc: XACT's "WBND", version 44; Re-Mars-tered's are its own). Only the waves asked for are read: some banks are hundreds of megabytes.</summary>
 /// <remarks>
 /// Five segments (where, how long) from +12: the bank, the waves' entries, seek tables, names, the waves' data. Bank: wave count +4, an entry's size +72.
 /// Entry: format +4 (kind 2 bits, channels 3, rate 18, block 8, 16-bit 1), data's place +8 and length +12,
 /// loop's start +16 and length +20: that is always the whole wave, without what its last block has too many.
+/// Re-Mars-tered's: wave count, then 44 bytes each: cue's CRC, 32 of its sound system's, the data's place and length. The data starts with how it is
+/// stored (Windows' WAVEFORMATEX: kind u16, channels u16, rate u32, bytes a second u32, block u16, bits u16, how many bytes follow u16).
 /// </remarks>
 public sealed class WaveBank
 {
 	const uint Magic = 0x444E4257;
-	const int HeaderSize = 52, BankSize = 76;
+	const int HeaderSize = 52, BankSize = 76, OwnEntrySize = 44, FormatSize = 18;
+	const int PcmKind = 1, AdpcmKind = 2, NamedKind = 0xFFFE;
 
 	readonly Archive _archive;
 	readonly ArchiveFile _file;
 	readonly byte[] _entries;
 	readonly int _entrySize, _data;
+	readonly bool _xact;
 
 	public int Count { get; }
 
@@ -27,7 +31,15 @@ public sealed class WaveBank
 	{
 		(_archive, _file) = (archive, file);
 		var header = archive.Read( file, 0, HeaderSize );
-		if ( Bytes.U32( header, 0 ) != Magic ) throw new InvalidDataException( "not a wave bank" );
+		_xact = Bytes.U32( header, 0 ) == Magic;
+		if ( !_xact )
+		{
+			Count = Bytes.I32( header, 0 );
+			_entrySize = OwnEntrySize;
+			if ( Count is < 0 or > 4096 ) throw new InvalidDataException( "not a wave bank" );
+			_entries = archive.Read( file, 4, Count * _entrySize );
+			return;
+		}
 		var bank = archive.Read( file, Bytes.I32( header, 12 ), BankSize );
 		Count = Bytes.I32( bank, 4 );
 		_entrySize = Bytes.I32( bank, 72 );
@@ -40,6 +52,7 @@ public sealed class WaveBank
 	{
 		if ( number < 0 || number >= Count ) throw new InvalidDataException( $"wave {number} of {Count}" );
 		int e = number * _entrySize;
+		if ( !_xact ) return ReadOwn( Bytes.I32( _entries, e + 36 ), Bytes.I32( _entries, e + 40 ) );
 		uint format = Bytes.U32( _entries, e + 4 );
 		int kind = (int)(format & 3), channels = (int)(format >> 2 & 7), rate = (int)(format >> 5 & 0x3FFFF), block = (int)(format >> 23 & 0xFF);
 		long end = ((long)Bytes.I32( _entries, e + 16 ) + Bytes.I32( _entries, e + 20 )) * channels;
@@ -52,6 +65,25 @@ public sealed class WaveBank
 			_ => throw new InvalidDataException( $"waves of kind {kind}" )
 		};
 		if ( end > 0 && end < samples.Length ) Array.Resize( ref samples, (int)end );
+		return new Wave( samples, channels, rate );
+	}
+
+	Wave ReadOwn( int at, int size )
+	{
+		var all = _archive.Read( _file, at, size );
+		int kind = Bytes.U16( all, 0 ), channels = Bytes.U16( all, 2 ), rate = Bytes.I32( all, 4 ), block = Bytes.U16( all, 12 ), bits = Bytes.U16( all, 14 );
+		int start = FormatSize + Bytes.U16( all, 16 );
+		if ( channels is < 1 or > 2 || start > size ) throw new InvalidDataException( $"{channels} channels" );
+		// A named kind is by its first 2 bytes one of the others
+		if ( kind == NamedKind ) kind = Bytes.U16( all, FormatSize + 6 );
+		var data = new byte[size - start];
+		Array.Copy( all, start, data, 0, data.Length );
+		var samples = kind switch
+		{
+			PcmKind => Pcm( data, bits == 16 ),
+			AdpcmKind => Adpcm.Decode( data, channels, block ),
+			_ => throw new InvalidDataException( $"waves of kind {kind}" )
+		};
 		return new Wave( samples, channels, rate );
 	}
 

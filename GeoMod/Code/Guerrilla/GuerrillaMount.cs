@@ -60,6 +60,7 @@ public class GuerrillaMount : CharacterMount
 		_foliageMeshes.Clear();
 		_materials.Clear();
 		_strengths = null;
+		_effectMaterials = null;
 		_props = null;
 		var (read, failed) = ReadArchives();
 
@@ -86,6 +87,7 @@ public class GuerrillaMount : CharacterMount
 		foreach ( var cue in Sounds )
 			context.Add( ResourceType.Sound, $"sounds/{cue.Name}", new SoundLoader( cue ) );
 		context.Add( ResourceType.Text, "sounds.txt", new SoundListLoader() );
+		context.Add( ResourceType.Text, "footsteps.txt", new FootstepLoader() );
 		int people = 0;
 		foreach ( var (name, character) in PeopleTable.Read( ReadTable ) )
 		{
@@ -105,6 +107,9 @@ public class GuerrillaMount : CharacterMount
 
 	/// <summary>Its sounds, by their names in order.</summary>
 	public List<SoundCue> Sounds { get; } = new();
+	public List<SoundGroup> SoundGroups { get; } = new();
+
+	public string TableText( string name ) => ReadTable( name );
 
 	readonly Dictionary<string, SoundBank> _soundBanks = new();
 	readonly Dictionary<string, WaveBank> _waveBanks = new();
@@ -112,14 +117,16 @@ public class GuerrillaMount : CharacterMount
 	void ReadSounds()
 	{
 		Sounds.Clear();
+		SoundGroups.Clear();
 		_soundBanks.Clear();
 		_waveBanks.Clear();
 		try
 		{
 			if ( ReadFile( "foley.aud_pc" ) is not { } foley ) return;
 			var names = new HashSet<string>();
-			foreach ( var cue in SoundCues.Read( foley, ReadTable, FilesNamed( "", ".xsb_pc" ).Select( BaseName ) ).OrderBy( x => x.Name ) )
+			foreach ( var cue in SoundCues.Read( foley, ReadTable, FilesNamed( "", ".xsb_pc" ).Select( BaseName ), FilesNamed( "", ".xwb_pc" ).Select( BaseName ) ).OrderBy( x => x.Name ) )
 				if ( names.Add( cue.Name ) ) Sounds.Add( cue );
+			SoundGroups.AddRange( SoundCues.Groups( foley ) );
 		}
 		catch ( Exception e )
 		{
@@ -134,7 +141,7 @@ public class GuerrillaMount : CharacterMount
 		{
 			if ( !_soundBanks.TryGetValue( cue.Bank, out var bank ) )
 				_soundBanks[cue.Bank] = bank = new SoundBank( ReadFile( cue.Bank + ".xsb_pc" ) );
-			return bank.SoundOf( cue.Index );
+			return bank.SoundOf( cue );
 		}
 	}
 
@@ -176,7 +183,7 @@ public class GuerrillaMount : CharacterMount
 	public Material FoliageMaterial( string mesh, int number ) => NamedMaterial( $"foliage {mesh} {number}", () =>
 	{
 		var from = FoliageOf( mesh ).Materials[number];
-		var material = Material.Create( $"rfg foliage {mesh} {number}", "shaders/rfg_undergrowth.shader" );
+		var material = Material.Create( $"{Ident} foliage {mesh} {number}", "shaders/rfg_undergrowth.shader" );
 		if ( (from.Flags & 0x40) != 0 ) material.SetFeature( "F_RENDER_BACKFACES", 1 );
 		material.SetFeature( "F_ALPHA_TEST", 1 );
 		material.Set( "g_tColor", LoadTexture( from.Textures.GetValueOrDefault( FoliageMap ) ) ?? Texture.White );
@@ -255,7 +262,7 @@ public class GuerrillaMount : CharacterMount
 
 	Material NewGround( string zone, GroundKind kind )
 	{
-		var material = Material.Create( $"rfg {kind} {zone} {_materials.Count}", "shaders/rfg_ground.shader" );
+		var material = Material.Create( $"{Ident} {kind} {zone} {_materials.Count}", "shaders/rfg_ground.shader" );
 		material.Set( "g_flKind", (float)(int)kind );
 		material.Set( "g_flExposure", Exposure );
 		material.Set( "g_tBlend", LoadTexture( zone + "_alpha00" ) ?? Texture.Black );
@@ -323,6 +330,29 @@ public class GuerrillaMount : CharacterMount
 
 	static Vector4 Of( Vec4 v ) => new( v.X, v.Y, v.Z, v.W );
 
+	/// <summary>Has a building's textures read on this thread, for its model to be made without waiting for them.</summary>
+	public void ReadTexturesAhead( ChunkFile chunk )
+	{
+		var files = new List<string>();
+		foreach ( var from in chunk.Materials )
+		{
+			var surface = Surface.Of( from );
+			foreach ( var name in new[] { surface.Color, surface.Normal, surface.Specular, surface.Layer1, surface.Layer2, surface.Mask } )
+				if ( name is not null ) files.Add( name.ToLowerInvariant() + ".cvbm_pc" );
+		}
+		ReadAhead( files );
+	}
+
+	/// <summary>The same for a zone's ground.</summary>
+	public void ReadTexturesAhead( string zone )
+	{
+		var look = LookOf( zone );
+		var files = new List<string> { zone + "_alpha00.cvbm_pc", zone + "comb.cvbm_pc" };
+		foreach ( var material in look.Cliffs.Prepend( look.Ground ) )
+			foreach ( var (_, name) in material.Textures ) files.Add( name.ToLowerInvariant() + ".cvbm_pc" );
+		ReadAhead( files );
+	}
+
 	/// <summary>A building's file, read once. The last few are kept: a building's parts ask for it one by one, and its pieces may be read ahead on another thread.</summary>
 	public ChunkFile ReadChunk( string file )
 	{
@@ -351,6 +381,15 @@ public class GuerrillaMount : CharacterMount
 
 	Dictionary<uint, float> _strengths;
 
+	/// <summary>What a physical material counts as for sounds and effects ("steel", "concrete"), by its name hash.</summary>
+	public string EffectMaterial( uint material )
+	{
+		_effectMaterials ??= Materials.Effects( ReadTable( "rfg_materials.xtbl" ) );
+		return _effectMaterials.GetValueOrDefault( material, "terrain" );
+	}
+
+	Dictionary<uint, string> _effectMaterials;
+
 	public PropTable Props => _props ??= new PropTable( ReadTable );
 	PropTable _props;
 
@@ -378,7 +417,7 @@ public class GuerrillaMount : CharacterMount
 			if ( _materials.TryGetValue( key, out var known ) && known.IsValid() ) return known;
 		}
 
-		var material = Material.Create( $"rfg surface {_materials.Count}", "shaders/rfg_surface.shader" );
+		var material = Material.Create( $"{Ident} surface {_materials.Count}", "shaders/rfg_surface.shader" );
 		if ( surface.CutOut ) material.SetFeature( "F_ALPHA_TEST", 1 );
 		if ( surface.Blended ) material.SetFeature( "F_TRANSLUCENT", 1 );
 		if ( surface.TwoSided || surface.Blended ) material.SetFeature( "F_RENDER_BACKFACES", 1 );

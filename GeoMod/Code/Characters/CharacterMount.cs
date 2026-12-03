@@ -25,6 +25,10 @@ public abstract class CharacterMount : GeoModMount
 	public List<AnimationSets.Clip> ClipsOf( List<string> sets ) =>
 		sets.Select( x => _sets.Clips( x, HasFile ) ).FirstOrDefault( x => x.Count > 0 ) ?? new();
 
+	/// <summary>What the first of these sets that has anything has for a kind of weapon (see AnimationSets.Listing).</summary>
+	public string AnimationsOf( List<string> sets, string group ) =>
+		sets.Select( x => _sets.Listing( x, group, HasFile ) ).FirstOrDefault( x => x.Length > 0 );
+
 	protected string ReadTable( string name ) => ReadFile( name ) is { } table ? Encoding.UTF8.GetString( table ) : null;
 
 	/// <summary>Once the archives are read.</summary>
@@ -89,7 +93,7 @@ public abstract class CharacterMount : GeoModMount
 	public Texture CharacterTexture( string file, string name )
 	{
 		if ( name is null ) return null;
-		name = name.ToLowerInvariant();
+		name = name.ToLowerInvariant().Trim();
 		// Null when the container doesn't have it: then it is everyone's
 		var container = ArchiveOf( file );
 		PackedTexture own = default;
@@ -145,7 +149,7 @@ public abstract class CharacterMount : GeoModMount
 		{
 			var name = texture.Name.ToLowerInvariant();
 			if ( name.EndsWith( ".tga" ) ) name = name.Substring( 0, name.Length - 4 );
-			list.TryAdd( name, new PackedTexture( archive, entry.Name, texture ) );
+			list.TryAdd( name.Trim(), new PackedTexture( archive, entry.Name, texture ) );
 		}
 	}
 }

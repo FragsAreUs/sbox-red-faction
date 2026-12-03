@@ -1,0 +1,150 @@
+#nullable enable
+using System.Text;
+using GeoMod.Characters;
+using GeoMod.Formats;
+using GeoMod.Guerrilla;
+
+/// <summary>Guerrilla's files: every one its archives, and the containers the mount looks into, have.</summary>
+sealed class GameFiles
+{
+	readonly Dictionary<string, (Archive Archive, ArchiveFile File)> _index = new();
+
+	public List<string> Failed { get; } = new();
+	public bool Remastered { get; }
+
+	public GameFiles( string game )
+	{
+		string folder = Path.Combine( game, "build", "pc", "cache" );
+		Remastered = !Directory.Exists( folder );
+		if ( Remastered ) folder = Path.Combine( game, "data" );
+		foreach ( string path in Directory.GetFiles( folder, "*.vpp_pc" ).Order() )
+		{
+			try
+			{
+				var archive = new Archive( () => File.OpenRead( path ) );
+				Add( archive );
+				string name = Path.GetFileName( path ).ToLowerInvariant();
+				if ( !name.StartsWith( "terr01_l" ) && name is not ("humans.vpp_pc" or "items.vpp_pc" or "items_mp.vpp_pc" or "cloth_sim.vpp_pc") && !(Remastered && name == "chunks.vpp_pc") ) continue;
+				foreach ( var container in archive.Files.Where( f => f.Name.EndsWith( ".str2_pc", StringComparison.OrdinalIgnoreCase ) ) ) Add( archive.Container( container ) );
+			}
+			catch ( Exception e ) { Failed.Add( $"{Path.GetFileName( path )}: {e.Message}" ); }
+		}
+	}
+
+	void Add( Archive archive )
+	{
+		foreach ( var file in archive.Files )
+		{
+			string name = file.Name.ToLowerInvariant();
+			if ( !_index.TryAdd( name, (archive, file) ) && _index[name].Archive.IsBig && archive.Unpacks < _index[name].Archive.Unpacks ) _index[name] = (archive, file);
+		}
+	}
+
+	public IEnumerable<string> Named( string end ) => _index.Keys.Where( k => k.EndsWith( end ) ).Order();
+	public bool Has( string name ) => _index.ContainsKey( name.ToLowerInvariant() );
+	public byte[]? Get( string name ) => _index.TryGetValue( name.ToLowerInvariant(), out var x ) ? x.Archive.Read( x.File ) : null;
+	public string? Text( string name ) => Get( name ) is { } bytes ? Encoding.UTF8.GetString( bytes ) : null;
+	public (Archive Archive, ArchiveFile File) At( string name ) => _index[name.ToLowerInvariant()];
+}
+
+/// <summary>Reads every file of the kinds besides buildings and textures, and counts what is in them.</summary>
+static class Kinds
+{
+	public static void Read( GameFiles game )
+	{
+		byte[] Get( string name ) => game.Get( name ) ?? throw new InvalidDataException( $"no {name}" );
+		string Base( string file ) => file.Substring( 0, file.LastIndexOf( '.' ) );
+
+		void Each( string kind, Func<string>? counts, Action<string> read )
+		{
+			int done = 0;
+			var failed = new List<string>();
+			foreach ( string name in game.Named( kind ) )
+			{
+				try { read( name ); done++; }
+				catch ( Exception e ) { failed.Add( $"{name}: {e.Message}" ); }
+			}
+			Console.WriteLine( $"{kind}: {done} read, {failed.Count} not ({string.Join( "; ", failed.Take( 3 ) )}){counts?.Invoke()}" );
+		}
+
+		long vertices = 0, triangles = 0, rocks = 0, far = 0, heights = 0, layers = 0, patches = 0, maps = 0, roads = 0, things = 0, drawn = 0, lost = 0;
+		double height = 0;
+		var ground = new SortedSet<string>();
+		Each( ".cstch_pc", () => $": {vertices} vertices", k => vertices += new ChunkFile( Get( k ), Get( k.Replace( ".cstch", ".gstch" ) ) ).Positions.Length );
+		Each( ".cterrain_pc", () => $": {rocks} rocks, {far} triangles far off, {heights} with heights (middle {height / Math.Max( heights, 1 ):F3} m), {layers} layers of undergrowth in {patches} patches, {maps} with what they are made of ({string.Join( ", ", ground )})", k =>
+		{
+			var t = Get( k );
+			TerrainFile.Materials( t, out var cliffs );
+			rocks += TerrainFile.Rocks( t ).Count;
+			far += TerrainFile.FarMeshes( t, Get( k.Replace( ".cterr", ".gterr" ) ) ).Sum( x => x.Triangles.Count / 3 );
+			if ( TerrainFile.Heights( t, out int samples, out float step ) is { } field ) { heights++; height += field.Average( x => (double)x ); }
+			if ( TerrainFile.LayerMap( t ).Materials is { } made ) { maps++; ground.UnionWith( made ); }
+			ZoneGrid.Corner( Base( k ), out float x, out float z );
+			if ( TerrainFile.Undergrowth( t, new( x, 0, z ) ) is { } growth ) { layers += growth.Layers.Count; patches += growth.Patches; }
+		} );
+		vertices = 0;
+		Each( ".ctmesh_pc", () => $": {vertices} vertices, {triangles} triangles, {roads} roads", k =>
+		{
+			var part = new SubZoneFile( Get( k ), Get( k.Replace( ".ctmesh", ".gtmesh" ) ) );
+			vertices += part.Positions.Length;
+			triangles += part.Triangles.Values.Sum( x => x.Count / 3 ) + part.SkirtTriangles.Count / 3;
+			roads += part.Roads.Count;
+		} );
+		Each( ".cfmesh_pc", null, k => _ = new FoliageMesh( Get( k ) ) );
+		Each( ".rfgzone_pc", () => $": {things} things, of which {drawn} in buildings' files there are and {lost} not", k =>
+		{
+			foreach ( var thing in ZoneFile.Read( Get( k ) ) )
+			{
+				things++;
+				if ( game.Has( thing.File ) ) drawn++; else lost++;
+			}
+		} );
+
+		vertices = triangles = 0;
+		void Character( string k )
+		{
+			var file = new CharacterFile( Get( k ), Get( k.Replace( ".cc", ".gc" ).Replace( ".cs", ".gs" ) ), null! );
+			vertices += file.Positions.Length;
+			triangles += file.Submeshes.Sum( s => s.Sum( p => p.Triangles.Count / 3 ) );
+			if ( file.Positions.Aggregate( System.Numerics.Vector3.Max ) is var most && !float.IsFinite( most.X + most.Y + most.Z ) ) throw new InvalidDataException( "places that are no numbers" );
+		}
+		Each( ".ccmesh_pc", () => $": {vertices} vertices, {triangles} triangles", Character );
+		Each( ".csmesh_pc", () => $": with those {vertices} vertices, {triangles} triangles", k => { Character( k ); CharacterFile.ReadTags( Get( k ) ); } );
+		Each( ".mat_pc", null, k => GameMaterial.ReadFile( Get( k ) ) );
+		Each( ".rig_pc", null, k => _ = new Rig( Get( k ) ) );
+		Each( ".anim_pc", null, k => _ = new Animation( Get( k ), true ) );
+		Each( ".sim_pc", null, k => _ = new ClothFile( Get( k ), true ) );
+		var formats = new SortedDictionary<int, int>();
+		Each( ".cpeg_pc", () => $": {string.Join( ", ", formats.Select( x => $"{x.Key}: {x.Value}" ) )}", k =>
+		{
+			foreach ( var t in TextureFile.Read( Get( k ) ) ) formats[t.Format] = formats.GetValueOrDefault( t.Format ) + 1;
+		} );
+
+		var banks = new Dictionary<string, SoundBank>();
+		var waveBanks = new Dictionary<string, WaveBank>();
+		var cues = SoundCues.Read( Get( "foley.aud_pc" ), n => game.Text( n )!, game.Named( ".xsb_pc" ).Select( Base ), game.Named( ".xwb_pc" ).Select( Base ) );
+		int sounds = 0, waves = 0;
+		var bad = new List<string>();
+		foreach ( var cue in cues )
+		{
+			try
+			{
+				if ( !banks.TryGetValue( cue.Bank, out var bank ) ) banks[cue.Bank] = bank = new SoundBank( Get( cue.Bank + ".xsb_pc" ) );
+				if ( bank.SoundOf( cue ) is not { } sound ) continue;
+				sounds++;
+				foreach ( var (waveBank, wave) in sound.Waves )
+				{
+					if ( !waveBanks.TryGetValue( waveBank, out var from ) )
+					{
+						var (archive, file) = game.At( waveBank + ".xwb_pc" );
+						waveBanks[waveBank] = from = new WaveBank( archive, file );
+					}
+					if ( from.Read( wave ).Samples.Length == 0 ) throw new InvalidDataException( "an empty wave" );
+					waves++;
+				}
+			}
+			catch ( Exception e ) { bad.Add( $"{cue.Name}: {e.Message}" ); }
+		}
+		Console.WriteLine( $"sounds: {cues.Count}, {sounds} read with {waves} waves; not: {bad.Count} ({string.Join( "; ", bad.Take( 3 ) )})" );
+	}
+}

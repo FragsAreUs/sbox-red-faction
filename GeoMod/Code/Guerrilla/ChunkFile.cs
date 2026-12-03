@@ -5,21 +5,36 @@ using Vec3 = System.Numerics.Vector3;
 namespace GeoMod.Guerrilla;
 
 /// <summary>
-/// One of Guerrilla's destructible object files (.cchk_pc, version 55, with its .gchk_pc of vertices and
+/// One of Guerrilla's destructible object files (.cchk_pc, version 55, Re-Mars-tered's 56, with its .gchk_pc of vertices and
 /// indices): buildings and props. Positions are Guerrilla's: metres, x right, y up, z forward.
 /// </summary>
 /// <remarks>
 /// Header: 0x14 + 0x200 where the general objects end, 0x1C and 0x20 where the collision is and its size, 0x28 where the
 /// destruction data is, 0x158 general objects, 0x180 script points, 0x18C object ids. At 0x200 the mesh block
 /// (version 6); then the texture names and materials; general objects; destruction data; collision; object ids.
+/// Version 56 has room for 8 bytes where 55 has for pointers of 4, so the header and the general objects are longer (<see cref="Layout"/>).
 /// </remarks>
 public sealed class ChunkFile
 {
 	const uint Magic = 0xB0CEEFA5;
-	const int Version = 55, MeshAt = 0x200;
-	const int SubmeshSize = 44, BlockSize = 20, GeneralSize = 88, PieceSize = 64, PieceDataSize = 12, LinkSize = 16, GroupSize = 60;
+	const int SubmeshSize = 44, BlockSize = 20, PieceSize = 64, PieceDataSize = 12, LinkSize = 16, GroupSize = 60;
 	const int ScriptPointSize = 116, IdSize = 520;
 	const int Unbreakable = 0x20;
+
+	/// <summary>Where things are that aren't at the same place in both versions.</summary>
+	/// <param name="Mesh">The mesh block.</param>
+	/// <param name="General">How many general objects there are, then script points, then object ids.</param>
+	/// <param name="GeneralSize">A general object's bytes, and GeneralBox where its box is in it; the rest follows that.</param>
+	/// <param name="Pointer">A pointer's bytes.</param>
+	readonly record struct Layout( int Mesh, int General, int ScriptPoints, int Ids, int GeneralSize, int GeneralBox, int Pointer );
+
+	static readonly Dictionary<int, Layout> s_layouts = new()
+	{
+		[55] = new( 0x200, 0x158, 0x180, 0x18C, 88, 4, 4 ),
+		[56] = new( 0x2C0, 0x164, 0x1AC, 0x1C0, 96, 8, 8 ),
+	};
+
+	readonly Layout _layout;
 
 	public Vec3[] Positions { get; private set; }
 	public Vec3[] Normals { get; private set; }
@@ -58,8 +73,8 @@ public sealed class ChunkFile
 	public ChunkFile( byte[] file, byte[] buffers )
 	{
 		_c = file;
-		if ( I( 0 ) != unchecked((int)Magic) || I( 4 ) != Version ) throw new InvalidDataException( $"not a version {Version} destructible object" );
-		if ( I( 0x10 ) != MeshAt ) throw new InvalidDataException( "the mesh block isn't at 0x200" );
+		if ( I( 0 ) != unchecked((int)Magic) || !s_layouts.TryGetValue( I( 4 ), out _layout ) ) throw new InvalidDataException( $"not a destructible object of version {string.Join( " or ", s_layouts.Keys )}" );
+		if ( I( 0x10 ) != _layout.Mesh ) throw new InvalidDataException( $"the mesh block isn't at 0x{_layout.Mesh:X}" );
 		ReadMesh( buffers );
 		ReadMaterials();
 		ReadObjects();
@@ -71,14 +86,14 @@ public sealed class ChunkFile
 
 	void ReadMesh( byte[] g )
 	{
-		const int m = MeshAt;
+		int m = _layout.Mesh;
 		if ( I( m ) is not (6 or 4) ) throw new InvalidDataException( $"mesh block version {I( m )}" );
-		int submeshes = Count( I( m + 0x10 ), 100_000 ), table = m + I( m + 0x14 ), vertices = Count( I( m + 0x18 ), 10_000_000 );
+		int submeshes = Count( I( m + 0x10 ), 100_000 ), table = MeshBuffers.TableAt( m ), vertices = Count( I( m + 0x18 ), 10_000_000 );
 		int size = Bytes.U8( _c, m + 0x1C ), uvSets = Bytes.U8( _c, m + 0x1E );
-		int vertexAt = I( m + 0x20 ), indices = Count( I( m + 0x24 ), 30_000_000 ), indexAt = I( m + 0x28 );
-		int indexSize = Bytes.U8( _c, m + 0x2C ), topology = Bytes.U8( _c, m + 0x2D ), blocks = Bytes.U16( _c, m + 0x2E );
+		int indices = Count( I( m + 0x24 ), 30_000_000 ), indexSize = Bytes.U8( _c, m + 0x2C ), topology = Bytes.U8( _c, m + 0x2D ), blocks = Bytes.U16( _c, m + 0x2E );
 		if ( indexSize is not (2 or 4) ) throw new InvalidDataException( $"{indexSize}-byte indices" );
 		if ( size < 16 + uvSets * 4 ) throw new InvalidDataException( $"{size}-byte vertices with {uvSets} UV sets" );
+		int indexAt = MeshBuffers.IndexAt( 0 ), vertexAt = MeshBuffers.VertexAt( 0, indexSize, indices );
 
 		Positions = new Vec3[vertices];
 		Normals = new Vec3[vertices];
@@ -144,7 +159,7 @@ public sealed class ChunkFile
 		int names = Bytes.Align( _at, 16 ), namesSize = I( names );
 		int counts = Bytes.Align( names + 4 + namesSize, 16 ), count = Count( I( counts + 4 ), 1024 );
 		int zeros = Bytes.Align( counts + 8 + count * 4, 16 );
-		_at = Bytes.Align( zeros + count * 4, 16 );
+		_at = Bytes.Align( zeros + count * _layout.Pointer, 16 );
 		for ( int k = 0; k < count; k++ )
 		{
 			int size = I( _at ), textures = Bytes.U16( _c, _at + 0x10 ), constants = Bytes.U8( _c, _at + 0x12 );
@@ -167,25 +182,25 @@ public sealed class ChunkFile
 
 	void ReadObjects()
 	{
-		// Loose objects: one submesh and one shape each, round the object's centre, which is what a zone places. Its box (+4) and,
-		// for that only, its centre (+28) and turn (+40) among the file's other objects
+		// Loose objects: one submesh and one shape each, round the object's centre, which is what a zone places. Its box and,
+		// for that only, its centre (+24) and turn (+36) among the file's other objects
 		var general = new List<List<PlacedSubmesh>>();
-		int records = Bytes.Align( _at, 64 ), generalCount = Count( I( 0x158 ), 10_000 );
+		int records = Bytes.Align( _at, 64 ), generalCount = Count( I( _layout.General ), 10_000 );
 		for ( int k = 0; k < generalCount; k++ )
 		{
-			int r = records + k * GeneralSize, submesh = Bytes.I16( _c, r + 82 );
+			int r = records + k * _layout.GeneralSize + _layout.GeneralBox, submesh = Bytes.I16( _c, r + 78 );
 			bool drawn = submesh >= 0 && submesh < Submeshes.Count;
 			var whole = new PlacedSubmesh( submesh, Vec3.Zero, Vec3.UnitX, Vec3.UnitY, Vec3.UnitZ );
 			general.Add( drawn ? new() { whole } : new() );
-			Vec3 Own( Vec3 p ) => new( Vec3.Dot( p - V( r + 28 ), V( r + 40 ) ), Vec3.Dot( p - V( r + 28 ), V( r + 52 ) ), Vec3.Dot( p - V( r + 28 ), V( r + 64 ) ) );
-			Vec3 a = Own( V( r + 4 ) ), b = Own( V( r + 16 ) );
-			Loose.Add( new Breakable( new() { new Group( whole, 0, 1 ) }, new() { new Piece( Vec3.Min( a, b ), Vec3.Max( a, b ), Vec3.Zero, 0, Unbreakable, drawn ? submesh : -1, Bytes.U16( _c, r + 76 ), 0 ) }, new() ) );
+			Vec3 Own( Vec3 p ) => new( Vec3.Dot( p - V( r + 24 ), V( r + 36 ) ), Vec3.Dot( p - V( r + 24 ), V( r + 48 ) ), Vec3.Dot( p - V( r + 24 ), V( r + 60 ) ) );
+			Vec3 a = Own( V( r ) ), b = Own( V( r + 12 ) );
+			Loose.Add( new Breakable( new() { new Group( whole, 0, 1 ) }, new() { new Piece( Vec3.Min( a, b ), Vec3.Max( a, b ), Vec3.Zero, 0, Unbreakable, drawn ? submesh : -1, Bytes.U16( _c, r + 72 ), 0 ) }, new() ) );
 		}
 
 		var breakable = ReadBreakable();
 
-		int collision = I( 0x1C ), ids = Bytes.Align( Bytes.Align( collision + I( 0x20 ), 64 ) + Count( I( 0x180 ), 10_000 ) * ScriptPointSize, 64 );
-		int idCount = Count( I( 0x18C ), 10_000 );
+		int collision = I( 0x1C ), ids = Bytes.Align( Bytes.Align( collision + I( 0x20 ), 64 ) + Count( I( _layout.ScriptPoints ), 10_000 ) * ScriptPointSize, 64 );
+		int idCount = Count( I( _layout.Ids ), 10_000 );
 		for ( int k = 0; k < idCount; k++ )
 		{
 			int id = ids + k * IdSize, number = I( id + 28 );
@@ -207,7 +222,7 @@ public sealed class ChunkFile
 	{
 		var list = new List<List<PlacedSubmesh>>();
 		int p = Bytes.Align( I( 0x28 ), 128 ), count = Count( I( p ), 10_000 );
-		p += 4 + count * 4;
+		p += 4 + count * _layout.Pointer;
 		for ( int d = 0; d < count; d++ )
 		{
 			p = Bytes.Align( p, 16 );

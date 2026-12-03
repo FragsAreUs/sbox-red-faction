@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- Offline check: compiles the mount and the test game against the installed s and box, runs s and box's own
-       code-access rules over them, and reads the player's Guerrilla archives with the mount's reader.
+       code-access rules over them, and reads the player's Guerrilla archives (the Steam Edition's or Re-Mars-tered's)
+       with the mounts' readers.
        s and box itself isn't started. Give both folders: dotnet run, then "<s and box folder>" "<Guerrilla folder>" -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -10,12 +11,13 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
-    <Compile Include="..\GeoMod\Code\Formats\Archive.cs" />
-    <Compile Include="..\GeoMod\Code\Formats\Bytes.cs" />
-    <Compile Include="..\GeoMod\Code\Formats\GameMaterial.cs" />
-    <Compile Include="..\GeoMod\Code\Formats\TextureFile.cs" />
-    <Compile Include="..\GeoMod\Code\Guerrilla\ChunkFile.cs" />
-    <Compile Include="..\GeoMod\Code\Guerrilla\CollisionShapes.cs" />
-    <Compile Include="..\GeoMod\Code\Guerrilla\SurfaceRules.cs" />
+    <Compile Include="Kinds.cs" />
+    <!-- The readers: all that doesn't need s and box -->
+    <Compile Include="..\GeoMod\Code\Formats\*.cs" />
+    <Compile Include="..\GeoMod\Code\Guerrilla\*.cs" Exclude="..\GeoMod\Code\Guerrilla\*Loader.cs;..\GeoMod\Code\Guerrilla\*Mount.cs;..\GeoMod\Code\Guerrilla\PieceData.cs;..\GeoMod\Code\Guerrilla\PeopleTable.cs" />
+    <Compile Include="..\GeoMod\Code\Characters\CharacterFile.cs" />
+    <Compile Include="..\GeoMod\Code\Characters\Rig.cs" />
+    <Compile Include="..\GeoMod\Code\Characters\Animation.cs" />
+    <Compile Include="..\GeoMod\Code\Characters\ClothFile.cs" />
   </ItemGroup>
 </Project>

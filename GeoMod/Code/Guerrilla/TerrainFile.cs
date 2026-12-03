@@ -10,6 +10,8 @@ namespace GeoMod.Guerrilla;
 /// </summary>
 public static class TerrainFile
 {
+	const uint HavokSection = 0x484B434D, HavokPackfile = 0x57E0E057;
+
 	/// <summary>The rocks ("stitch pieces"): names after the texture names, 20 bytes each where its name is (+16), and elsewhere 56 bytes each: position, turn, -1, its name.</summary>
 	public static List<Placement> Rocks( byte[] t )
 	{
@@ -41,8 +43,8 @@ public static class TerrainFile
 	}
 
 	/// <summary>
-	/// The zone's height field (a Havok 5.5 hkpSampledHeightFieldShape), in metres, row by row along z from its lowest x and z; null for the
-	/// scenery zones round the map, which have none.
+	/// The zone's height field (a Havok 5.5 hkpSampledHeightFieldShape; Re-Mars-tered's is a 2014 one), in metres, row by row along z from its
+	/// lowest x and z; null for the scenery zones round the map, which have none.
 	/// </summary>
 	public static float[] Heights( byte[] t, out int samples, out float step )
 	{
@@ -51,8 +53,9 @@ public static class TerrainFile
 		step = 0;
 		int section = -1;
 		for ( int i = 0; i + 20 <= t.Length && section < 0; i++ )
-			if ( t[i] == 'M' && t[i + 1] == 'C' && t[i + 2] == 'K' && t[i + 3] == 'H' && Bytes.U32( t, i + 16 ) == 0x57E0E057 ) section = i;
+			if ( t[i] == 'M' && Bytes.U32( t, i ) == HavokSection && (Bytes.U32( t, i + 16 ) == HavokPackfile || HavokFile.Is( t, i + 16 )) ) section = i;
 		if ( section < 0 ) return null;
+		if ( HavokFile.Is( t, section + 16 ) ) return HeightsIn( new HavokFile( t, section + 16 ), out samples, out step );
 
 		int pack = section + 16, names = -1, data = -1;
 		for ( int s = 0; s < Bytes.I32( t, pack + 0x14 ); s++ )
@@ -77,6 +80,30 @@ public static class TerrainFile
 		var heights = new float[across * along];
 		for ( int k = 0; k < heights.Length; k++ ) heights[k] = Bytes.I16( t, from + k * 2 ) / 64f;
 		return heights;
+	}
+
+	static float[] HeightsIn( HavokFile havok, out int samples, out float step )
+	{
+		samples = 0;
+		step = 0;
+		var shape = havok.Objects.FirstOrDefault( x => x.Class == "hkpStorageSampledHeightFieldShape" );
+		if ( shape is null ) return null;
+		long across = shape.Get<long>( "xRes" ), along = shape.Get<long>( "zRes" );
+		var scale = shape.Get<float[]>( "intToFloatScale" );
+		var heights = shape.Get<float[]>( "storage" );
+		if ( across != along || across is < 2 or > 4096 || scale is null || scale[0] <= 0 || heights is null || heights.Length != across * along ) return null;
+		samples = (int)across;
+		step = scale[0];
+		var metres = new float[heights.Length];
+		for ( int k = 0; k < metres.Length; k++ ) metres[k] = heights[k] * scale[1];
+		return metres;
+	}
+
+	/// <summary>A Havok section's size: its header is 16 bytes, and from version 3 (Re-Mars-tered) on its size is the sum of two numbers.</summary>
+	static int HavokSize( byte[] t, int at )
+	{
+		if ( Bytes.U32( t, at ) != HavokSection ) throw new InvalidDataException( "no Havok section" );
+		return Bytes.I32( t, at + 8 ) + (Bytes.U16( t, at + 4 ) >= 3 ? Bytes.U16( t, at + 6 ) : 0);
 	}
 
 	/// <summary>A zone's ground and cliffs: what its four layers and its cliffs are drawn with.</summary>
@@ -112,7 +139,7 @@ public static class TerrainFile
 		}
 
 		// Its height field, a word for each sub-zone, then the cliffs' materials, each with names of its own
-		if ( Bytes.I32( t, data + 0x98 ) != -1 ) at += Bytes.I32( t, at + 8 );
+		if ( Bytes.I32( t, data + 0x98 ) != -1 ) at += HavokSize( t, at );
 		at = Bytes.Align( at, 4 ) + Bytes.I32( t, data + 0x48 ) * 4;
 		cliffs = new();
 		many = Count( Bytes.I32( t, data + 0x9C ) );
@@ -137,19 +164,43 @@ public static class TerrainFile
 		int data = DataAt( t ), layers = Bytes.I32( t, data + 0x74 );
 		if ( layers <= 0 ) return null;
 
-		// After the cliffs' materials: a block (its size at +4, counted from there), the zone's invisible walls (an empty header, 8 bytes for each, their shapes), then its
-		// layer map (its cells, a word for each of its materials, their names, a word for each again)
-		Materials( t, out _, out int at );
-		at = Bytes.Align( at, 16 );
-		at = Bytes.Align( at + 4 + Bytes.I32( t, at + 4 ), 16 );
-		at = Bytes.Align( at + 16 + Bytes.I32( t, data + 0x90 ) * 8, 16 );
-		if ( Bytes.U32( t, at ) != 0x484B434D ) throw new InvalidDataException( "no invisible walls" );
-		at = Bytes.Align( at + Bytes.I32( t, at + 8 ), 4 );
-		int many = Bytes.I32( t, data + 0x68 );
+		int at = LayerMapAt( t, data ), many = Bytes.I32( t, data + 0x68 );
 		at += Bytes.I32( t, data + 0x60 ) + many * 4;
 		for ( int k = 0; k < many; k++ ) at += Bytes.Name( t, at ).Length + 1;
 		at = Bytes.Align( Bytes.Align( at, 4 ) + many * 4, 4 );
 		return new UndergrowthFile( t, at, layers, Bytes.I32( t, data + 0x80 ), low );
+	}
+
+	/// <summary>
+	/// Where the zone's layer map is. After the cliffs' materials: a block (its size at +4, counted from there), the zone's invisible walls (an empty header,
+	/// 8 bytes for each, their shapes), then its layer map (its cells, a word for each of its materials, their names, a word for each again).
+	/// </summary>
+	static int LayerMapAt( byte[] t, int data )
+	{
+		Materials( t, out _, out int at );
+		at = Bytes.Align( at, 4 );
+		at = Bytes.Align( at + 4 + Bytes.I32( t, at + 4 ), 16 );
+		at = Bytes.Align( at + 16 + Bytes.I32( t, data + 0x90 ) * 8, 16 );
+		return Bytes.Align( at + HavokSize( t, at ), 4 );
+	}
+
+	/// <summary>What the ground is made of, for sounds and effects: 512 rows along z of 512 cells along x, a metre each, two bits for the number of one of the (up to four) materials. Null if it has no such map.</summary>
+	public static (byte[] Cells, List<string> Materials) LayerMap( byte[] t )
+	{
+		Check( t );
+		int data = DataAt( t ), size = Bytes.I32( t, data + 0x60 ), many = Bytes.I32( t, data + 0x68 );
+		if ( size != 0x10000 || many <= 0 ) return (null, null);
+		int at = LayerMapAt( t, data );
+		var cells = new byte[size];
+		Array.Copy( t, at, cells, 0, size );
+		at += size + many * 4;
+		var names = new List<string>();
+		for ( int k = 0; k < many; k++ )
+		{
+			names.Add( Bytes.Name( t, at ).ToLowerInvariant() );
+			at += names[k].Length + 1;
+		}
+		return (cells, names);
 	}
 
 	/// <summary>

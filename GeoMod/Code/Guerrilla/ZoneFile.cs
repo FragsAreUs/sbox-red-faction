@@ -52,6 +52,40 @@ public static class ZoneFile
 		return list;
 	}
 
+	/// <summary>The wind of a zone that has none of its own, in miles an hour.</summary>
+	public const float LeastWind = 75, MostWind = 85;
+
+	/// <summary>A zone's wind: its least and most speed.</summary>
+	public static (float Least, float Most) Wind( byte[] zone )
+	{
+		var (least, most) = (LeastWind, MostWind);
+		Each( zone, ( name, length, p ) =>
+		{
+			if ( name == WindLeast && length == 4 ) least = Bytes.F32( zone, p );
+			else if ( name == WindMost && length == 4 ) most = Bytes.F32( zone, p );
+		} );
+		return (least, most);
+	}
+
+	static readonly uint WindLeast = Bytes.Hash( "wind_min_speed" ), WindMost = Bytes.Hash( "wind_max_speed" );
+
+	/// <summary>All its objects' properties: name hash, length, where the value is.</summary>
+	static void Each( byte[] zone, Action<uint, int, int> found )
+	{
+		int count = Bytes.I32( zone, 8 ), at = 24 + Bytes.I32( zone, 12 ) * 4 + ((Bytes.U32( zone, 20 ) & 1) == 0 ? RelationTable : 0);
+		for ( int i = 0; i < count; i++ )
+		{
+			int properties = Bytes.U16( zone, at + 52 ), p = at + Header;
+			for ( int k = 0; k < properties; k++ )
+			{
+				int length = Bytes.U16( zone, p + 2 );
+				found( Bytes.U32( zone, p + 4 ), length, p + 8 );
+				p = Bytes.Align( p + 8 + length, 4 );
+			}
+			at += Bytes.U16( zone, at + 34 );
+		}
+	}
+
 	/// <summary>A few of Guerrilla's zones name a .rfgchunk_pc where they mean its .cchk_pc.</summary>
 	static string ChunkFileName( string name )
 	{

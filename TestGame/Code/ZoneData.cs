@@ -22,7 +22,7 @@ public sealed class ZoneData
 	public ZoneData( byte[] bytes )
 	{
 		_bytes = bytes;
-		if ( I() != 0x5A474652 || I() != 2 ) throw new Exception( "not a version 2 zone" );
+		if ( I() != 0x5A474652 || I() != 3 ) throw new Exception( "not a version 3 zone" );
 		Samples = I();
 		Step = F();
 		Corner = V();
@@ -42,7 +42,39 @@ public sealed class ZoneData
 			var prop = (flags & 1) == 0 ? null : new LooseProp( (flags & 2) != 0, (flags & 4) != 0, F(), F(), F(), F(), F() );
 			Things.Add( new Thing( rock, uid, name, new Transform( position, Rotation.LookAt( forward, up ) ), prop ) );
 		}
+		LeastWind = F();
+		MostWind = F();
+		var materials = new string[I()];
+		for ( int n = 0; n < materials.Length; n++ )
+		{
+			int length = I();
+			materials[n] = System.Text.Encoding.ASCII.GetString( bytes, _at, length );
+			_at += length;
+		}
+		if ( materials.Length > 0 )
+		{
+			_materials = materials;
+			_cells = new byte[512 * 512 / 4];
+			Array.Copy( bytes, _at, _cells, 0, _cells.Length );
+		}
 		_bytes = null;
+	}
+
+	readonly string[] _materials;
+	readonly byte[] _cells;
+
+	/// <summary>How fast its wind blows, in miles an hour.</summary>
+	public float LeastWind { get; }
+	public float MostWind { get; }
+
+	/// <summary>What the ground is made of at a place in the world ("terrain", "stone"), as far as sounds and effects go.</summary>
+	public string MaterialAt( Vector3 at )
+	{
+		if ( _cells is null ) return "terrain";
+		// Guerrilla's x is s&box's -y, its z s&box's x; both counted from the lowest
+		int x = (int)((Corner.y + WorldStreamer.ZoneSize - at.y) / 39.37f + 0.5f).Clamp( 0, 510 ), z = (int)((at.x - Corner.x) / 39.37f + 0.5f).Clamp( 0, 510 );
+		int cell = z * 512 + x;
+		return _materials[Math.Min( _cells[cell / 4] >> (cell & 3) * 2 & 3, _materials.Length - 1 )];
 	}
 
 	/// <summary>The ground's height at a place in the world, or null outside the zone.</summary>

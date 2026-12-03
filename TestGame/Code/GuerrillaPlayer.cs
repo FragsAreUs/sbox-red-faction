@@ -42,6 +42,10 @@ public sealed class GuerrillaPlayer : Component
 	public bool Aiming { get; private set; }
 	/// <summary>How much of a sprint is left: 1 while sprinting, down to 0.</summary>
 	public float SprintLeft => (_sprintFor / 0.3f).Clamp( 0, 1 );
+	/// <summary>Whether he is about to jump or jumps.</summary>
+	public bool Jumping => _jumpIn >= 0 || State == States.Jump;
+	/// <summary>His animations, null until they are there.</summary>
+	public AnimationMixer Mixer => _mixed?.Mixer;
 	/// <summary>How fast he last came down.</summary>
 	public float Impact { get; private set; }
 	/// <summary>Where he starts.</summary>
@@ -60,11 +64,12 @@ public sealed class GuerrillaPlayer : Component
 
 	GuerrillaCamera _camera;
 	SkinnedModelRenderer _body;
+	MixedAnimation _mixed;
 	Vector3 _moving;
 	Vector2 _stick;
 	readonly HashSet<PushedProp> _pushed = new();
-	float _sprintFor, _jumpIn = -1, _jumpAgain, _supportedFor, _stepDown, _slidFor, _air, _standAgain, _lastUp, _waited, _speedDown, _stateFor;
-	bool _wantCrouch, _noGroundAhead, _flatAhead, _nearStep, _askedJump;
+	float _sprintFor, _jumpIn = -1, _jumpAgain, _supportedFor, _stepDown, _slidFor, _air, _standAgain, _lastUp, _waited, _speedDown, _stateFor, _landed = 1;
+	bool _wantCrouch, _noGroundAhead, _flatAhead, _nearStep, _askedJump, _loaded, _wasJumping, _wasFalling, _runningJump;
 
 	protected override void OnStart()
 	{
@@ -75,12 +80,17 @@ public sealed class GuerrillaPlayer : Component
 
 	async Task Dress()
 	{
-		await Sandbox.Mounting.Directory.Mount( "rfg" );
-		var model = await Model.LoadAsync( $"mount://rfg/characters/{Character}.vmdl" );
+		await Sandbox.Mounting.Directory.Mount( Edition.Ident );
+		var model = await Model.LoadAsync( $"mount://{Edition.Ident}/characters/{Character}.vmdl" );
 		if ( !this.IsValid() || model is null || model.IsError ) return;
 		_body = AddComponent<SkinnedModelRenderer>();
 		_body.Model = model;
 		_body.UseAnimGraph = false;
+		// Until the rest is loaded
+		_body.Sequence.Name = "stand";
+		AddComponent<PersonSounds>().Character = Character;
+		_mixed = AddComponent<MixedAnimation>();
+		await _mixed.Load( _body, $"mount://{Edition.Ident}/characters/{Character}.vmdl", Holding );
 	}
 
 	/// <summary>Puts him at a place; he waits there until there is ground.</summary>
@@ -109,7 +119,7 @@ public sealed class GuerrillaPlayer : Component
 			if ( WorldPosition.z < -300 * M ) PutAt( Home );
 		}
 		Turn( delta );
-		Animate();
+		Animate( delta );
 		_camera.Follow( this, delta );
 	}
 
@@ -517,24 +527,56 @@ public sealed class GuerrillaPlayer : Component
 		WorldRotation = Rotation.FromYaw( now + by.Clamp( -TurnSpeed * delta, TurnSpeed * delta ) );
 	}
 
-	/// <summary>The nearest whole clip, for now: no blending between them.</summary>
-	void Animate()
+	/// <summary>The kind of weapon whose animations he has: Guerrilla has hardly any without one.</summary>
+	const string Holding = "ak";
+
+	/// <summary>What he may play soon, to have it loaded.</summary>
+	static readonly string[] s_states = { "stand", "run", "crouch", "crouch walk", "stand jump start", "run jump start", "calm fall state", "calm fall run state" };
+	static readonly string[] s_landings = { "land normal", "land normal stop", "land run", "land run stop", "land hard", "land light" };
+
+	/// <summary>Fades between what he does, by Guerrilla's rules.</summary>
+	void Animate( float delta )
 	{
-		if ( !_body.IsValid() ) return;
-		float speed = Velocity.WithZ( 0 ).Length, of = 0;
-		string clip;
-		if ( State == States.Jump ) clip = "jump";
-		else if ( State == States.Fall ) clip = "fall";
-		else if ( Crouching ) (clip, of) = speed > 0.2f ? ("crouch walk", 2.5f) : ("crouch", 0f);
-		else if ( speed < 0.2f ) clip = "stand";
-		else if ( speed < 2.6f ) (clip, of) = ("walk", 1.5f);
-		else if ( speed < 6.2f ) (clip, of) = ("run", 5f);
-		else (clip, of) = ("sprint", 8f);
-		if ( _body.Sequence.Name != clip )
-		{
-			_body.Sequence.Name = clip;
-			_body.Sequence.Looping = clip != "jump";
-		}
-		_body.PlaybackRate = of > 0 ? (speed / of).Clamp( 0.3f, 2f ) : 1;
+		if ( _mixed?.Mixer is not { } mixer ) return;
+		if ( !_loaded ) _loaded = mixer.Load( s_states, s_landings );
+		float speed = Velocity.WithZ( 0 ).Length;
+
+		bool jumping = _jumpIn >= 0 || State == States.Jump, falling = State == States.Fall;
+		if ( jumping && !_wasJumping ) _runningJump = _stick.LengthSquared > 0.5f && speed > 1;
+		if ( falling && !_wasJumping && !_wasFalling ) _runningJump = speed > 1;
+		if ( _wasFalling && !falling || _wasJumping && !jumping && !falling ) Land( mixer );
+		_wasJumping = jumping;
+		_wasFalling = falling;
+		_landed += delta;
+
+		// How fast the run goes: 0 to 1 standing to running, then up to 1.5 sprinting
+		float input = speed <= RunSpeed ? speed / RunSpeed : 1 + 0.5f * ((speed - RunSpeed) / (SprintSpeed - RunSpeed)).Clamp( 0, 1 );
+		if ( _sprintFor <= 0 ) input = MathF.Min( input, 1 );
+		mixer.Input = input;
+		mixer.Speed = jumping || falling ? -1 : speed * M;
+
+		var (state, fade) = ("stand", 0.4f);
+		if ( jumping ) (state, fade) = (_runningJump ? "run jump start" : "stand jump start", 0.035f);
+		else if ( falling ) state = _runningJump ? "calm fall run state" : "calm fall state";
+		else if ( Crouching ) (state, fade) = (_moving.LengthSquared > 0.04f ? "crouch walk" : "crouch", mixer.State == "stand" ? 0.2f : 0.3f);
+		// The run's slowest is standing: it goes there before he stands
+		else if ( _moving.LengthSquared > 0.04f || mixer.State == "run" && mixer.InputNow > 0 ) state = "run";
+		else if ( mixer.State == "crouch" ) fade = 0.2f;
+		if ( _landed < 0.15f ) fade = MathF.Min( fade, 0.15f );
+		mixer.Play( state, fade, mixer.State == "stand" ? 0 : input, jumping );
+		if ( _landed == 0 ) mixer.SetPhase( 0.5f );
+		mixer.Update( delta );
+	}
+
+	/// <summary>What he does as he comes down, by how fast that was and whether he goes on.</summary>
+	void Land( AnimationMixer mixer )
+	{
+		_landed = 0;
+		bool going = _stick.LengthSquared > 0.5f, running = Velocity.WithZ( 0 ).Length > 1;
+		bool ahead = _stick == Vector2.Zero || (Rotation.FromYaw( _camera.Heading ) * new Vector3( _stick.x, _stick.y, 0 ).Normal).Dot( WorldRotation.Forward ) > 0.8f;
+		if ( Impact > 12 ) mixer.Act( "land hard" );
+		else if ( Impact < 2 ) mixer.Act( "land light" );
+		else if ( ahead && running ) mixer.Act( going ? "land run" : "land run stop" );
+		else mixer.Act( going ? "land normal" : "land normal stop" );
 	}
 }

@@ -18,28 +18,21 @@ int problems = 0;
 foreach ( string name in new[] { "GeoMod", "TestGame" } ) problems += Checker.Compile( managed, Path.Combine( project, name, "Code" ), name );
 
 // The mount's readers on the real archives: every building, and the textures its materials name
-var index = new Dictionary<string, (GeoMod.Formats.Archive Archive, GeoMod.Formats.ArchiveFile File)>();
-foreach ( string path in Directory.GetFiles( Path.Combine( args[1], "build", "pc", "cache" ), "*.vpp_pc" ).Order() )
-{
-	try
-	{
-		var archive = new GeoMod.Formats.Archive( () => File.OpenRead( path ) );
-		foreach ( var f in archive.Files ) index.TryAdd( f.Name.ToLowerInvariant(), (archive, f) );
-	}
-	catch ( Exception e ) { problems++; Console.WriteLine( $"  {Path.GetFileName( path )}: {e.Message}" ); }
-}
-byte[]? Get( string name ) => index.TryGetValue( name.ToLowerInvariant(), out var x ) ? x.Archive.Read( x.File ) : null;
+var game = new GameFiles( args[1] );
+problems += game.Failed.Count;
+foreach ( string failed in game.Failed ) Console.WriteLine( $"  {failed}" );
+byte[]? Get( string name ) => game.Get( name );
 
 var kinds = new SortedDictionary<GeoMod.Guerrilla.SurfaceKind, int>(); var keys = new HashSet<string>(); var unknown = new Dictionary<uint, int>(); var missingAny = new SortedSet<string>();
 long orthogonal = 0, skewed = 0;
-int turnedRight = 0, read = 0, groups = 0, materials = 0, withTexture = 0, badTextures = 0, odd = 0;
+int turnedRight = 0, sizeOnly = 0, read = 0, groups = 0, materials = 0, withTexture = 0, badTextures = 0, odd = 0;
 long agree = 0, disagree = 0, pieceCount = 0, linkCount = 0, hullCount = 0, inBox = 0, noHull = 0, knownMaterial = 0, undrawn = 0;
 var most = (Name: "", Pieces: 0);
 var table = System.Text.Encoding.UTF8.GetString( Get( "rfg_materials.xtbl" )! );
 var materialNames = System.Text.RegularExpressions.Regex.Matches( table, "<Name>(.*?)</Name>" ).Select( m => GeoMod.Formats.Bytes.Hash( m.Groups[1].Value.Trim() ) ).ToHashSet();
 var missing = new SortedSet<string>();
 var formats = new SortedDictionary<int, int>();
-foreach ( string name in index.Keys.Where( k => k.EndsWith( ".cchk_pc" ) ).Order() )
+foreach ( string name in game.Named( ".cchk_pc" ) )
 {
 	try
 	{
@@ -54,11 +47,11 @@ foreach ( string name in index.Keys.Where( k => k.EndsWith( ".cchk_pc" ) ).Order
 			keys.Add( surface.Key );
 			if ( !GeoMod.Guerrilla.Surface.IsKnown( m ) ) unknown[m.Shader] = unknown.GetValueOrDefault( m.Shader ) + 1;
 			foreach ( string? used in new[] { surface.Color, surface.Normal, surface.Specular, surface.Layer1, surface.Layer2, surface.Mask } )
-				if ( used != null && !index.ContainsKey( used.ToLowerInvariant() + ".cvbm_pc" ) ) missingAny.Add( used );
+				if ( used != null && !game.Has( used + ".cvbm_pc" ) ) missingAny.Add( used );
 			materials++;
 			string? t = m.Texture( "Diffuse_Map" );
 			if ( t == null ) continue;
-			if ( index.ContainsKey( t.ToLowerInvariant() + ".cvbm_pc" ) ) withTexture++; else missing.Add( t );
+			if ( game.Has( t + ".cvbm_pc" ) ) withTexture++; else missing.Add( t );
 		}
 		// Do triangles turn the way their normals face, once x right, y up, z forward are s&box's forward, left, up?
 		foreach ( var part in chunk.Submeshes.SelectMany( x => x.Parts ) )
@@ -96,7 +89,7 @@ foreach ( string name in index.Keys.Where( k => k.EndsWith( ".cchk_pc" ) ).Order
 				int tris = chunk.Objects[0].Whole.Sum( w => chunk.Submeshes[w.Submesh].Parts.Where( q => q.Material == k ).Sum( q => q.Triangles.Count / 3 ) );
 				string Slot( uint h ) => new[] { "Diffuse_Map", "Normal_Map", "Specular_Map", "Environment_Map", "Decal_Map_1", "Decal_Map_2", "Glow_Map", "Diffuse_Map2", "Blend_Map", "Reflection_Map" }.FirstOrDefault( n => GeoMod.Formats.Bytes.Hash( n ) == h ) ?? h.ToString( "X8" );
 				string Constants() => string.Join( ", ", m.Constants.Select( c => $"{(new[] { "Diffuse_Color", "Diffuse_Map_TilingU", "Diffuse_Map_TilingV", "Specular_Color", "Specular_Power", "Specular_Alpha", "Environment_Map_Opacity", "Self_Illumination", "Glow_Color", "Normal_Map_Height" }.FirstOrDefault( n => GeoMod.Formats.Bytes.Hash( n ) == c.Key ) ?? c.Key.ToString( "X8" ))}={c.Value:F2}" ) );
-				Console.WriteLine( $"  {k} tris {tris} flags {m.Flags} shader {m.Shader:X8}: {string.Join( ", ", m.Textures.Select( t => { var f = index.TryGetValue( t.Value.ToLowerInvariant() + ".cvbm_pc", out var x ) ? GeoMod.Formats.TextureFile.Read( x.Archive.Read( x.File ) )[0] : default; return $"{Slot( t.Key )}={t.Value} ({f.Width}x{f.Height} f{f.Format} l{f.Levels})"; } ) )} | {Constants()}" );
+				Console.WriteLine( $"  {k} tris {tris} flags {m.Flags} shader {m.Shader:X8}: {string.Join( ", ", m.Textures.Select( t => { var f = Get( t.Value + ".cvbm_pc" ) is { } texture ? GeoMod.Formats.TextureFile.Read( texture )[0] : default; return $"{Slot( t.Key )}={t.Value} ({f.Width}x{f.Height} f{f.Format} l{f.Levels})"; } ) )} | {Constants()}" );
 			}
 		if ( name.Contains( "pillbox" ) )
 		{
@@ -123,7 +116,8 @@ Console.WriteLine( $"surfaces: {string.Join( ", ", kinds.Select( k => $"{k.Key} 
 Console.WriteLine( $"tangents across their normals: {orthogonal}, not: {skewed}" );
 Console.WriteLine( $"triangles facing their normals as stored: {agree}, the other way: {disagree}" );
 
-foreach ( string name in index.Keys.Where( k => k.EndsWith( ".cvbm_pc" ) ) )
+int bigs = 0;
+foreach ( string name in game.Named( ".cvbm_pc" ) )
 {
 	try
 	{
@@ -131,7 +125,14 @@ foreach ( string name in index.Keys.Where( k => k.EndsWith( ".cvbm_pc" ) ) )
 		{
 			formats[t.Format] = formats.GetValueOrDefault( t.Format ) + 1;
 			int size = GeoMod.Formats.TextureFile.SizeOf( t.Format, t.Width, t.Height, t.Levels );
-			byte[]? pixels = Get( name.Replace( ".cvbm_pc", ".gvbm_pc" ) );
+			string pixelsName = name.Replace( ".cvbm_pc", ".gvbm_pc" );
+			// Unpacking a big container takes a second, so only every 16th texture of those is unpacked
+			if ( game.Has( pixelsName ) && game.At( pixelsName ).Archive.IsBig && bigs++ % 16 != 0 )
+			{
+				if ( size < 0 || t.At + size > game.At( pixelsName ).File.Size ) badTextures++; else sizeOnly++;
+				continue;
+			}
+			byte[]? pixels = Get( pixelsName );
 			// The turned pixels end with the whole largest level, and start with the last one
 			if ( size > 0 && pixels != null && t.At + size <= pixels.Length )
 			{
@@ -145,7 +146,8 @@ foreach ( string name in index.Keys.Where( k => k.EndsWith( ".cvbm_pc" ) ) )
 	}
 	catch ( Exception e ) { badTextures++; if ( badTextures < 6 ) Console.WriteLine( $"  {name}: {e.Message}" ); }
 }
-Console.WriteLine( $"textures by format: {string.Join( ", ", formats.Select( x => $"{x.Key}: {x.Value}" ) )}; unreadable: {badTextures}; levels turned right: {turnedRight}" );
+Console.WriteLine( $"textures by format: {string.Join( ", ", formats.Select( x => $"{x.Key}: {x.Value}" ) )}; unreadable: {badTextures}; levels turned right: {turnedRight}; only their size looked at: {sizeOnly}" );
+Kinds.Read( game );
 Console.WriteLine( problems == 0 ? "OK" : $"{problems} problems" );
 return problems == 0 ? 0 : 1;
 

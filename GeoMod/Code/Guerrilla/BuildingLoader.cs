@@ -25,6 +25,11 @@ public class BuildingLoader : ResourceLoader<GuerrillaMount>
 	protected override ResourceLoader ResolveChild( string name, out ResourceType type )
 	{
 		type = ResourceType.Model;
+		if ( name == "textures.txt" )
+		{
+			type = ResourceType.Text;
+			return new TexturesLoader( _file );
+		}
 		int dot = name.LastIndexOf( '.' );
 		var parts = (dot < 0 ? name : name.Substring( 0, dot )).Split( '_' );
 		uint uid = 0;
@@ -96,6 +101,20 @@ public class BuildingLoader : ResourceLoader<GuerrillaMount>
 			}
 			indices.Add( to );
 		}
+	}
+}
+
+/// <summary>Reads a building's textures on the thread it is loaded on, for its model to be made without waiting for them. Gives nothing but its name.</summary>
+public class TexturesLoader : ResourceLoader<GuerrillaMount>
+{
+	readonly string _file;
+
+	public TexturesLoader( string file ) => _file = file;
+
+	protected override object Load()
+	{
+		Host.ReadTexturesAhead( Host.ReadChunk( _file ) );
+		return _file;
 	}
 }
 

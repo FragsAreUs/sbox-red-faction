@@ -74,8 +74,8 @@ public sealed class WorldStreamer : Component
 
 	async Task Start()
 	{
-		_mount = await Sandbox.Mounting.Directory.Mount( "rfg" );
-		if ( _mount?.GetByPath( "mount://rfg/zones.txt" ) is not { } loader || await loader.GetOrCreate() is not string text ) return;
+		_mount = await Sandbox.Mounting.Directory.Mount( Edition.Ident );
+		if ( _mount?.GetByPath( $"mount://{Edition.Ident}/zones.txt" ) is not { } loader || await loader.GetOrCreate() is not string text ) return;
 		_map = new();
 		foreach ( var name in text.Split( '\n' ) )
 		{
@@ -122,7 +122,7 @@ public sealed class WorldStreamer : Component
 	{
 		try
 		{
-			var loader = _mount.GetByPath( $"mount://rfg/zones/{zone.Name}.zone" );
+			var loader = _mount.GetByPath( $"mount://{Edition.Ident}/zones/{zone.Name}.zone" );
 			zone.Data = await GameTask.RunInThreadAsync( async () => new ZoneData( (byte[])await loader.GetOrCreate() ) );
 			await GameTask.MainThread();
 			if ( !this.IsValid() ) return;
@@ -149,7 +149,7 @@ public sealed class WorldStreamer : Component
 		foreach ( var ground in zone.Ground ) ground?.Delete();
 		foreach ( var growth in zone.Growth ) growth?.Delete();
 		foreach ( var body in zone.Bodies ) body?.Remove();
-		foreach ( var solid in zone.Solid.Values ) solid.Remove();
+		foreach ( var solid in zone.Solid.Values ) Remove( solid );
 		_zones.Remove( zone.Name );
 	}
 
@@ -173,7 +173,7 @@ public sealed class WorldStreamer : Component
 			if ( zone.Ground[n] is null || zone.Detailed[n] != detailed )
 				Make( $"{zone.Name} ground {n}", () =>
 				{
-					var model = detailed ? zone.Detail[index] : Model.Load( $"mount://rfg/zones/{zone.Name}.vmdl/far_{index}.vmdl" );
+					var model = detailed ? zone.Detail[index] : Model.Load( $"mount://{Edition.Ident}/zones/{zone.Name}.vmdl/far_{index}.vmdl" );
 					zone.Ground[index]?.Delete();
 					zone.Ground[index] = new SceneObject( Scene.SceneWorld, model, new Transform( zone.Data.Corner ) );
 					zone.Detailed[index] = detailed;
@@ -206,7 +206,7 @@ public sealed class WorldStreamer : Component
 	async Task Grow( Zone zone, int number )
 	{
 		zone.GrowthAsked[number] = true;
-		var loader = _mount.GetByPath( $"mount://rfg/ground/{zone.Name}_{number}.vmdl/undergrowth.vmdl" );
+		var loader = _mount.GetByPath( $"mount://{Edition.Ident}/ground/{zone.Name}_{number}.vmdl/undergrowth.vmdl" );
 		if ( loader is null ) return;
 		var model = await Model.LoadAsync( loader.Path );
 		if ( !this.IsValid() || !_zones.ContainsValue( zone ) || model is null || model.IsError || model.MeshCount == 0 || zone.Growth[number] is not null ) return;
@@ -220,7 +220,7 @@ public sealed class WorldStreamer : Component
 	async Task ReadGround( Zone zone, int number )
 	{
 		zone.Asked[number] = true;
-		var loader = _mount.GetByPath( $"mount://rfg/ground/{zone.Name}_{number}.vmdl" );
+		var loader = _mount.GetByPath( $"mount://{Edition.Ident}/ground/{zone.Name}_{number}.vmdl" );
 		if ( loader is null ) return;
 		var model = await Model.LoadAsync( loader.Path );
 		if ( model is not null && !model.IsError ) zone.Detail[number] = model;
@@ -241,7 +241,7 @@ public sealed class WorldStreamer : Component
 			if ( hidden || watch.Elapsed.TotalMilliseconds > Budget ) continue;
 			Make( name + " far", () =>
 			{
-				var model = Model.Load( $"mount://rfg/zones/{name}.vmdl" );
+				var model = Model.Load( $"mount://{Edition.Ident}/zones/{name}.vmdl" );
 				_far[name] = model is null || model.IsError ? null : new SceneObject( Scene.SceneWorld, model, new Transform( corner ) );
 			} );
 		}
@@ -253,7 +253,7 @@ public sealed class WorldStreamer : Component
 		{
 			int index = zone.Order[zone.Next];
 			var thing = zone.Data.Things[index];
-			var path = thing.Rock ? $"mount://rfg/rocks/{thing.Name}.vmdl" : $"mount://rfg/buildings/{thing.Name}.vmdl/object_{thing.Uid}.vmdl";
+			var path = thing.Rock ? $"mount://{Edition.Ident}/rocks/{thing.Name}.vmdl" : $"mount://{Edition.Ident}/buildings/{thing.Name}.vmdl/object_{thing.Uid}.vmdl";
 			if ( !_models.ContainsKey( path ) && !Read( thing, path ) ) return true;  // being read on another thread: the rest waits
 
 			Make( thing.Name, () =>
@@ -283,8 +283,14 @@ public sealed class WorldStreamer : Component
 
 	async Task ReadAhead( string name, uint uid )
 	{
-		var loader = _mount.GetByPath( $"mount://rfg/buildings/{name}.vmdl/object_{uid}.pieces" );
-		try { if ( loader is not null ) await GameTask.RunInThreadAsync( async () => { await loader.GetOrCreate(); } ); }
+		var loader = _mount.GetByPath( $"mount://{Edition.Ident}/buildings/{name}.vmdl/object_{uid}.pieces" );
+		// Its textures apart: what stands on it waits for its pieces
+		var textures = _mount.GetByPath( $"mount://{Edition.Ident}/buildings/{name}.vmdl/textures.txt" );
+		try
+		{
+			if ( loader is not null ) await GameTask.RunInThreadAsync( async () => { await loader.GetOrCreate(); } );
+			if ( textures is not null ) await GameTask.RunInThreadAsync( async () => { await textures.GetOrCreate(); } );
+		}
 		catch ( Exception e ) { Log.Warning( $"{name}: {e.Message}" ); }
 		await GameTask.MainThread();
 		_reading--;
@@ -299,7 +305,7 @@ public sealed class WorldStreamer : Component
 		foreach ( var (index, body) in zone.Solid.ToList() )
 		{
 			if ( zone.Data.Things[index].Place.Position.Distance( at ) < far ) continue;
-			body.Remove();
+			Remove( body );
 			zone.Solid.Remove( index );
 		}
 		for ( int n = 0; n < zone.Data.Things.Count; n++ )
@@ -308,7 +314,7 @@ public sealed class WorldStreamer : Component
 			if ( zone.Solid.ContainsKey( n ) || zone.Reading.Contains( n ) || thing.Prop is { Loose: true } || thing.Place.Position.Distance( at ) > near ) continue;
 			if ( thing.Rock )
 			{
-				if ( !_models.TryGetValue( $"mount://rfg/rocks/{thing.Name}.vmdl", out var model ) || model?.Physics is null ) continue;
+				if ( !_models.TryGetValue( $"mount://{Edition.Ident}/rocks/{thing.Name}.vmdl", out var model ) || model?.Physics is null ) continue;
 				Make( thing.Name + " collision", () =>
 				{
 					var body = NewBody( thing.Place );
@@ -393,7 +399,9 @@ public sealed class WorldStreamer : Component
 		collider.Model = model;
 		collider.Friction = thing.Prop.Friction;
 		collider.Elasticity = thing.Prop.Bounce;
-		made.AddComponent<PushedProp>().Prop = thing.Prop;
+		var pushed = made.AddComponent<PushedProp>();
+		pushed.Prop = thing.Prop;
+		_ = FindSurface( pushed, thing );
 		var body = made.AddComponent<Rigidbody>();
 		body.MassOverride = thing.Prop.Mass;
 		body.LinearDamping = thing.Prop.Damping;
@@ -401,9 +409,18 @@ public sealed class WorldStreamer : Component
 		return made;
 	}
 
+	async Task FindSurface( PushedProp prop, ZoneData.Thing thing )
+	{
+		var loader = _mount.GetByPath( $"mount://{Edition.Ident}/buildings/{thing.Name}.vmdl/object_{thing.Uid}.pieces" );
+		if ( loader is null ) return;
+		var file = await GameTask.RunInThreadAsync( async () => await loader.GetOrCreate() is byte[] bytes ? new PieceFile( bytes ) : null );
+		await GameTask.MainThread();
+		if ( prop.IsValid() && file?.Pieces.FirstOrDefault() is { } piece ) prop.Surface = (piece.Material, piece.Shape);
+	}
+
 	async Task Solidify( Zone zone, int index, ZoneData.Thing thing )
 	{
-		var loader = _mount.GetByPath( $"mount://rfg/buildings/{thing.Name}.vmdl/object_{thing.Uid}.pieces" );
+		var loader = _mount.GetByPath( $"mount://{Edition.Ident}/buildings/{thing.Name}.vmdl/object_{thing.Uid}.pieces" );
 		PieceFile file = null;
 		try { if ( loader is not null ) file = await GameTask.RunInThreadAsync( async () => await loader.GetOrCreate() is byte[] bytes ? new PieceFile( bytes ) : null ); }
 		catch ( Exception e ) { Log.Warning( $"{thing.Name}: {e.Message}" ); }
@@ -415,11 +432,12 @@ public sealed class WorldStreamer : Component
 		{
 			var watch = Stopwatch.StartNew();
 			for ( ; n < file.Pieces.Count && watch.Elapsed.TotalMilliseconds < Budget / 2; n++ )
-				foreach ( var hull in file.Pieces[n].Hulls ) body.AddHullShape( file.Pieces[n].Centre, Rotation.Identity, hull, false );
+				foreach ( var hull in file.Pieces[n].Hulls )
+					if ( body.AddHullShape( file.Pieces[n].Centre, Rotation.Identity, hull, false ) is { } shape ) _surfaces[shape] = (file.Pieces[n].Material, file.Pieces[n].Shape);
 			n--;
 			Note( watch.Elapsed.TotalMilliseconds, thing.Name + " hulls" );
 			if ( n + 1 < file.Pieces.Count ) await GameTask.DelaySeconds( 0.005f );
-			if ( !this.IsValid() || !_zones.ContainsValue( zone ) ) { body.Remove(); return; }
+			if ( !this.IsValid() || !_zones.ContainsValue( zone ) ) { Remove( body ); return; }
 		}
 		zone.Solid[index] = body;
 		zone.Reading.Remove( index );
@@ -437,6 +455,37 @@ public sealed class WorldStreamer : Component
 	void Note( double ms, string what )
 	{
 		if ( ms > Longest.Ms ) Longest = (ms, what);
+	}
+
+	/// <summary>What is under a place, for sounds: its material ("steel") and its shape ("solid"). Null if nothing is there.</summary>
+	public (string Material, string Shape)? SurfaceUnder( Vector3 feet )
+	{
+		var hit = Scene.Trace.Ray( feet + Vector3.Up * 39.37f, feet - Vector3.Up * 2 * 39.37f ).IgnoreGameObjectHierarchy( Viewer ).Run();
+		return hit.Hit ? SurfaceOf( hit ) : null;
+	}
+
+	/// <summary>The same of what a trace hit.</summary>
+	public (string Material, string Shape) SurfaceOf( SceneTraceResult hit )
+	{
+		if ( hit.Shape is not null && _surfaces.TryGetValue( hit.Shape, out var surface ) ) return surface;
+		if ( hit.GameObject.IsValid() && hit.GameObject.GetComponentInParent<PushedProp>() is { Surface: not null } prop ) return prop.Surface.Value;
+		return (GroundAt( hit.EndPosition ), "solid");
+	}
+
+	readonly Dictionary<PhysicsShape, (string, string)> _surfaces = new();
+
+	string GroundAt( Vector3 at ) => ZoneAt( at )?.Data.MaterialAt( at ) ?? "terrain";
+
+	Zone ZoneAt( Vector3 at ) => _zones.Values.FirstOrDefault( x => x.Ready && DistanceTo( x.Data.Corner, at ) <= 0 );
+
+	/// <summary>The least and most the wind blows at a place, in miles an hour, if its zone is loaded.</summary>
+	public (float Least, float Most)? WindAt( Vector3 at ) => ZoneAt( at ) is { } zone ? (zone.Data.LeastWind, zone.Data.MostWind) : null;
+
+	/// <summary>Removes a thing's collision.</summary>
+	void Remove( PhysicsBody body )
+	{
+		foreach ( var shape in body.Shapes ) _surfaces.Remove( shape );
+		body.Remove();
 	}
 
 	/// <summary>The ground's height at a place, if its zone is loaded.</summary>

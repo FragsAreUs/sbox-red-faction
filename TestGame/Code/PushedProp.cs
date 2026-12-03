@@ -8,6 +8,8 @@ public sealed class PushedProp : Component
 	const float Light = 300, Small = 1.3f;
 
 	public ZoneData.LooseProp Prop { get; set; }
+	/// <summary>What it counts as for sounds, once that is known.</summary>
+	public (string Material, string Shape)? Surface { get; set; }
 
 	/// <summary>How fast it goes along a direction, in metres a second, if that is against it; 0 otherwise.</summary>
 	public float SpeedAway( Vector3 normal ) => GetComponent<Rigidbody>() is { } body ? MathF.Min( 0, body.Velocity.Dot( normal ) / M ) : 0;

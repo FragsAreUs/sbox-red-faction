@@ -12,6 +12,8 @@ public sealed class PieceFile
 		public BBox Box;
 		public float Mass, Strength;
 		public int Flags;
+		/// <summary>What it counts as for sounds and effects ("steel"), and its shape by its box's sides ("solid", "sheet", "pole").</summary>
+		public string Material, Shape;
 		public bool Drawn;
 		public List<List<Vector3>> Hulls = new();
 		/// <summary>The numbers of its links.</summary>
@@ -27,8 +29,8 @@ public sealed class PieceFile
 
 	public static async Task<PieceFile> Load( string building )
 	{
-		var mount = await Sandbox.Mounting.Directory.Mount( "rfg" );
-		var loader = mount?.GetByPath( $"mount://rfg/buildings/{building}.pieces" );
+		var mount = await Sandbox.Mounting.Directory.Mount( Edition.Ident );
+		var loader = mount?.GetByPath( $"mount://{Edition.Ident}/buildings/{building}.pieces" );
 		return loader is null ? null : (await loader.GetOrCreate()) is byte[] bytes ? new PieceFile( bytes ) : null;
 	}
 
@@ -38,8 +40,15 @@ public sealed class PieceFile
 	public PieceFile( byte[] bytes )
 	{
 		_bytes = bytes;
-		if ( I() != 0x50474652 || I() != 1 ) throw new Exception( "not a version 1 piece file" );
+		if ( I() != 0x50474652 || I() != 2 ) throw new Exception( "not a version 2 piece file" );
 		int groups = I(), pieces = I(), links = I();
+		var materials = new string[I()];
+		for ( int n = 0; n < materials.Length; n++ )
+		{
+			int length = I();
+			materials[n] = System.Text.Encoding.ASCII.GetString( bytes, _at, length );
+			_at += length;
+		}
 		for ( int n = 0; n < groups; n++ ) Groups.Add( new Group( I(), I() ) );
 		for ( int n = 0; n < pieces; n++ )
 		{
@@ -48,6 +57,8 @@ public sealed class PieceFile
 			piece.Mass = F();
 			piece.Strength = F();
 			piece.Flags = I();
+			piece.Material = materials[I()];
+			piece.Shape = ShapeOf( piece.Box.Size );
 			piece.Drawn = I() != 0;
 			int hulls = I();
 			for ( int h = 0; h < hulls; h++ )
@@ -67,6 +78,14 @@ public sealed class PieceFile
 			Links.Add( link );
 		}
 		_bytes = null;
+	}
+
+	/// <summary>A pole is over five times as long as it is wide, a sheet less than a tenth as thick.</summary>
+	static string ShapeOf( Vector3 size )
+	{
+		float most = MathF.Max( size.x, MathF.Max( size.y, size.z ) ), least = MathF.Min( size.x, MathF.Min( size.y, size.z ) );
+		float middle = size.x + size.y + size.z - most - least;
+		return most > 5 * middle ? "pole" : least < 0.1f * middle ? "sheet" : "solid";
 	}
 
 	int I() { _at += 4; return BitConverter.ToInt32( _bytes, _at - 4 ); }

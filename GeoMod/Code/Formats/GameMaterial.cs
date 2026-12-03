@@ -21,13 +21,14 @@ public sealed class GameMaterial
 
 	/// <summary>The materials of a mesh or material file, by where its list of them, how many there are, and the texture names are.</summary>
 	/// <param name="texturesAt">Where a material's textures start in it: 0x20 in Guerrilla, 0x24 in Armageddon.</param>
-	public static List<GameMaterial> Read( byte[] c, int list, int count, int names, int texturesAt )
+	/// <param name="pointer">The bytes of one of the list's numbers: 8 in Re-Mars-tered.</param>
+	public static List<GameMaterial> Read( byte[] c, int list, int count, int names, int texturesAt, int pointer = 4 )
 	{
 		if ( count is < 0 or > 1024 ) throw new InvalidDataException( $"{count} materials" );
 		var materials = new List<GameMaterial>();
 		for ( int k = 0; k < count; k++ )
 		{
-			int at = Bytes.I32( c, list + k * 4 ), textures = Bytes.U16( c, at + 0x10 ), constants = Bytes.U8( c, at + 0x12 );
+			int at = Bytes.I32( c, list + k * pointer ), textures = Bytes.U16( c, at + 0x10 ), constants = Bytes.U8( c, at + 0x12 );
 			var material = new GameMaterial { Shader = Bytes.U32( c, at + 4 ), Name = Bytes.U32( c, at + 8 ), Flags = Bytes.U32( c, at + 12 ) };
 			for ( int t = 0; t < textures; t++ )
 			{
@@ -47,10 +48,18 @@ public sealed class GameMaterial
 		return materials;
 	}
 
-	/// <summary>The materials of one of Guerrilla's material files (.mat_pc).</summary>
+	/// <summary>The materials a mesh file's header tells of.</summary>
+	public static List<GameMaterial> ReadMesh( byte[] c, int texturesAt, bool remastered )
+	{
+		int Field( int number ) => Bytes.I32( c, MeshBuffers.HeaderAt( number, remastered ) );
+		return Read( c, Field( 0 ), Field( 1 ), Field( 2 ), texturesAt, remastered ? 8 : 4 );
+	}
+
+	/// <summary>The materials of one of Guerrilla's material files (.mat_pc; Re-Mars-tered's are version 2).</summary>
 	public static List<GameMaterial> ReadFile( byte[] c )
 	{
-		if ( Bytes.U32( c, 0 ) != 0xB01DFACE || Bytes.I32( c, 4 ) != 1 ) throw new InvalidDataException( "not a material file (version 1)" );
+		if ( Bytes.U32( c, 0 ) != 0xB01DFACE || Bytes.I32( c, 4 ) is not (1 or 2) ) throw new InvalidDataException( "not a material file (version 1 or 2)" );
+		if ( Bytes.I32( c, 4 ) == 2 ) return Read( c, Bytes.I32( c, 0x10 ), Bytes.I32( c, 0x18 ), Bytes.I32( c, 0x20 ), 0x20, 8 );
 		return Read( c, Bytes.I32( c, 0x0C ), Bytes.I32( c, 0x10 ), Bytes.I32( c, 0x14 ), 0x20 );
 	}
 }

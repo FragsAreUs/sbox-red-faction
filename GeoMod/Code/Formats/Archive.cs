@@ -25,20 +25,41 @@ public sealed class Archive
 	const int MostNameBytes = 16 * 1024 * 1024;
 	const int MostFileBytes = 256 * 1024 * 1024;
 
-	/// <summary>How much unpacked data of containers is kept, all together.</summary>
+	/// <summary>How much unpacked data of containers is kept, all together. Of a container with more (Re-Mars-tered's have up to 350 MB) only the textures that are nowhere else are.</summary>
 	const long MostKept = 96 * 1024 * 1024;
 
 	static readonly List<Archive> Kept = new();
 
 	readonly Func<Stream> _open;
 	readonly long _start;
-	readonly int _dataSize;
+	readonly uint _dataSize;
 	byte[] _unpacked;
+	/// <summary>Where the files of a big container are that are kept, one after another.</summary>
+	Dictionary<string, long> _keptAt;
+	HashSet<string> _textures = new();
 	readonly uint _flags;
 	readonly long _dataAt;
 	readonly int _condensedSize;
 
 	public IReadOnlyList<ArchiveFile> Files { get; }
+
+	/// <summary>How many bytes may have to be unpacked to read one of its files; 0 if each is by itself.</summary>
+	public long Unpacks => (_flags & Compressed) != 0 && (_flags & Condensed) != 0 ? _dataSize : 0;
+
+	/// <summary>Whether that is too much to keep: anything that is elsewhere too is better read there.</summary>
+	public bool IsBig => Unpacks > MostKept;
+
+	/// <summary>Says which of a big container's textures are wanted from it, by their lower-case names: one unpacking does for them all.</summary>
+	public void Want( HashSet<string> textures )
+	{
+		lock ( Kept )
+		{
+			_textures = textures;
+			_keptAt = null;
+			_unpacked = null;
+			Kept.Remove( this );
+		}
+	}
 
 	/// <param name="open">Opens the archive; called again for each file read.</param>
 	/// <param name="start">Where it starts, for a container inside an uncompressed archive.</param>
@@ -56,7 +77,7 @@ public sealed class Archive
 		int sizeAt = version == GuerrillaVersion ? 16 : 12;
 
 		_flags = Bytes.U32( header, 0x14C );
-		_dataSize = Bytes.I32( header, 0x164 );
+		_dataSize = Bytes.U32( header, 0x164 );
 		_condensedSize = Bytes.I32( header, 0x168 );
 		int count = Bytes.I32( header, 0x154 );
 		int directorySize = Bytes.I32( header, 0x15C );
@@ -72,12 +93,18 @@ public sealed class Archive
 		_dataAt = namesAt + Bytes.Align( (long)namesSize, BlockSize );
 
 		var files = new List<ArchiveFile>( count );
-		long stored = _dataAt;
+		long stored = _dataAt, started = 0;
 		bool separate = (_flags & (Compressed | Condensed)) == Compressed;
 		for ( int i = 0; i < count; i++ )
 		{
 			int e = i * entrySize;
-			long offset = Bytes.U32( directory, e + 8 );
+			long offset = started + Bytes.U32( directory, e + 8 );
+			if ( files.Count > 0 && files[^1].At - offset > int.MaxValue )
+			{
+				// Past 4 GB the places start from 0 again
+				started += 1L << 32;
+				offset += 1L << 32;
+			}
 			int size = Bytes.I32( directory, e + sizeAt ), compressed = Bytes.I32( directory, e + sizeAt + 4 );
 			files.Add( new ArchiveFile( Bytes.Name( names, Bytes.I32( directory, e ) ), size, compressed, separate ? stored : offset ) );
 			if ( separate ) stored += Bytes.Align( (long)compressed, BlockSize );
@@ -107,28 +134,82 @@ public sealed class Archive
 	/// <summary>A file of a condensed archive. All its data is unpacked at once, and kept for the next files for a while.</summary>
 	byte[] ReadCondensed( Stream archive, ArchiveFile file, int from, int length )
 	{
-		byte[] all;
-		lock ( Kept )
+		if ( IsBig && !IsKept( file ) )
 		{
-			all = _unpacked;
-			if ( all is not null ) Kept.Remove( this );
+			using var packed = Packed( archive );
+			return Unpack( packed.Read, file.At + from, length );
 		}
-		all ??= Unpack( Read( archive, _dataAt, Within( _condensedSize ) ), 0, Within( _dataSize ) );
-		lock ( Kept )
+		byte[] all;
+		// Whoever wants it while another thread unpacks it waits for that
+		lock ( _turn )
 		{
-			_unpacked = all;
-			Kept.Remove( this );
-			Kept.Add( this );
-			while ( Kept.Count > 1 && Kept.Sum( x => (long)x._unpacked.Length ) > MostKept )
+			lock ( Kept ) all = _unpacked;
+			all ??= IsBig ? UnpackKept( archive ) : Unpack( Read( archive, _dataAt, Within( _condensedSize ) ), 0, (int)_dataSize );
+			lock ( Kept )
 			{
-				Kept[0]._unpacked = null;
-				Kept.RemoveAt( 0 );
+				_unpacked = all;
+				Kept.Remove( this );
+				Kept.Add( this );
+				while ( Kept.Count > 1 && Kept.Sum( x => (long)x._unpacked.Length ) > MostKept )
+				{
+					Kept[0]._unpacked = null;
+					Kept.RemoveAt( 0 );
+				}
 			}
 		}
-		if ( file.At < 0 || file.At + file.Size > all.Length ) throw new InvalidDataException( $"{file.Name} runs past its container's end" );
+		long at = !IsBig ? file.At : KeptAt.TryGetValue( file.Name, out long to ) ? to : -1;
+		if ( at < 0 || at + file.Size > all.Length ) throw new InvalidDataException( $"{file.Name} runs past its container's end" );
 		var bytes = new byte[length];
-		Array.Copy( all, file.At + from, bytes, 0, length );
+		Array.Copy( all, at + from, bytes, 0, length );
 		return bytes;
+	}
+
+	static bool IsTexture( ArchiveFile file ) => file.Name.EndsWith( ".gvbm_pc", StringComparison.OrdinalIgnoreCase ) || file.Name.EndsWith( ".gpeg_pc", StringComparison.OrdinalIgnoreCase );
+
+	readonly object _turn = new();
+
+	bool IsKept( ArchiveFile file ) => !IsTexture( file ) || _textures.Contains( file.Name.ToLowerInvariant() );
+
+	Dictionary<string, long> KeptAt
+	{
+		get
+		{
+			if ( _keptAt is { } known ) return known;
+			var places = new Dictionary<string, long>();
+			long at = 0;
+			foreach ( var file in Files.Where( IsKept ) )
+			{
+				places.TryAdd( file.Name, at );
+				at += file.Size;
+			}
+			return _keptAt = places;
+		}
+	}
+
+	/// <summary>The files of a big container that are kept, one after another.</summary>
+	byte[] UnpackKept( Stream archive )
+	{
+		var files = Files.Where( IsKept ).ToList();
+		var bytes = new byte[Within( (int)Math.Min( files.Sum( x => (long)x.Size ), int.MaxValue ) )];
+		using var packed = Packed( archive );
+		long done = 0;
+		int to = 0;
+		foreach ( var file in files )
+		{
+			if ( file.At < done || file.Size < 0 ) throw new InvalidDataException( $"{file.Name} isn't after the file before" );
+			Skip( packed.Read, file.At - done );
+			Fill( packed.Read, bytes, to, file.Size );
+			done = file.At + file.Size;
+			to += file.Size;
+		}
+		return bytes;
+	}
+
+	/// <summary>A container's data.</summary>
+	PackedPart Packed( Stream archive )
+	{
+		archive.Seek( _start + _dataAt, SeekOrigin.Begin );
+		return new PackedPart( archive, _condensedSize );
 	}
 
 	static int Within( int size ) =>
@@ -140,34 +221,48 @@ public sealed class Archive
 		if ( packed.Length < 2 ) throw new InvalidDataException( "no compressed data" );
 		using var memory = new MemoryStream( packed, 2, packed.Length - 2 );
 		using var stream = new DeflateStream( memory, CompressionMode.Decompress );
+		return Unpack( stream.Read, skip, size );
+	}
+
+	/// <summary>Reads some of what is asked for; 0 at the end.</summary>
+	internal delegate int Reader( byte[] to, int at, int length );
+
+	static byte[] Unpack( Reader packed, long skip, int size )
+	{
+		Skip( packed, skip );
+		var bytes = new byte[size];
+		Fill( packed, bytes, 0, size );
+		return bytes;
+	}
+
+	static void Skip( Reader read, long skip )
+	{
+		if ( skip <= 0 ) return;
 		var passed = new byte[0x8000];
 		while ( skip > 0 )
 		{
-			int some = stream.Read( passed, 0, (int)Math.Min( skip, passed.Length ) );
+			int some = read( passed, 0, (int)Math.Min( skip, passed.Length ) );
 			if ( some <= 0 ) throw new InvalidDataException( "the compressed data ends early" );
 			skip -= some;
 		}
-		var bytes = new byte[size];
-		Fill( stream, bytes );
-		return bytes;
 	}
 
 	byte[] Read( Stream stream, long at, int length )
 	{
 		stream.Seek( _start + at, SeekOrigin.Begin );
 		var bytes = new byte[length];
-		Fill( stream, bytes );
+		Fill( stream.Read, bytes, 0, length );
 		return bytes;
 	}
 
-	static void Fill( Stream stream, byte[] bytes )
+	internal static void Fill( Reader read, byte[] bytes, int to, int length )
 	{
 		int done = 0;
-		while ( done < bytes.Length )
+		while ( done < length )
 		{
-			int read = stream.Read( bytes, done, bytes.Length - done );
-			if ( read <= 0 ) throw new InvalidDataException( $"the data ends after {done} of {bytes.Length} bytes" );
-			done += read;
+			int some = read( bytes, to + done, length - done );
+			if ( some <= 0 ) throw new InvalidDataException( $"the data ends after {done} of {length} bytes" );
+			done += some;
 		}
 	}
 }

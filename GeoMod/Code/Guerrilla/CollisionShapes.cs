@@ -4,8 +4,8 @@ using Vec3 = System.Numerics.Vector3;
 namespace GeoMod.Guerrilla;
 
 /// <summary>
-/// A destructible object's collision: for each shape number, its convex hulls' corners. It is a Havok 5.5 packfile
-/// holding a list of shapes; convex ones, boxes, and lists of those are read.
+/// A destructible object's collision: for each shape number, its convex hulls' corners. It is a Havok 5.5 packfile (Re-Mars-tered's: a Havok 2014
+/// tagfile) holding a list of shapes; convex ones, boxes, and lists of those are read.
 /// </summary>
 /// <remarks>
 /// The section (header 0x1C) starts "MCKH" and 12 bytes; the packfile's three section headers (names, types, data) are at 0x40, 48 bytes
@@ -16,6 +16,7 @@ public static class CollisionShapes
 	public static List<List<Vec3[]>> Read( byte[] c )
 	{
 		int section = Bytes.I32( c, 0x1C ), at = section + 16;
+		if ( Bytes.Name( c, section, 4 ) == "MCKH" && HavokFile.Is( c, at ) ) return Read( new HavokFile( c, at ) );
 		if ( Bytes.Name( c, section, 4 ) != "MCKH" || Bytes.U32( c, at ) != 0x57E0E057 || Bytes.U32( c, at + 4 ) != 0x10C0C010 )
 			throw new InvalidDataException( "no Havok collision where the header says" );
 
@@ -51,13 +52,6 @@ public static class CollisionShapes
 
 		Vec3 V( int a ) => new( Bytes.F32( c, a ), Bytes.F32( c, a + 4 ), Bytes.F32( c, a + 8 ) );
 
-		void Keep( List<Vec3[]> hulls, Vec3[] hull, float radius )
-		{
-			hull = Fewer( hull );
-			Grow( hull, radius );
-			hulls.Add( Thick( hull, radius ) );
-		}
-
 		void Add( int shape, List<Vec3[]> hulls, int depth )
 		{
 			if ( depth > 8 ) throw new InvalidDataException( "lists of shapes within lists" );
@@ -82,10 +76,7 @@ public static class CollisionShapes
 					}
 				case "hkpBoxShape":
 					{
-						var h = V( data + shape + 0x20 );
-						var hull = new Vec3[8];
-						for ( int k = 0; k < 8; k++ ) hull[k] = new Vec3( (k & 1) == 0 ? -h.X : h.X, (k & 2) == 0 ? -h.Y : h.Y, (k & 4) == 0 ? -h.Z : h.Z );
-						Keep( hulls, hull, Bytes.F32( c, data + shape + 0x10 ) );
+						Keep( hulls, Box( V( data + shape + 0x20 ) ), Bytes.F32( c, data + shape + 0x10 ) );
 						break;
 					}
 				default:
@@ -101,6 +92,69 @@ public static class CollisionShapes
 			shapes.Add( hulls );
 		}
 		return shapes;
+	}
+
+	static List<List<Vec3[]>> Read( HavokFile file )
+	{
+		void Add( HavokObject shape, List<Vec3[]> hulls, int depth )
+		{
+			if ( shape is null || depth > 8 ) throw new InvalidDataException( "lists of shapes within lists" );
+			float radius = shape.Get<float>( "radius" );
+			switch ( shape.Class )
+			{
+				case "hkpListShape":
+					foreach ( var child in Children( shape ) ) Add( file.At( child ), hulls, depth + 1 );
+					break;
+				case "hkpConvexVerticesShape":
+					{
+						// Four corners to a block: four x, four y, four z
+						var corners = shape.Get<float[]>( "rotatedVertices" );
+						var hull = new Vec3[shape.Get<long>( "numVertices" )];
+						if ( corners is null || hull.Length > corners.Length / 3 ) throw new InvalidDataException( $"a hull of {hull.Length} corners" );
+						for ( int k = 0; k < hull.Length; k++ )
+						{
+							int b = k / 4 * 12 + k % 4;
+							hull[k] = new Vec3( corners[b], corners[b + 4], corners[b + 8] );
+						}
+						Keep( hulls, hull, radius );
+						break;
+					}
+				case "hkpBoxShape":
+					{
+						var half = shape.Get<float[]>( "halfExtents" );
+						Keep( hulls, Box( new Vec3( half[0], half[1], half[2] ) ), radius );
+						break;
+					}
+				default:
+					throw new InvalidDataException( $"a collision shape is a {shape.Class}" );
+			}
+		}
+
+		var shapes = new List<List<Vec3[]>>();
+		foreach ( var child in Children( file.Top ) )
+		{
+			var hulls = new List<Vec3[]>();
+			Add( file.At( child ), hulls, 0 );
+			shapes.Add( hulls );
+		}
+		return shapes;
+	}
+
+	static HavokLink[] Children( HavokObject list ) =>
+		list.Get<HavokObject>( "childInfo" )?.Get<HavokLink[]>( "shape" ) ?? throw new InvalidDataException( $"a {list.Class} isn't a list of shapes" );
+
+	static Vec3[] Box( Vec3 h )
+	{
+		var hull = new Vec3[8];
+		for ( int k = 0; k < 8; k++ ) hull[k] = new Vec3( (k & 1) == 0 ? -h.X : h.X, (k & 2) == 0 ? -h.Y : h.Y, (k & 4) == 0 ? -h.Z : h.Z );
+		return hull;
+	}
+
+	static void Keep( List<Vec3[]> hulls, Vec3[] hull, float radius )
+	{
+		hull = Fewer( hull );
+		Grow( hull, radius );
+		hulls.Add( Thick( hull, radius ) );
 	}
 
 	/// <summary>Makes a hull's box bigger by a radius on every side, and its corners with it: as Havok's are, but with sharp edges.</summary>

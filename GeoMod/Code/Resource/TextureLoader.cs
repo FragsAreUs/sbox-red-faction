@@ -13,9 +13,15 @@ public class TextureLoader : ResourceLoader<GeoModMount>
 
 	public static Texture Read( GeoModMount mount, string file, string name )
 	{
+		var read = mount.TakeRead( file.ToLowerInvariant() ) ?? ReadStored( mount, file );
+		return read is null ? null : Make( name, read.Entry, read.Pixels, read.Levels );
+	}
+
+	public static GeoModMount.StoredTexture ReadStored( GeoModMount mount, string file )
+	{
 		var entries = TextureFile.Read( mount.ReadFile( file ) );
 		return entries.Count > 0 && mount.Find( file.Replace( ".cvbm_pc", ".gvbm_pc" ), out var archive, out var pixels )
-			? Make( name, entries[0], Pixels( entries[0], archive, pixels, out int levels ), levels )
+			? new( entries[0], Pixels( entries[0], archive, pixels, out int levels ), levels )
 			: null;
 	}
 
