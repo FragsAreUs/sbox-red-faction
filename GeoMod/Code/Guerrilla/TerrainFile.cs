@@ -81,15 +81,20 @@ public static class TerrainFile
 
 	/// <summary>A zone's ground and cliffs: what its four layers and its cliffs are drawn with.</summary>
 	/// <param name="cliffs">The sub-zones' render blocks of material 3 + n are drawn with the nth. Many zones have none.</param>
-	public static TerrainMaterial Materials( byte[] t, out List<TerrainMaterial> cliffs )
+	public static TerrainMaterial Materials( byte[] t, out List<TerrainMaterial> cliffs ) => Materials( t, out cliffs, out _ );
+
+	/// <summary>Where its own 1,064 bytes are: after the names of its textures, its rocks and its undergrowth.</summary>
+	static int DataAt( byte[] t )
 	{
-		Check( t );
-		// After the names of its textures, its rocks and its undergrowth: 1,064 bytes of its own, then the materials
 		int data = Bytes.Align( 0x24 + Bytes.I32( t, 12 ), 4 );
 		data = Bytes.Align( data + Bytes.I32( t, 24 ) + Bytes.I32( t, 32 ) * 20, 4 );
-		data = Bytes.Align( data + Bytes.I32( t, 20 ), 4 );
+		return Bytes.Align( data + Bytes.I32( t, 20 ), 4 );
+	}
 
-		int names = data + 0x428 + 4, at = Bytes.Align( names + Bytes.I32( t, names - 4 ), 4 ), words = Bytes.I32( t, at );
+	static TerrainMaterial Materials( byte[] t, out List<TerrainMaterial> cliffs, out int end )
+	{
+		Check( t );
+		int data = DataAt( t ), names = data + 0x428 + 4, at = Bytes.Align( names + Bytes.I32( t, names - 4 ), 4 ), words = Bytes.I32( t, at );
 		at = Bytes.Align( at + 4, 16 );
 		int many = Count( Bytes.I32( t, at + 4 ) );
 		at = Bytes.Align( at + 8 + (many + words) * 4, 16 ) + many * 4;
@@ -120,7 +125,31 @@ public static class TerrainFile
 			if ( size > 0 ) cliffs.Add( TerrainMaterial.Read( t, at, names ) );
 			at += Math.Max( size, 4 );
 		}
+		end = at;
 		return ground;
+	}
+
+	/// <summary>The zone's undergrowth, null if it has none.</summary>
+	/// <param name="low">The zone's lowest x and z.</param>
+	public static UndergrowthFile Undergrowth( byte[] t, Vec3 low )
+	{
+		Check( t );
+		int data = DataAt( t ), layers = Bytes.I32( t, data + 0x74 );
+		if ( layers <= 0 ) return null;
+
+		// After the cliffs' materials: a block (its size at +4, counted from there), the zone's invisible walls (an empty header, 8 bytes for each, their shapes), then its
+		// layer map (its cells, a word for each of its materials, their names, a word for each again)
+		Materials( t, out _, out int at );
+		at = Bytes.Align( at, 16 );
+		at = Bytes.Align( at + 4 + Bytes.I32( t, at + 4 ), 16 );
+		at = Bytes.Align( at + 16 + Bytes.I32( t, data + 0x90 ) * 8, 16 );
+		if ( Bytes.U32( t, at ) != 0x484B434D ) throw new InvalidDataException( "no invisible walls" );
+		at = Bytes.Align( at + Bytes.I32( t, at + 8 ), 4 );
+		int many = Bytes.I32( t, data + 0x68 );
+		at += Bytes.I32( t, data + 0x60 ) + many * 4;
+		for ( int k = 0; k < many; k++ ) at += Bytes.Name( t, at ).Length + 1;
+		at = Bytes.Align( Bytes.Align( at, 4 ) + many * 4, 4 );
+		return new UndergrowthFile( t, at, layers, Bytes.I32( t, data + 0x80 ), low );
 	}
 
 	/// <summary>
@@ -218,5 +247,35 @@ public sealed class TerrainMaterial
 			k += rows;
 		}
 		return material;
+	}
+}
+
+/// <summary>A zone's height field, a sample a metre, in metres from the zone's lowest corner.</summary>
+public sealed class ZoneHeights
+{
+	readonly float[] _heights;
+	readonly int _samples;
+	readonly float _step;
+
+	public ZoneHeights( byte[] terrain ) => _heights = TerrainFile.Heights( terrain, out _samples, out _step );
+
+	/// <summary>The ground's height and which way it faces; false where there is none.</summary>
+	public bool At( float x, float z, out float height, out Vec3 normal )
+	{
+		height = 0;
+		normal = Vec3.UnitY;
+		if ( _heights is null || x < 0 || z < 0 ) return false;
+		x /= _step;
+		z /= _step;
+		int column = (int)x, row = (int)z;
+		if ( column > _samples - 2 || row > _samples - 2 ) return false;
+		float u = x - column, v = z - row;
+		int at = row * _samples + column;
+		float a = _heights[at], b = _heights[at + 1], c = _heights[at + _samples], d = _heights[at + _samples + 1];
+		float low = a + (b - a) * u, high = c + (d - c) * u;
+		height = low + (high - low) * v;
+		float alongX = ((b - a) * (1 - v) + (d - c) * v) / _step, alongZ = (high - low) / _step;
+		normal = Vec3.Normalize( new Vec3( -alongX, 1, -alongZ ) );
+		return true;
 	}
 }

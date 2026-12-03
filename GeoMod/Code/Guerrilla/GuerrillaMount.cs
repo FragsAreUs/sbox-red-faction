@@ -9,7 +9,7 @@ namespace GeoMod.Guerrilla;
 /// <summary>
 /// Red Faction: Guerrilla (Steam Edition): the buildings that lie in its archives and the campaign map's containers, as models
 /// (mount://rfg/buildings/..., mount://rfg/rocks/...), its people (mount://rfg/characters/...), their textures (mount://rfg/textures/...) and the map's zones
-/// (mount://rfg/zones/...) and ground (mount://rfg/ground/...). mount://rfg/buildings.txt and zones.txt list them.
+/// (mount://rfg/zones/...), ground with its grass and small rocks (mount://rfg/ground/..., mount://rfg/foliage/...). mount://rfg/buildings.txt and zones.txt list them.
 /// </summary>
 public class GuerrillaMount : CharacterMount
 {
@@ -21,6 +21,7 @@ public class GuerrillaMount : CharacterMount
 	readonly List<string> _rocks = new();
 	readonly List<string> _zones = new();
 	readonly List<string> _subZones = new();
+	readonly List<string> _foliage = new();
 	readonly List<string> _textureFiles = new();
 
 	/// <summary>
@@ -43,16 +44,20 @@ public class GuerrillaMount : CharacterMount
 		else if ( name.EndsWith( ".cstch_pc" ) ) _rocks.Add( name );
 		else if ( name.EndsWith( ".cterrain_pc" ) ) _zones.Add( BaseName( name ) );
 		else if ( name.EndsWith( ".ctmesh_pc" ) ) _subZones.Add( BaseName( name ) );
+		else if ( name.EndsWith( ".cfmesh_pc" ) ) _foliage.Add( BaseName( name ) );
 		else if ( name.EndsWith( ".cvbm_pc" ) ) _textureFiles.Add( name );
 	}
 
 	protected override Task Mount( MountContext context )
 	{
-		foreach ( var list in new[] { _buildings, _rocks, _zones, _subZones, _textureFiles } ) list.Clear();
+		foreach ( var list in new[] { _buildings, _rocks, _zones, _subZones, _foliage, _textureFiles } ) list.Clear();
 		_chunks.Clear();
 		_grounds.Clear();
 		_looks.Clear();
 		_farMeshes.Clear();
+		_heights.Clear();
+		_growths.Clear();
+		_foliageMeshes.Clear();
 		_materials.Clear();
 		_strengths = null;
 		var (read, failed) = ReadArchives();
@@ -74,6 +79,8 @@ public class GuerrillaMount : CharacterMount
 		}
 		foreach ( var ground in _subZones )
 			context.Add( ResourceType.Model, $"ground/{ground}", new GroundLoader( ground ) );
+		foreach ( var mesh in _foliage )
+			context.Add( ResourceType.Model, $"foliage/{mesh}", new FoliageLoader( mesh ) );
 		int people = 0;
 		foreach ( var (name, character) in PeopleTable.Read( ReadTable ) )
 		{
@@ -101,6 +108,36 @@ public class GuerrillaMount : CharacterMount
 	public List<(Vec3[] Positions, Vec3[] Normals, List<int> Triangles)> FarMeshesOf( string zone ) =>
 		Remembered( _farMeshes, zone, () => TerrainFile.FarMeshes( ReadFile( zone + ".cterrain_pc" ), ReadFile( zone + ".gterrain_pc" ) ) );
 
+	/// <summary>A zone's heights as they are in Guerrilla. The last few are kept.</summary>
+	public ZoneHeights HeightsOf( string zone ) => Remembered( _heights, zone, () => new ZoneHeights( ReadFile( zone + ".cterrain_pc" ) ) );
+
+	/// <summary>A zone's grass and small rocks, null if it has none. The last few are kept.</summary>
+	public UndergrowthFile UndergrowthOf( string zone ) => Remembered( _growths, zone, () =>
+		ZoneGrid.Corner( zone, out float x, out float z ) ? TerrainFile.Undergrowth( ReadFile( zone + ".cterrain_pc" ), new Vec3( x, 0, z ) ) : null );
+
+	/// <summary>A mesh of the undergrowth, null if there is none of that name.</summary>
+	public FoliageMesh FoliageOf( string mesh ) => Remembered( _foliageMeshes, mesh, () => ReadFile( mesh + ".cfmesh_pc" ) is { } file ? new FoliageMesh( file ) : null );
+
+	/// <summary>The slot of an undergrowth material's texture, whose name isn't known from the files.</summary>
+	const uint FoliageMap = 0x8CAFC9A8;
+
+	/// <summary>One of an undergrowth mesh's materials.</summary>
+	public Material FoliageMaterial( string mesh, int number ) => NamedMaterial( $"foliage {mesh} {number}", () =>
+	{
+		var from = FoliageOf( mesh ).Materials[number];
+		var material = Material.Create( $"rfg foliage {mesh} {number}", "shaders/rfg_undergrowth.shader" );
+		if ( (from.Flags & 0x40) != 0 ) material.SetFeature( "F_RENDER_BACKFACES", 1 );
+		material.SetFeature( "F_ALPHA_TEST", 1 );
+		material.Set( "g_tColor", LoadTexture( from.Textures.GetValueOrDefault( FoliageMap ) ) ?? Texture.White );
+		material.Set( "g_vTint", Of( from.Constant( "Diffuse_Color_F", Vec3.One ) ) );
+		material.Set( "g_flCut", from.Constant( "Foliage_alphaClamp", Vec3.Zero ).X );
+		material.Set( "g_flExposure", Exposure );
+		return material;
+	} );
+
+	readonly List<(string Name, ZoneHeights Value)> _heights = new();
+	readonly List<(string Name, UndergrowthFile Value)> _growths = new();
+	readonly List<(string Name, FoliageMesh Value)> _foliageMeshes = new();
 	readonly List<(string Name, Ground Value)> _grounds = new();
 	readonly List<(string Name, ZoneLook Value)> _looks = new();
 	readonly List<(string Name, List<(Vec3[] Positions, Vec3[] Normals, List<int> Triangles)> Value)> _farMeshes = new();

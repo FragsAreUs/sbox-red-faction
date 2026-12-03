@@ -20,11 +20,14 @@ public sealed class WorldStreamer : Component
 	[Property] public float SolidWithin { get; set; } = 90f;
 	/// <summary>How far the ground is drawn in detail, in metres: past 320 it draws itself in the colours it has far off.</summary>
 	[Property] public float DetailWithin { get; set; } = 340f;
+	/// <summary>How far grass and small rocks are kept, in metres: all of them have faded out by 64.</summary>
+	[Property] public float GrowthWithin { get; set; } = 80f;
 	/// <summary>How much of each frame may go on making things, in milliseconds.</summary>
 	[Property] public float Budget { get; set; } = 3f;
 
 	public int ZonesLoaded => _zones.Count( x => x.Value.Ready );
 	public int ThingsDrawn { get; private set; }
+	public int Growths => _zones.Values.Sum( x => x.Growth.Count( g => g is not null ) );
 	public int Solid => _zones.Values.Sum( x => x.Solid.Count );
 	public int Waiting => _zones.Values.Sum( x => x.Next < x.Order.Count ? x.Order.Count - x.Next : 0 );
 	public int Failed { get; private set; }
@@ -43,6 +46,8 @@ public sealed class WorldStreamer : Component
 		public readonly Model[] Detail = new Model[9];
 		public readonly bool[] Asked = new bool[9];
 		public readonly PhysicsBody[] Bodies = new PhysicsBody[9];
+		public readonly SceneObject[] Growth = new SceneObject[9];
+		public readonly bool[] GrowthAsked = new bool[9];
 		public List<int> Order = new();
 		public int Next;
 		public readonly Dictionary<int, PhysicsBody> Solid = new();
@@ -132,6 +137,7 @@ public sealed class WorldStreamer : Component
 	{
 		foreach ( var drawn in zone.Drawn ) drawn.Delete();
 		foreach ( var ground in zone.Ground ) ground?.Delete();
+		foreach ( var growth in zone.Growth ) growth?.Delete();
 		foreach ( var body in zone.Bodies ) body?.Remove();
 		foreach ( var solid in zone.Solid.Values ) solid.Remove();
 		_zones.Remove( zone.Name );
@@ -174,9 +180,31 @@ public sealed class WorldStreamer : Component
 				zone.Bodies[n].Remove();
 				zone.Bodies[n] = null;
 			}
+			if ( away < GrowthWithin && !zone.GrowthAsked[n] ) _ = Grow( zone, n );
+			else if ( away > GrowthWithin * 1.4f && zone.Growth[n] is not null )
+			{
+				zone.Growth[n].Delete();
+				zone.Growth[n] = null;
+				zone.GrowthAsked[n] = false;
+			}
 			if ( watch.Elapsed.TotalMilliseconds > Budget ) return false;
 		}
 		return true;
+	}
+
+	/// <summary>A ninth's grass and small rocks. Most have none.</summary>
+	async Task Grow( Zone zone, int number )
+	{
+		zone.GrowthAsked[number] = true;
+		var loader = _mount.GetByPath( $"mount://rfg/ground/{zone.Name}_{number}.vmdl/undergrowth.vmdl" );
+		if ( loader is null ) return;
+		var model = await Model.LoadAsync( loader.Path );
+		if ( !this.IsValid() || !_zones.ContainsValue( zone ) || model is null || model.IsError || model.MeshCount == 0 || zone.Growth[number] is not null ) return;
+		Make( $"{zone.Name} undergrowth {number}", () =>
+		{
+			zone.Growth[number] = new SceneObject( Scene.SceneWorld, model, new Transform( zone.Data.Corner ) );
+			zone.Growth[number].Flags.CastShadows = false;
+		} );
 	}
 
 	async Task ReadGround( Zone zone, int number )

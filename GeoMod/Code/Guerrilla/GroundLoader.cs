@@ -73,13 +73,20 @@ public sealed class GroundMesh
 	}
 }
 
-/// <summary>A ninth of a zone's ground as Guerrilla draws it near by: the ground, its cliffs and its roads.</summary>
+/// <summary>A ninth of a zone's ground as Guerrilla draws it near by: the ground, its cliffs and its roads; below it, its grass and small rocks (undergrowth.vmdl).</summary>
 public class GroundLoader : ResourceLoader<GuerrillaMount>
 {
 	readonly string _name;
 
 	/// <param name="name">The sub-zone's: the zone's and its number.</param>
 	public GroundLoader( string name ) => _name = name;
+
+	protected override ResourceLoader ResolveChild( string name, out ResourceType type )
+	{
+		type = ResourceType.Model;
+		int at = _name.LastIndexOf( '_' );
+		return name.Split( '.' )[0] == "undergrowth" && int.TryParse( _name.Substring( at + 1 ), out int number ) ? new UndergrowthLoader( _name.Substring( 0, at ), number ) : null;
+	}
 
 	protected override object Load()
 	{

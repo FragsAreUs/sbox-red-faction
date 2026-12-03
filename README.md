@@ -17,7 +17,7 @@ s&box's [contribution guidelines](https://github.com/Facepunch/sbox-public/blob/
 | [Red Faction: Armageddon](https://store.steampowered.com/app/55110) | `rfa` | ❌ | ❌ | ❌ | ⚠️ | ⚠️ | ❌ | ⚠️ |
 
 - **Guerrilla:** 146 characters with their skeletons, heads, clothes and the commonest of their animations, and how the clothes swing. 614 buildings with their pieces, hulls and links, 123 rocks, 102 zones: what stands in them, their ground near by in 918 pieces (its
-  layers, cliffs and roads, solid), and all of it from afar. And
+  layers, cliffs and roads, solid), the grass and small rocks on it, and all of it from afar. And
   2,380 textures. The test game turns zones into a world and breaks buildings; the mount has no scenes of its own yet.
 - **Armageddon:** 55 characters with their skeletons and clothes (82 models with their variants), and how the clothes swing, the commonest animations of 43 of them, and 1,189 textures besides
   the 50 its people share (hands, eyes, teeth). The test game has an alien that walks.
