@@ -35,16 +35,19 @@ public sealed class AnimationSet
 	readonly Dictionary<string, (int Left, int Right)> _feet = new();
 	readonly List<(string Clip, int Frame, bool Left)> _steps = new();
 	readonly List<(string Clip, int Frame, string Sound, bool Loops)> _sounds = new();
-	readonly Dictionary<string, AnimationClip> _clips = new();
+	readonly Dictionary<string, ClipNotes> _notes = new();
+	Dictionary<string, AnimationClip> _clips = new();
 	string _path;
 
 	/// <param name="model">The character's model.</param>
 	/// <param name="group">The kind of weapon.</param>
-	public static async Task<AnimationSet> Load( string model, string group )
+	/// <param name="other">The model's animations for another kind, whose clips are shared.</param>
+	public static async Task<AnimationSet> Load( string model, string group, AnimationSet other = null )
 	{
 		var mount = await Sandbox.Mounting.Directory.Mount( Edition.Ident );
 		if ( mount?.GetByPath( $"{model}/{group}.set" ) is not { } loader || await loader.GetOrCreate() is not string list ) return null;
 		var set = new AnimationSet { _path = model };
+		if ( other is not null ) set._clips = other._clips;
 		set.Read( list );
 		return set;
 	}
@@ -64,6 +67,11 @@ public sealed class AnimationSet
 			else if ( parts[0] == "feet" ) _feet[parts[1]] = (int.Parse( parts[2] ), int.Parse( parts[3] ));
 			else if ( parts[0] == "step" ) _steps.Add( (parts[1], int.Parse( parts[2] ), parts[3] == "1") );
 			else if ( parts[0] == "sound" ) _sounds.Add( (parts[1], int.Parse( parts[2] ), parts[3], parts[4] == "1") );
+			else if ( parts.Length > 2 )
+			{
+				if ( !_notes.TryGetValue( parts[1], out var notes ) ) notes = new();
+				if ( notes.Read( parts ) ) _notes[parts[1]] = notes;
+			}
 		}
 		foreach ( var (state, id, of, mirrored) in entries )
 		{
@@ -79,16 +87,27 @@ public sealed class AnimationSet
 	/// <summary>A clip that is loaded, or null.</summary>
 	public AnimationClip Clip( string name ) => _clips.GetValueOrDefault( name );
 
-	/// <summary>Whether all of an entry's clips are loaded; if not, they are asked for.</summary>
+	static readonly ClipNotes s_none = new();
+
+	/// <summary>What else there is to know of a clip.</summary>
+	public ClipNotes Notes( string clip ) => _notes.GetValueOrDefault( clip.EndsWith( ".mirror" ) ? clip.Substring( 0, clip.Length - 7 ) : clip, s_none );
+
+	/// <summary>Whether all of an entry's clips are loaded; if not, they are asked for, with those they can be instead.</summary>
 	public bool Ready( Entry entry )
 	{
 		bool ready = true;
 		foreach ( var part in entry.Blend.Parts )
 		{
-			if ( !_clips.TryGetValue( part.Clip, out var clip ) ) _ = LoadClip( part.Clip );
-			ready &= clip is not null;
+			ready &= Ready( part.Clip );
+			foreach ( var other in Notes( part.Clip ).Variants.Values ) Ready( other );
 		}
 		return ready;
+	}
+
+	bool Ready( string name )
+	{
+		if ( !_clips.TryGetValue( name, out var clip ) ) _ = LoadClip( name );
+		return clip is not null;
 	}
 
 	async Task LoadClip( string name )

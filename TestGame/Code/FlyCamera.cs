@@ -1,7 +1,7 @@
 namespace RfgMountTest;
 
 /// <summary>Looking round and flying about in play mode: the mouse looks, the move keys fly where it looks, run is faster, jump and duck go up and
-/// down. The keys 1 and 2 start a walk in Parker and in Dust.</summary>
+/// down. The keys 1 and 2 start a walk in Parker and in Dust; on foot they are the weapons'.</summary>
 public sealed class FlyCamera : Component
 {
 	/// <summary>In s&amp;box's units a second (39.37 to a metre).</summary>
@@ -9,9 +9,9 @@ public sealed class FlyCamera : Component
 
 	protected override void OnUpdate()
 	{
+		if ( Scene.GetAllComponents<GuerrillaPlayer>().FirstOrDefault() is { Flying: false } ) return;
 		if ( Input.Pressed( "slot1" ) ) WalkStart.Walk( "parker" );
 		else if ( Input.Pressed( "slot2" ) ) WalkStart.Walk( "dust" );
-		if ( Scene.GetAllComponents<GuerrillaPlayer>().FirstOrDefault() is { Flying: false } ) return;
 
 		var look = Input.AnalogLook;
 		var angles = WorldRotation.Angles() + look;

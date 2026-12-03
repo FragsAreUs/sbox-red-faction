@@ -9,7 +9,8 @@ namespace GeoMod.Guerrilla;
 /// <summary>
 /// Red Faction: Guerrilla (Steam Edition): the buildings that lie in its archives and the campaign map's containers, as models
 /// (mount://rfg/buildings/..., mount://rfg/rocks/...), its people (mount://rfg/characters/...), their textures (mount://rfg/textures/...) and the map's zones
-/// (mount://rfg/zones/...), ground with its grass and small rocks (mount://rfg/ground/..., mount://rfg/foliage/...), its sounds (mount://rfg/sounds/...). mount://rfg/buildings.txt, zones.txt and sounds.txt list them.
+/// (mount://rfg/zones/...), ground with its grass and small rocks (mount://rfg/ground/..., mount://rfg/foliage/...), its sounds (mount://rfg/sounds/...),
+/// its weapons (mount://rfg/weapons/...) and the pictures of its screens (mount://rfg/pictures/...). mount://rfg/buildings.txt, zones.txt, sounds.txt and weapons.txt list them.
 /// </summary>
 public class GuerrillaMount : CharacterMount
 {
@@ -88,6 +89,7 @@ public class GuerrillaMount : CharacterMount
 			context.Add( ResourceType.Sound, $"sounds/{cue.Name}", new SoundLoader( cue ) );
 		context.Add( ResourceType.Text, "sounds.txt", new SoundListLoader() );
 		context.Add( ResourceType.Text, "footsteps.txt", new FootstepLoader() );
+		context.Add( ResourceType.Text, "effects.txt", new EffectListLoader() );
 		int people = 0;
 		foreach ( var (name, character) in PeopleTable.Read( ReadTable ) )
 		{
@@ -95,14 +97,41 @@ public class GuerrillaMount : CharacterMount
 			context.Add( ResourceType.Model, $"characters/{name}", new CharacterLoader( character ) );
 			people++;
 		}
+		AddWeapons( context, out int weapons );
 		context.Add( ResourceType.Text, "zones.txt", new TextLoader( string.Join( '\n', _zones.OrderBy( x => x ) ) ) );
 
-		var counts = $"{_buildings.Count} buildings, {_rocks.Count} rocks, {_zones.Count} zones, {_subZones.Count} pieces of ground, {people} characters, {Sounds.Count} sounds, {_textureFiles.Count} textures in {read} archives; {failed} archives couldn't be read";
+		var counts = $"{_buildings.Count} buildings, {_rocks.Count} rocks, {_zones.Count} zones, {_subZones.Count} pieces of ground, {people} characters, {weapons} weapons, {Sounds.Count} sounds, {_textureFiles.Count} textures in {read} archives; {failed} archives couldn't be read";
 		context.Add( ResourceType.Text, "buildings.txt", new TextLoader( string.Join( '\n', _buildings.OrderBy( x => x ).Prepend( counts ) ) ) );
 		Log.Info( counts );
 
 		IsMounted = true;
 		return Task.CompletedTask;
+	}
+
+	/// <summary>The weapons, the things that are part of them, and the pictures their icons and reticles are among.</summary>
+	void AddWeapons( MountContext context, out int many )
+	{
+		many = 0;
+		try
+		{
+			var things = WeaponTable.Things( ReadTable, HasFile );
+			var weapons = WeaponTable.Weapons( ReadTable, things );
+			foreach ( var thing in WeaponTable.Models( weapons, things ) )
+				context.Add( ResourceType.Model, $"weapons/{thing.Name}", new WeaponLoader( thing ) );
+			context.Add( ResourceType.Text, "weapons.txt", new TextLoader( WeaponTable.Listing( ReadTable, weapons ) ) );
+			many = weapons.Count;
+
+			var sheets = new Dictionary<string, (string File, TextureEntry Entry)>();
+			foreach ( var file in FilesNamed( "interface-", ".cpeg_pc" ) )
+				foreach ( var texture in TextureFile.Read( ReadFile( file ) ) ) sheets.TryAdd( Table.WithoutEnding( texture.Name ), (file, texture) );
+			foreach ( var (name, picture) in Picture.Read( ReadTable( "bitmap_sheets.xtbl" ) ) )
+				if ( sheets.TryGetValue( picture.Sheet, out var sheet ) && sheet.Entry.Width >= picture.SheetSize )
+					context.Add( ResourceType.Texture, $"pictures/{name}", new PictureLoader( picture, sheet.File, sheet.Entry ) );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( $"the weapons: {e.Message}" );
+		}
 	}
 
 	/// <summary>Its sounds, by their names in order.</summary>
@@ -127,11 +156,23 @@ public class GuerrillaMount : CharacterMount
 			foreach ( var cue in SoundCues.Read( foley, ReadTable, FilesNamed( "", ".xsb_pc" ).Select( BaseName ), FilesNamed( "", ".xwb_pc" ).Select( BaseName ) ).OrderBy( x => x.Name ) )
 				if ( names.Add( cue.Name ) ) Sounds.Add( cue );
 			SoundGroups.AddRange( SoundCues.Groups( foley ) );
+			foreach ( var cue in ReadVoice( VoiceCues.Kiosk, VoiceCues.KioskLines( ReadTable ), foley ) )
+				if ( names.Add( cue.Name ) ) Sounds.Add( cue );
 		}
 		catch ( Exception e )
 		{
 			Log.Warning( $"the sounds: {e.Message}" );
 		}
+	}
+
+	/// <summary>The sounds of some of someone's lines.</summary>
+	List<SoundCue> ReadVoice( string name, IEnumerable<string> lines, byte[] foley )
+	{
+		if ( VoiceCues.FilesOf( name ).FirstOrDefault( HasFile ) is not { } its || !Find( its, out var archive, out var file ) ) return new();
+		var container = archive.Container( file );
+		byte[] Read( string ending ) => container.Read( container.Files.First( x => x.Name.EndsWith( ending, StringComparison.OrdinalIgnoreCase ) ) );
+		return VoiceCues.Read( Read( ".rfgvp_pc" ), Read( ".vfdvp_pc" ), lines, VoiceCues.Banks( FilesNamed( "", ".xsb_pc" ).Select( BaseName ) ), VoiceCues.Banks( FilesNamed( "", ".xwb_pc" ).Select( BaseName ) ),
+			SoundCues.Distances( ReadTable( "foley_settings.xtbl" ) ?? "" ), SoundCues.GroupNumbers( foley ) );
 	}
 
 	/// <summary>What a sound plays, null if it can't be read.</summary>

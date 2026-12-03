@@ -85,6 +85,7 @@ public sealed class AnimationSets
 	readonly (string Group, string Start)[] _groups;
 	readonly Dictionary<string, Set> _sets = new();
 	readonly Dictionary<string, string> _blends = new();
+	readonly Dictionary<string, string> _parents = new();
 
 	/// <param name="read">A table's text by its file name, or null.</param>
 	/// <param name="groups">The groups read, with what their clips' names start with. Those with the same start are as one.</param>
@@ -94,6 +95,17 @@ public sealed class AnimationSets
 		_groups = groups;
 		foreach ( var blend in Table.Elements( Table.Rows( read( "anim_blend_trees.xtbl" ) ), "Blend_trees" ) )
 			_blends.TryAdd( Table.First( blend, "Name" ).ToLowerInvariant(), blend );
+		foreach ( var one in Table.Elements( Table.Rows( read( "anim_groups.xtbl" ) ), "Anim_Group" ) )
+			_parents.TryAdd( Table.First( one, "Name" ).ToLowerInvariant(), Table.First( one, "Parent" ).ToLowerInvariant() );
+	}
+
+	/// <summary>A group and those it comes from, "default" last.</summary>
+	List<string> Groups( string group )
+	{
+		var groups = new List<string>();
+		for ( group = group.ToLowerInvariant(); group.Length > 0 && group != "default" && !groups.Contains( group ); group = _parents.GetValueOrDefault( group, "" ) ) groups.Add( group );
+		groups.Add( "default" );
+		return groups;
 	}
 
 	/// <summary>The clips of a set of animations, "stand" first if it has that. Empty if there is no such set.</summary>
@@ -143,7 +155,7 @@ public sealed class AnimationSets
 	}
 
 	/// <summary>
-	/// What a set has for a kind of weapon, and for none where it has nothing for that, for game code to blend by; empty if it has nothing. A line each,
+	/// What a set has for a kind of weapon, where it has nothing for that for the kind that comes from, for game code to blend by; empty if it has nothing. A line each,
 	/// its parts with tabs between:
 	///   state or action, its name, its clip or blend, 1 if left and right change places
 	///   blend, its name, its input's low and high, how fast that changes a second; then for each clip of it
@@ -151,6 +163,13 @@ public sealed class AnimationSets
 	///   feet, a clip, the frames (at 30 a second) the left foot and the right first come down; -1: never
 	///   step, a clip, the frame a foot comes down (each time of each), 1 for the left one
 	///   sound, a clip, the frame it starts, the sound, 1 if it goes on until the clip is over
+	/// and what else there is to know of a clip, all names in lower case and frames at 30 a second:
+	///   flag, the clip, additive or no_spinebending or zero_input ...
+	///   trigger, the clip, its name, its frame: impact start, release movement, reload give ammo ...
+	///   ik, the clip, 1 if a hand is to hold on from then or 0 if not, left hand or right hand, the frame, how much of that a second (0: at once)
+	///   prop, the clip, the frame, create or move or delete, whose (item: the weapon's; self), what (clip, ammo), to whom (self, item, world), mainhand or
+	///   offhand or the place's name
+	///   variant, the clip, when it is another instead (forward, air ...), that clip
 	/// </summary>
 	public string Listing( string name, string group, Func<string, bool> exists )
 	{
@@ -158,7 +177,7 @@ public sealed class AnimationSets
 		var known = new HashSet<string>();
 		var clips = new List<string>();
 		var entries = Entries( name );
-		foreach ( var from in new[] { group, "default" } )
+		foreach ( var from in Groups( group ) )
 			foreach ( var entry in entries )
 			{
 				var file = Table.WithoutEnding( entry.File );
@@ -183,14 +202,58 @@ public sealed class AnimationSets
 					lines.Add( $"part\t{part}\t{Table.First( state, "Blend_time" )}\t{string.Join( '\t', points )}" );
 				}
 			}
-		foreach ( var clip in clips.Distinct() )
-		{
-			if ( !Feet.TryGetValue( clip, out var feet ) ) continue;
-			if ( feet.Left >= 0 || feet.Right >= 0 ) lines.Add( $"feet\t{clip}\t{feet.Left}\t{feet.Right}" );
-			foreach ( var (frame, left) in feet.Steps ) lines.Add( $"step\t{clip}\t{frame}\t{(left ? 1 : 0)}" );
-			foreach ( var (frame, sound, loops) in feet.Sounds ) lines.Add( $"sound\t{clip}\t{frame}\t{sound}\t{(loops ? 1 : 0)}" );
-		}
+		foreach ( var clip in clips.Distinct() ) AddTiming( lines, clip );
+		AddDetails( lines, clips, exists );
 		return string.Join( '\n', lines );
+	}
+
+	/// <summary>The clips' own lines, and those of the clips they can be instead.</summary>
+	void AddDetails( List<string> lines, List<string> clips, Func<string, bool> exists )
+	{
+		if ( _details is null )
+		{
+			_details = new();
+			foreach ( var file in Table.Elements( Table.Rows( _read( "anim_files.xtbl" ) ), "Anim_file" ) )
+				_details.TryAdd( Table.WithoutEnding( Table.First( file, "Filename" ) ), file );
+		}
+		var known = new HashSet<string>( clips );
+		for ( var left = new List<string>( known ); left.Count > 0; )
+		{
+			var clip = left[^1];
+			left.RemoveAt( left.Count - 1 );
+			if ( !_details.TryGetValue( clip, out var file ) ) continue;
+			void Add( string kind, params string[] parts ) => lines.Add( $"{kind}\t{clip}\t{string.Join( '\t', parts ).ToLowerInvariant()}" );
+			foreach ( var flag in Table.Elements( Table.First( file, "Flags" ), "Flag" ) ) Add( "flag", flag );
+			foreach ( var x in Table.Elements( file, "Trigger" ) ) Add( "trigger", Table.First( x, "Name" ), Table.First( x, "Frame" ) );
+			foreach ( var x in Table.Elements( file, "IK" ) )
+				Add( "ik", Table.First( x, "Enable" ).ToLowerInvariant() == "true" ? "1" : "0", Table.First( x, "Location" ), Table.First( x, "Frame" ), Table.First( x, "Blend" ) );
+			foreach ( var x in Table.Elements( Table.First( file, "Props" ), "Prop" ) )
+			{
+				string place = Table.First( x, "Dest_Tag" ), named = Table.First( x, "Dest_Tag_Name" );
+				Add( "prop", Table.First( x, "Frame" ), Table.First( x, "Action" ), Table.First( x, "Owner" ), Table.First( x, "Type" ), Table.First( x, "Dest_Owner" ), named.Length > 0 ? named : place );
+			}
+			foreach ( var x in Table.Elements( file, "Variant" ) )
+			{
+				var other = Table.WithoutEnding( Table.First( x, "File" ) );
+				if ( !exists( other + ".anim_pc" ) ) continue;
+				Add( "variant", Table.First( x, "Anim_Tag" ), other );
+				if ( !known.Add( other ) ) continue;
+				left.Add( other );
+				AddTiming( lines, other );
+			}
+		}
+	}
+
+	/// <summary>The clips' rows in anim_files.xtbl.</summary>
+	Dictionary<string, string> _details;
+
+	/// <summary>When a clip's feet come down, and its sounds.</summary>
+	void AddTiming( List<string> lines, string clip )
+	{
+		if ( !Feet.TryGetValue( clip, out var feet ) ) return;
+		if ( feet.Left >= 0 || feet.Right >= 0 ) lines.Add( $"feet	{clip}	{feet.Left}	{feet.Right}" );
+		foreach ( var (frame, left) in feet.Steps ) lines.Add( $"step	{clip}	{frame}	{(left ? 1 : 0)}" );
+		foreach ( var (frame, sound, loops) in feet.Sounds ) lines.Add( $"sound	{clip}	{frame}	{sound}	{(loops ? 1 : 0)}" );
 	}
 
 	/// <summary>What a clip has at some of its frames: when its feet come down, and the sounds it makes.</summary>

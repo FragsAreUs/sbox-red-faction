@@ -27,6 +27,7 @@ public static class Edition
 		}
 		Ident = edition;
 		GuerrillaSounds.Forget();
+		EffectLists.Forget();
 
 		var scene = Game.ActiveScene;
 		if ( !Game.IsPlaying || !scene.IsValid() ) return;

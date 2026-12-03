@@ -6,7 +6,7 @@ namespace GeoMod.Guerrilla;
 /// <summary>
 /// A building or rock as a model: its first object, whole. Below it, its groups (group_n.vmdl, at the building's origin) and
 /// its pieces (piece_n.vmdl, centred on the piece); and for the object of a uid, object_uid.vmdl, group_uid_n.vmdl,
-/// piece_uid_n.vmdl and object_uid.pieces.
+/// piece_uid_n.vmdl and object_uid.pieces. Its named places are points.txt.
 /// </summary>
 public class BuildingLoader : ResourceLoader<GuerrillaMount>
 {
@@ -29,6 +29,11 @@ public class BuildingLoader : ResourceLoader<GuerrillaMount>
 		{
 			type = ResourceType.Text;
 			return new TexturesLoader( _file );
+		}
+		if ( name == "points.txt" )
+		{
+			type = ResourceType.Text;
+			return new PointsLoader( _file );
 		}
 		int dot = name.LastIndexOf( '.' );
 		var parts = (dot < 0 ? name : name.Substring( 0, dot )).Split( '_' );

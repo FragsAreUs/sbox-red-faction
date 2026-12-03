@@ -6,10 +6,12 @@ namespace GeoMod.Guerrilla;
 
 /// <summary>
 /// A zone of the campaign map for game code: mount://rfg/zones/&lt;zone&gt;.zone. Little-endian, in s&amp;box's inches and axes, in the world:
-///   "RFGZ", version 3, samples across its heights (0: it has none, as the scenery round the map), the step between them, its corner (3: lowest x and y; z 0)
+///   "RFGZ", version 4, samples across its heights (0: it has none, as the scenery round the map), the step between them, its corner (3: lowest x and y; z 0)
 ///   the heights, row by row along y, each row along x (float)
-///   how many things it places; for each: 0 building or prop / 1 rock, its uid, its name (length, bytes), position (3), forward (3), up (3), flags
-///     (1 a loose prop, 2 it lies loose from the start, 4 people push it), and a loose prop's kilograms, friction, bounce, and damping of moving and turning
+///   how many things it places; for each: 0 building or prop / 1 rock, its uid, its name (length, bytes), position (3), forward (3), up (3),
+///     what it is in level_objects.xtbl (length, bytes), flags (1 a loose prop, 2 it lies loose from the start, 4 people push it, 8 a news kiosk), and a loose prop's kilograms, friction, bounce, and damping of moving and turning
+///   how many effects it places by themselves; for each: what it looks like, sounds like and goes on sounding like (length, bytes each), 1 if it goes on,
+///     position (3), forward (3), up (3)
 ///   its wind's least and most speed in miles an hour; what its ground is made of for sounds and effects: the materials (length, bytes each), then
 ///     512 rows along Guerrilla's z of 512 along its x from the corner with the lowest of both, a metre each, two bits for the material's number, the first lowest;
 ///     with no materials there are no rows
@@ -28,21 +30,28 @@ public class ZoneLoader : ResourceLoader<GuerrillaMount>
 		void I( int value ) => bytes.AddRange( BitConverter.GetBytes( value ) );
 		void F( float value ) => bytes.AddRange( BitConverter.GetBytes( value ) );
 		void V( Vector3 v ) { F( v.x ); F( v.y ); F( v.z ); }
+		void S( string text )
+		{
+			I( text.Length );
+			bytes.AddRange( Encoding.ASCII.GetBytes( text ) );
+		}
 
 		Host.ReadTexturesAhead( _zone );
 		var ground = Host.ReadGround( _zone );
 		I( 0x5A474652 );
-		I( 3 );
+		I( 4 );
 		I( ground.Samples );
 		F( ground.Step );
 		V( ground.Corner );
 		foreach ( float height in ground.Heights ) F( height );
 
 		var things = new List<Placement>();
+		var effects = new List<PlacedEffect>();
 		var (least, most) = (ZoneFile.LeastWind, ZoneFile.MostWind);
 		if ( Host.ReadFile( _zone + ".rfgzone_pc" ) is { } file )
 		{
 			things.AddRange( ZoneFile.Read( file ) );
+			effects.AddRange( ZoneFile.Effects( file ) );
 			(least, most) = ZoneFile.Wind( file );
 		}
 		var terrain = Host.ReadFile( _zone + ".cterrain_pc" );
@@ -53,24 +62,36 @@ public class ZoneLoader : ResourceLoader<GuerrillaMount>
 		{
 			I( thing.Rock ? 1 : 0 );
 			I( unchecked((int)thing.Uid) );
-			var name = Encoding.ASCII.GetBytes( thing.File.Substring( 0, thing.File.LastIndexOf( '.' ) ) );
-			I( name.Length );
-			bytes.AddRange( name );
+			S( thing.File.Substring( 0, thing.File.LastIndexOf( '.' ) ) );
 			V( Units.Point( thing.Position ) );
 			V( Units.Direction( thing.Forward ) );
 			V( Units.Direction( thing.Up ) );
-			if ( thing.Prop is null )
+			S( thing.Prop );
+			int kiosk = Host.Props.IsKiosk( thing.Use ) ? 8 : 0;
+			if ( !thing.Loose )
 			{
-				I( 0 );
+				I( kiosk );
 				continue;
 			}
 			var prop = Host.Props.Of( thing.Prop );
-			I( 1 | (Host.Props.StartsLoose( thing.Use ) ? 2 : 0) | (prop.Pushed ? 4 : 0) );
+			I( kiosk | 1 | (Host.Props.StartsLoose( thing.Use ) ? 2 : 0) | (prop.Pushed ? 4 : 0) );
 			F( prop.Mass );
 			F( prop.Friction );
 			F( prop.Bounce );
 			F( prop.Damping );
 			F( prop.TurnDamping );
+		}
+
+		I( effects.Count );
+		foreach ( var effect in effects )
+		{
+			S( effect.Visual );
+			S( effect.Sound );
+			S( effect.Loop );
+			I( effect.Goes ? 1 : 0 );
+			V( Units.Point( effect.Position ) );
+			V( Units.Direction( effect.Forward ) );
+			V( Units.Direction( effect.Up ) );
 		}
 
 		F( least );
@@ -79,10 +100,7 @@ public class ZoneLoader : ResourceLoader<GuerrillaMount>
 		I( cells is null ? 0 : made.Count );
 		if ( cells is null ) return bytes.ToArray();
 		foreach ( var material in made )
-		{
-			I( material.Length );
-			bytes.AddRange( Encoding.ASCII.GetBytes( material ) );
-		}
+			S( material );
 		bytes.AddRange( cells );
 		return bytes.ToArray();
 	}

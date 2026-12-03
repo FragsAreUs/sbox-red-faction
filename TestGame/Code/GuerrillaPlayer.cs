@@ -62,9 +62,18 @@ public sealed class GuerrillaPlayer : Component
 	public void AskJump() => _askedJump = true;
 	public void AskCrouch( bool on ) => _wantCrouch = on;
 
+	/// <summary>How he moves on foot, in metres a second, and how the keys want him to; nothing without any.</summary>
+	public Vector3 Moving => _moving;
+	public Vector3 Wanted { get; private set; }
+	/// <summary>Whether the stick is far enough out for a run: how far that is in Guerrilla isn't known, this is a guess.</summary>
+	public bool RunsByStick => _stick.LengthSquared > 0.5f;
+	/// <summary>How long he has been off the ground.</summary>
+	public float InAir => _air;
+
 	GuerrillaCamera _camera;
 	SkinnedModelRenderer _body;
 	MixedAnimation _mixed;
+	PlayerWeapons _weapons;
 	Vector3 _moving;
 	Vector2 _stick;
 	readonly HashSet<PushedProp> _pushed = new();
@@ -91,6 +100,18 @@ public sealed class GuerrillaPlayer : Component
 		AddComponent<PersonSounds>().Character = Character;
 		_mixed = AddComponent<MixedAnimation>();
 		await _mixed.Load( _body, $"mount://{Edition.Ident}/characters/{Character}.vmdl", Holding );
+		var tags = await ModelTags.Load( $"mount://{Edition.Ident}/characters/{Character}.vmdl" );
+		if ( !this.IsValid() || _mixed.Mixer is null ) return;
+		_weapons = GetOrAddComponent<PlayerWeapons>();
+		_weapons.Begin( this, _camera, _mixed, tags, x => model.Bones.GetBone( x )?.Index ?? -1, model.Bones.AllBones.Select( x => x.Parent?.Index ?? -1 ).ToArray() );
+		GetOrAddComponent<WeaponHud>().Weapons = _weapons;
+	}
+
+	/// <summary>Puts him back where he started.</summary>
+	[ConCmd( "rfg_home" )]
+	public static void GoHome()
+	{
+		foreach ( var player in Game.ActiveScene?.GetAllComponents<GuerrillaPlayer>() ?? Array.Empty<GuerrillaPlayer>() ) player.PutAt( player.Home );
 	}
 
 	/// <summary>Puts him at a place; he waits there until there is ground.</summary>
@@ -106,7 +127,6 @@ public sealed class GuerrillaPlayer : Component
 
 	protected override void OnUpdate()
 	{
-		if ( Input.Pressed( "reload" ) ) PutAt( Home );
 		if ( Input.Pressed( "flashlight" ) ) Fly( !Flying );
 		if ( Flying ) return;
 
@@ -115,6 +135,7 @@ public sealed class GuerrillaPlayer : Component
 		else
 		{
 			Controls( delta );
+			_weapons?.Control( delta );
 			Move( delta );
 			if ( WorldPosition.z < -300 * M ) PutAt( Home );
 		}
@@ -162,7 +183,7 @@ public sealed class GuerrillaPlayer : Component
 		}
 		else if ( !_wantCrouch && Crouching ) StandUp();
 
-		Aiming = Input.Down( "attack2" );
+		Aiming = Input.Down( "attack2" ) && (_weapons?.MayAim ?? true);
 		Sprinting = (Input.Down( "run" ) || HoldSprint) && State == States.Standard;
 		if ( Sprinting && Crouching )
 		{
@@ -209,6 +230,7 @@ public sealed class GuerrillaPlayer : Component
 		float top = _sprintFor > 0 ? MathX.Lerp( RunSpeed, SprintSpeed, _sprintFor / 0.3f ) : RunSpeed;
 		if ( Aiming ) top *= AimTimes;
 		else if ( Crouching ) top *= CrouchTimes;
+		top *= _weapons?.SpeedTimes ?? 1;
 		return State == States.Standard ? top : MathF.Min( 20, MathF.Max( top, Velocity.WithZ( 0 ).Length ) );
 	}
 
@@ -217,6 +239,8 @@ public sealed class GuerrillaPlayer : Component
 		// Where the keys want him to go, and as near to it as he can speed up in this time
 		float speed = _sprintFor > 0 ? 1 : _stick.LengthSquared.Clamp( 0, 1 );
 		var wanted = _stick == Vector2.Zero ? Vector3.Zero : Rotation.FromYaw( _camera.Heading ) * new Vector3( _stick.x, _stick.y, 0 ).Normal * speed * TopSpeed();
+		Wanted = wanted;
+		if ( _weapons?.Carry is { } carried ) wanted = _moving = carried;
 		float change = (wanted - _moving).Length;
 		float step = (Acceleration * 0.5f * change + Acceleration) * delta * (Supported ? 1 : 0.5f);
 		_moving = change <= step ? wanted : _moving + (wanted - _moving) / change * step;
@@ -519,6 +543,7 @@ public sealed class GuerrillaPlayer : Component
 
 	void Turn( float delta )
 	{
+		if ( !Waiting && (_weapons?.Turn( delta ) ?? false) ) return;
 		float? yaw = null;
 		if ( Aiming ) yaw = _camera.Heading;
 		else if ( !Waiting && _moving.WithZ( 0 ).Length > 0.3f && _stick != Vector2.Zero && State == States.Standard ) yaw = _moving.EulerAngles.yaw;
@@ -558,6 +583,7 @@ public sealed class GuerrillaPlayer : Component
 		var (state, fade) = ("stand", 0.4f);
 		if ( jumping ) (state, fade) = (_runningJump ? "run jump start" : "stand jump start", 0.035f);
 		else if ( falling ) state = _runningJump ? "calm fall run state" : "calm fall state";
+		else if ( _weapons is not null && _weapons.State( mixer, out var held, out float into ) ) (state, fade) = (held, into);
 		else if ( Crouching ) (state, fade) = (_moving.LengthSquared > 0.04f ? "crouch walk" : "crouch", mixer.State == "stand" ? 0.2f : 0.3f);
 		// The run's slowest is standing: it goes there before he stands
 		else if ( _moving.LengthSquared > 0.04f || mixer.State == "run" && mixer.InputNow > 0 ) state = "run";
@@ -566,6 +592,7 @@ public sealed class GuerrillaPlayer : Component
 		mixer.Play( state, fade, mixer.State == "stand" ? 0 : input, jumping );
 		if ( _landed == 0 ) mixer.SetPhase( 0.5f );
 		mixer.Update( delta );
+		_weapons?.Look();
 	}
 
 	/// <summary>What he does as he comes down, by how fast that was and whether he goes on.</summary>

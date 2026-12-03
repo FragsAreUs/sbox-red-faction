@@ -58,8 +58,7 @@ public static class SoundCues
 			if ( table( name ) is { } text ) FindNames( text, wanted, names );
 		var distances = Distances( table( "foley_settings.xtbl" ) ?? "" );
 
-		var groupOf = new Dictionary<uint, int>();
-		for ( int n = 0; n < Bytes.U16( foley, 0x10 ); n++ ) groupOf.TryAdd( Bytes.U32( foley, Bytes.I32( foley, 0x14 ) + n * GroupSize + 4 ), n );
+		var groupOf = GroupNumbers( foley );
 
 		var cues = new List<SoundCue>( count );
 		for ( int n = 0; n < count; n++ )
@@ -69,7 +68,7 @@ public static class SoundCues
 			var (min, max) = distance < distances.Count ? distances[distance] : (0, 0);
 			var name = names.GetValueOrDefault( Bytes.U32( foley, c ) ) ?? $"{bank}_{index}";
 			cues.Add( new SoundCue( name.ToLowerInvariant(), bank, index, waveBankOf.GetValueOrDefault( Bytes.U32( foley, c + 16 ) ), Bytes.F32( foley, c + 20 ), min, max, Bytes.U8( foley, c + 28 ), Bytes.U8( foley, c + 26 ), Bytes.U8( foley, c + 30 ) == Forever,
-				Bytes.U8( foley, c + 29 ), Bytes.U8( foley, c + 33 ) >> 1 & 1 | Bytes.U8( foley, c + 33 ) >> 2 & 6, groupOf.GetValueOrDefault( Bytes.U32( foley, c + 8 ), -1 ) ) );
+				Bytes.U8( foley, c + 29 ), Bytes.U8( foley, c + 33 ) >> 1 & 1 | Bytes.U8( foley, c + 33 ) >> 2 & 6, groupOf( Bytes.U32( foley, c + 8 ) ) ) );
 		}
 		return cues;
 	}
@@ -83,7 +82,16 @@ public static class SoundCues
 		return groups;
 	}
 
-	static Dictionary<uint, string> ByCrc( IEnumerable<string> banks )
+	/// <summary>The number of a group by its name's CRC, -1 for none.</summary>
+	public static Func<uint, int> GroupNumbers( byte[] foley )
+	{
+		var groupOf = new Dictionary<uint, int>();
+		for ( int n = 0; n < Bytes.U16( foley, 0x10 ); n++ ) groupOf.TryAdd( Bytes.U32( foley, Bytes.I32( foley, 0x14 ) + n * GroupSize + 4 ), n );
+		return crc => groupOf.GetValueOrDefault( crc, -1 );
+	}
+
+	/// <summary>Banks' names by their CRCs.</summary>
+	public static Dictionary<uint, string> ByCrc( IEnumerable<string> banks )
 	{
 		var of = new Dictionary<uint, string>();
 		foreach ( var bank in banks ) of[Bytes.HashAsWritten( bank.ToLowerInvariant() )] = bank;
@@ -103,7 +111,8 @@ public static class SoundCues
 		}
 	}
 
-	static List<(float Min, float Max)> Distances( string settings )
+	/// <summary>foley_settings.xtbl's: how near each is heard in full and how far not at all, in metres.</summary>
+	public static List<(float Min, float Max)> Distances( string settings )
 	{
 		float Value( string row, string field )
 		{

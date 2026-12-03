@@ -67,7 +67,7 @@ static class Kinds
 			Console.WriteLine( $"{kind}: {done} read, {failed.Count} not ({string.Join( "; ", failed.Take( 3 ) )}){counts?.Invoke()}" );
 		}
 
-		long vertices = 0, triangles = 0, rocks = 0, far = 0, heights = 0, layers = 0, patches = 0, maps = 0, roads = 0, things = 0, drawn = 0, lost = 0;
+		long vertices = 0, triangles = 0, rocks = 0, far = 0, heights = 0, layers = 0, patches = 0, maps = 0, roads = 0, things = 0, drawn = 0, lost = 0, effects = 0;
 		double height = 0;
 		var ground = new SortedSet<string>();
 		Each( ".cstch_pc", () => $": {vertices} vertices", k => vertices += new ChunkFile( Get( k ), Get( k.Replace( ".cstch", ".gstch" ) ) ).Positions.Length );
@@ -91,8 +91,9 @@ static class Kinds
 			roads += part.Roads.Count;
 		} );
 		Each( ".cfmesh_pc", null, k => _ = new FoliageMesh( Get( k ) ) );
-		Each( ".rfgzone_pc", () => $": {things} things, of which {drawn} in buildings' files there are and {lost} not", k =>
+		Each( ".rfgzone_pc", () => $": {things} things, of which {drawn} in buildings' files there are and {lost} not, {effects} effects", k =>
 		{
+			effects += ZoneFile.Effects( Get( k ) ).Count;
 			foreach ( var thing in ZoneFile.Read( Get( k ) ) )
 			{
 				things++;
@@ -123,6 +124,16 @@ static class Kinds
 		var banks = new Dictionary<string, SoundBank>();
 		var waveBanks = new Dictionary<string, WaveBank>();
 		var cues = SoundCues.Read( Get( "foley.aud_pc" ), n => game.Text( n )!, game.Named( ".xsb_pc" ).Select( Base ), game.Named( ".xwb_pc" ).Select( Base ) );
+		if ( VoiceCues.FilesOf( VoiceCues.Kiosk ).FirstOrDefault( game.Has ) is { } its )
+		{
+			var (archive, file) = game.At( its );
+			var voice = archive.Container( file );
+			byte[] Voice( string ending ) => voice.Read( voice.Files.First( x => x.Name.EndsWith( ending, StringComparison.OrdinalIgnoreCase ) ) );
+			var said = VoiceCues.Read( Voice( ".rfgvp_pc" ), Voice( ".vfdvp_pc" ), VoiceCues.KioskLines( n => game.Text( n )! ), VoiceCues.Banks( game.Named( ".xsb_pc" ).Select( Base ) ), VoiceCues.Banks( game.Named( ".xwb_pc" ).Select( Base ) ),
+				SoundCues.Distances( game.Text( "foley_settings.xtbl" )! ), SoundCues.GroupNumbers( Get( "foley.aud_pc" ) ) );
+			Console.WriteLine( $"kiosks' lines: {said.Count}, in groups {string.Join( ", ", said.Select( x => x.Group ).Distinct() )}, heard to {said.Max( x => x.Max )} m" );
+			cues.AddRange( said );
+		}
 		int sounds = 0, waves = 0;
 		var bad = new List<string>();
 		foreach ( var cue in cues )

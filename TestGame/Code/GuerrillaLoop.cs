@@ -15,9 +15,16 @@ public sealed class GuerrillaLoop
 
 	/// <summary>Null if there is none of that name.</summary>
 	/// <param name="attack">Whether it is to start with what it starts with.</param>
-	public static async Task<GuerrillaLoop> Start( string name, Vector3? place, GameObject follow = null, bool own = false, bool attack = true )
+	public static async Task<GuerrillaLoop> Start( string name, Vector3? place, GameObject follow = null, bool own = false, bool attack = true ) =>
+		string.IsNullOrEmpty( name ) ? null : await Start( await GuerrillaSounds.LoopOf( name ), place, follow, own, attack );
+
+	/// <summary>The same of the one a sound is part of.</summary>
+	public static async Task<GuerrillaLoop> StartWith( string sound, Vector3? place, GameObject follow = null, bool own = false ) =>
+		string.IsNullOrEmpty( sound ) ? null : await Start( await GuerrillaSounds.LoopWith( sound ), place, follow, own, true );
+
+	static async Task<GuerrillaLoop> Start( GuerrillaSounds.Loop loop, Vector3? place, GameObject follow, bool own, bool attack )
 	{
-		if ( string.IsNullOrEmpty( name ) || await GuerrillaSounds.LoopOf( name ) is not { } loop ) return null;
+		if ( loop is null ) return null;
 		var made = new GuerrillaLoop { _loop = loop, _follow = follow, _own = own, _place = loop.Placed ? place : null };
 		if ( attack ) await made.Both( loop.Attack, loop.FarAttack );
 		float from = loop.Shots > 0 ? loop.Between * Game.Random.Int( 0, loop.Shots - 1 ) : 0;

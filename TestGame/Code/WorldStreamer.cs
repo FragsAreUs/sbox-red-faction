@@ -488,6 +488,17 @@ public sealed class WorldStreamer : Component
 		body.Remove();
 	}
 
+	/// <summary>The zones there are by now.</summary>
+	public IEnumerable<(string Name, ZoneData Data)> Zones => _zones.Values.Where( x => x.Ready ).Select( x => (x.Name, x.Data) );
+
+	/// <summary>Where a zone's thing is, and what it moves with while it is loose. Null if it is there no more.</summary>
+	public (Transform Place, GameObject Loose)? WhereIs( string zone, int thing )
+	{
+		if ( !_zones.TryGetValue( zone, out var its ) || !its.Ready ) return null;
+		if ( !its.Loose.TryGetValue( thing, out var loose ) ) return (its.PlaceOf( thing ), null);
+		return loose.IsValid() ? (loose.WorldTransform, loose) : null;
+	}
+
 	/// <summary>The ground's height at a place, if its zone is loaded.</summary>
 	public float? HeightAt( Vector3 at )
 	{

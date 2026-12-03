@@ -57,6 +57,9 @@ public sealed class ChunkFile
 	/// <summary>The objects in the file, as what is drawn while they are whole.</summary>
 	public List<ChunkObject> Objects { get; } = new();
 
+	/// <summary>Where effects and other things belong on it.</summary>
+	public List<ScriptPoint> Points { get; } = new();
+
 	/// <summary>A material, or an empty one for a number the file hasn't.</summary>
 	public GameMaterial MaterialOf( int number ) => number < Materials.Count ? Materials[number] : new GameMaterial();
 
@@ -199,7 +202,13 @@ public sealed class ChunkFile
 
 		var breakable = ReadBreakable();
 
-		int collision = I( 0x1C ), ids = Bytes.Align( Bytes.Align( collision + I( 0x20 ), 64 ) + Count( I( _layout.ScriptPoints ), 10_000 ) * ScriptPointSize, 64 );
+		int collision = I( 0x1C ), points = Bytes.Align( collision + I( 0x20 ), 64 ), pointCount = Count( I( _layout.ScriptPoints ), 10_000 );
+		for ( int k = 0; k < pointCount; k++ )
+		{
+			int s = points + k * ScriptPointSize;
+			Points.Add( new ScriptPoint( Bytes.Name( _c, s + 48, 32 ), Bytes.Name( _c, s + 80, 32 ), V( s + 36 ), V( s ), V( s + 12 ), V( s + 24 ) ) );
+		}
+		int ids = Bytes.Align( points + pointCount * ScriptPointSize, 64 );
 		int idCount = Count( I( _layout.Ids ), 10_000 );
 		for ( int k = 0; k < idCount; k++ )
 		{
@@ -299,6 +308,10 @@ public readonly record struct PlacedSubmesh( int Submesh, Vec3 Position, Vec3 Ri
 {
 	public Vec3 Turn( Vec3 p ) => p.X * Right + p.Y * Up + p.Z * Forward;
 }
+
+/// <summary>A named place on an object, from the object's own origin.</summary>
+/// <param name="Piece">The name of the piece it goes with.</param>
+public readonly record struct ScriptPoint( string Name, string Piece, Vec3 Position, Vec3 Right, Vec3 Up, Vec3 Forward );
 
 /// <param name="Number">For a breakable object, its place in <see cref="ChunkFile.Breakables"/>.</param>
 public sealed record ChunkObject( uint Uid, string Name, bool Breakable, int Number, List<PlacedSubmesh> Whole );
