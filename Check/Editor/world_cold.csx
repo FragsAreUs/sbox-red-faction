@@ -1,0 +1,7 @@
+// Jumps to the middle of terr01_04_10 (not loaded before): Guerrilla's x -2044 - -1533, z -1533 - -1022
+var scene = Game.ActiveScene; var w = scene.GetAllComponents<RfgMountTest.WorldStreamer>().First(); var cam = scene.Camera; float M = 39.37f; w.Longest = (0, "");
+cam.WorldPosition = new Vector3( -1277 * M, 1788 * M, 150 * M ); cam.WorldRotation = Rotation.From( 22, 0, 0 );
+var t = System.Diagnostics.Stopwatch.StartNew(); double worst = 0; int over = 0; long first = 0, ground = 0;
+while ( t.ElapsedMilliseconds < 27000 && !( t.ElapsedMilliseconds > 1500 && w.HeightAt( cam.WorldPosition ) != null && w.Waiting == 0 ) ) { await Task.Delay( 5 ); double f = Sandbox.Diagnostics.PerformanceStats.FrameTime * 1000; worst = System.Math.Max( worst, f ); if ( f > 33 ) over++; if ( ground == 0 && w.HeightAt( cam.WorldPosition ) != null ) ground = t.ElapsedMilliseconds; }
+double all = t.Elapsed.TotalSeconds; var f2 = new System.Collections.Generic.List<double>(); for ( int i = 0; i < 200; i++ ) { await Task.Delay( 5 ); f2.Add( Sandbox.Diagnostics.PerformanceStats.FrameTime * 1000 ); }
+return new { seconds = all, groundAfterMs = ground, w.ZonesLoaded, w.ThingsDrawn, w.Waiting, w.Failed, worstFrameMs = worst, framesOver33 = over, longest = w.Longest.What + " " + w.Longest.Ms.ToString( "0.0" ), steadyMs = f2.Average(), height = w.HeightAt( cam.WorldPosition ) / M, memoryMB = Sandbox.Diagnostics.PerformanceStats.ApproximateProcessMemoryUsage / 1048576 };

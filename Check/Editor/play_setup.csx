@@ -1,0 +1,13 @@
+var scene = Game.ActiveScene;
+foreach ( var old in scene.GetAllObjects( false ).Where( x => x.Tags.Has( "rfgtest" ) ).ToArray() ) old.Destroy();
+var ground = new GameObject( true, "ground" ); ground.Tags.Add( "rfgtest" );
+ground.WorldScale = new Vector3( 100, 100, 1 ); ground.WorldPosition = new Vector3( 0, 0, -25 );
+ground.AddComponent<ModelRenderer>().Model = Model.Load( "models/dev/box.vmdl" ); ground.AddComponent<BoxCollider>().Scale = 50;
+var go = new GameObject( true, "building" ); go.Tags.Add( "rfgtest" );
+var b = go.AddComponent<RfgMountTest.BreakableBuilding>(); b.Building = "edfpillbox_a"; b.ShowLinks = true;
+for ( int i = 0; i < 100 && !b.Ready; i++ ) await Task.Delay( 50 );
+var w = System.Diagnostics.Stopwatch.StartNew(); while ( !b.PiecesLoaded && w.ElapsedMilliseconds < 20000 ) await Task.Delay( 50 ); var preload = w.ElapsedMilliseconds;
+go.WorldPosition = Vector3.Zero;
+var cam = scene.Camera; cam.WorldPosition = new Vector3( 420, 380, 220 ); cam.WorldRotation = Rotation.LookAt( new Vector3( 0, 0, 80 ) - cam.WorldPosition );
+cam.ZFar = 20000;
+return new { b.Ready, preload, b.PiecesLoaded, b.LoadMs, b.ShapesMs, Camera = cam.GameObject.Name, Pieces = b.Structure.File.Pieces.Count, Anchored = b.Structure.AnchoredCount, Low = b.Structure.File.Pieces.Min( x => x.Box.Mins.z ), Objects = scene.GetAllObjects( true ).Count() };

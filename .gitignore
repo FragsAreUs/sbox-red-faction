@@ -1,0 +1,33 @@
+# The games' own files never belong here
+*.vpp_pc
+*.str2_pc
+*_pc
+
+# Auto-generated code editor files
+.vs/
+.vscode/
+.idea/
+*.slnx
+*.sln
+*.user
+*.csproj
+!Check/Check.csproj
+obj/
+bin/
+.bin/
+Properties/
+launchSettings.json
+
+# Auto-generated asset related files
+.sbox/
+*.generated.*
+*_c
+*.los
+*.vpk
+
+# Copied from GeoMod by copy-mounts.ps1
+TestGame/Code/GeoMod/
+TestGame/Assets/shaders/
+
+# Exported / standalone games
+Exports/

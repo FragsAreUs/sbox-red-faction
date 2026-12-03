@@ -1,0 +1,28 @@
+{
+  "Title": "RFG mount test",
+  "Type": "game",
+  "Org": "local",
+  "OrgTitle": null,
+  "Ident": "rfgmounttest",
+  "Schema": 1,
+  "IncludeSourceFiles": false,
+  "Resources": null,
+  "PublishUsedAssetsOnly": true,
+  "PackageReferences": [],
+  "EditorReferences": null,
+  "Mounts": [
+    "rfg",
+    "rfa"
+  ],
+  "IsStandaloneOnly": false,
+  "AI": {
+    "EnableMcpCommunication": true
+  },
+  "Metadata": {
+    "MaxPlayers": 1,
+    "MinPlayers": 1,
+    "TickRate": 50,
+    "GameNetworkType": "Singleplayer",
+    "StartupScene": "scenes/minimal.scene"
+  }
+}

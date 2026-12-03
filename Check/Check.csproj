@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Offline check: compiles the mount and the test game against the installed s and box, runs s and box's own
+       code-access rules over them, and reads the player's Guerrilla archives with the mount's reader.
+       s and box itself isn't started. Give both folders: dotnet run, then "<s and box folder>" "<Guerrilla folder>" -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="..\GeoMod\Code\Formats\Archive.cs" />
+    <Compile Include="..\GeoMod\Code\Formats\Bytes.cs" />
+    <Compile Include="..\GeoMod\Code\Formats\TextureFile.cs" />
+    <Compile Include="..\GeoMod\Code\Guerrilla\ChunkFile.cs" />
+    <Compile Include="..\GeoMod\Code\Guerrilla\CollisionShapes.cs" />
+    <Compile Include="..\GeoMod\Code\Guerrilla\SurfaceRules.cs" />
+  </ItemGroup>
+</Project>

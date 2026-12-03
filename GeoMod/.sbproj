@@ -1,0 +1,25 @@
+{
+  "Title": "Geo-Mod",
+  "Type": "mount",
+  "Org": "local",
+  "OrgTitle": null,
+  "Ident": "geomod",
+  "Schema": 1,
+  "IncludeSourceFiles": false,
+  "Resources": null,
+  "PublishUsedAssetsOnly": false,
+  "PackageReferences": [],
+  "EditorReferences": null,
+  "Mounts": [
+    "rfg",
+    "rfa"
+  ],
+  "IsStandaloneOnly": false,
+  "AI": {
+    "EnableMcpCommunication": true
+  },
+  "Metadata": {
+    "ParentPackage": "facepunch.sandbox",
+    "StartupScene": "scenes/sandbox.scene"
+  }
+}

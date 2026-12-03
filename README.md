@@ -1,0 +1,50 @@
+# s&box mounts for Red Faction
+
+An unofficial fan project. Mounts that let [s&box](https://sbox.game/) load Red Faction: Guerrilla and Red Faction: Armageddon
+from your own Steam installs, and a test game that uses them. It ships none of the games' files, and it isn't made or endorsed by
+the owners of Red Faction or by Facepunch.
+
+The aim is a pull request to [sbox-mounts](https://github.com/Facepunch/sbox-mounts), so the code follows that repo's layout and
+s&box's [contribution guidelines](https://github.com/Facepunch/sbox-public/blob/master/CONTRIBUTING.md).
+
+## Supported games
+
+✅ supported · ⚠️ partial · ❌ not supported
+
+| Game | Ident | Maps | NPCs | Weapons | Models | Anims | Sounds | Materials |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [Red Faction: Guerrilla Steam Edition](https://store.steampowered.com/app/20500) | `rfg` | ⚠️ | ❌ | ❌ | ⚠️ | ❌ | ❌ | ✅ |
+| [Red Faction: Armageddon](https://store.steampowered.com/app/55110) | `rfa` | ❌ | ❌ | ❌ | ⚠️ | ⚠️ | ❌ | ⚠️ |
+
+- **Guerrilla:** 614 buildings with their pieces, hulls and links, 123 rocks, 102 zones (heights, colours and what stands in them) and
+  2,380 textures. The test game turns zones into a world and breaks buildings; the mount has no scenes of its own yet.
+- **Armageddon:** 49 characters with their skeletons, animations for two of them, and 1,189 textures. 31 of the characters' 223 colour
+  textures aren't found yet. The test game has an alien that walks.
+
+## What is where
+
+- `GeoMod/`: the mount project for both games.
+  - `Code/Formats/`: the archives and textures both games share. `Code/GeoModMount.cs`: what their mounts share.
+  - `Code/Guerrilla/`, `Code/Armageddon/`: each game's mount, file formats and loaders.
+- `TestGame/`: buildings that break (`BreakableBuilding`, `Structure`), a world that streams (`WorldStreamer`), a walking alien
+  (`AlienWalker`) and a camera to fly round with (`FlyCamera`).
+- `Check/`: compiles both projects against your installed s&box, runs s&box's code rules over them and reads Guerrilla's buildings and
+  textures. s&box isn't started. `Check/Editor/` has scripts for an open editor.
+
+## Try it
+
+You need s&box and at least one of the games, installed through Steam.
+
+1. Run `copy-mounts.ps1`. The test game runs the mounts from its own code, which s&box allows in the editor only.
+2. Open `TestGame/.sbproj` in the s&box editor. The games' assets are listed in the asset browser.
+3. In play mode the mouse looks round, the move keys fly, Shift is faster, and Space and Ctrl go up and down.
+
+To work on the mounts alone, open `GeoMod/.sbproj`.
+
+## Check your changes
+
+```
+dotnet format whitespace GeoMod/Code --folder
+cd Check
+dotnet run -- "<s&box folder>" "<Guerrilla folder>" ..
+```
