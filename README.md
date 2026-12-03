@@ -29,7 +29,7 @@ s&box's [contribution guidelines](https://github.com/Facepunch/sbox-public/blob/
     their mounts share.
   - `Code/Guerrilla/`, `Code/Armageddon/`: each game's mount, file formats and loaders.
 - `TestGame/`: buildings that break (`BreakableBuilding`, `Structure`), a world that streams (`WorldStreamer`), a walking alien
-  (`AlienWalker`) and a camera to fly round with (`FlyCamera`).
+  (`AlienWalker`), Guerrilla's player on foot with its camera (`GuerrillaPlayer`, `GuerrillaCamera`) and a camera to fly round with (`FlyCamera`).
 - `Check/`: compiles both projects against your installed s&box, runs s&box's code rules over them and reads Guerrilla's buildings and
   textures. s&box isn't started. `Check/Editor/` has scripts for an open editor.
 
@@ -39,7 +39,9 @@ You need s&box and at least one of the games, installed through Steam.
 
 1. Run `copy-mounts.ps1`. The test game runs the mounts from its own code, which s&box allows in the editor only.
 2. Open `TestGame/.sbproj` in the s&box editor. The games' assets are listed in the asset browser.
-3. In play mode the mouse looks round, the move keys fly, Shift is faster, and Space and Ctrl go up and down.
+3. In play mode you walk Guerrilla's world, from Parker: the move keys, Shift to sprint, Alt to walk, Ctrl to crouch, Space to jump, the right
+   mouse button to aim and C to change shoulder. 1 and 2 start in Parker and in Dust, R goes back to the start and F flies: then Shift is faster,
+   and Space and Ctrl go up and down.
 
 To work on the mounts alone, open `GeoMod/.sbproj`.
 
