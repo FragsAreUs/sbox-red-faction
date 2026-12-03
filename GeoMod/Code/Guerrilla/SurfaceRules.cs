@@ -18,6 +18,8 @@ public sealed class Surface
 	public Vec2 ColorTiling = Vec2.One, NormalTiling = Vec2.One, SpecularTiling = Vec2.One, DecalTiling = Vec2.One, MaskShift;
 	public float SpecularPower = 100, Layer1Amount, Layer2Amount, NormalHeight = 1, Overlay = 1, Metalness, SelfIllumination;
 	public bool SpecularFromAlpha, CutOut, Blended, TwoSided;
+	/// <summary>Whether the colour is the colour map's cubed, as a zone's ground has it.</summary>
+	public bool Cubed;
 
 	const string DiffuseTiling = "Diffuse_Map_Tiling", NormalMapTiling = "Normal_Map_Tiling";
 
@@ -132,5 +134,5 @@ public sealed class Surface
 	}
 
 	/// <summary>Surfaces with the same key look the same.</summary>
-	public string Key => $"{Kind}|{Color}|{Normal}|{Specular}|{Layer1}|{Layer2}|{Mask}|{Tint}|{SpecularColor}|{MaskSub}|{MaskTop}|{ColorTiling}|{NormalTiling}|{SpecularTiling}|{DecalTiling}|{MaskShift}|{SpecularPower}|{Layer1Amount}|{Layer2Amount}|{NormalHeight}|{Overlay}|{Metalness}|{SelfIllumination}|{SpecularFromAlpha}|{CutOut}|{Blended}|{TwoSided}".ToLowerInvariant();
+	public string Key => $"{Kind}|{Color}|{Normal}|{Specular}|{Layer1}|{Layer2}|{Mask}|{Tint}|{SpecularColor}|{MaskSub}|{MaskTop}|{ColorTiling}|{NormalTiling}|{SpecularTiling}|{DecalTiling}|{MaskShift}|{SpecularPower}|{Layer1Amount}|{Layer2Amount}|{NormalHeight}|{Overlay}|{Metalness}|{SelfIllumination}|{SpecularFromAlpha}|{CutOut}|{Blended}|{TwoSided}|{Cubed}".ToLowerInvariant();
 }

@@ -14,10 +14,24 @@ public class TextureLoader : ResourceLoader<GeoModMount>
 	public static Texture Read( GeoModMount mount, string file, string name )
 	{
 		var entries = TextureFile.Read( mount.ReadFile( file ) );
-		return entries.Count > 0 ? Make( name, entries[0], mount.ReadFile( file.Replace( ".cvbm_pc", ".gvbm_pc" ) ) ) : null;
+		return entries.Count > 0 && mount.Find( file.Replace( ".cvbm_pc", ".gvbm_pc" ), out var archive, out var pixels )
+			? Make( name, entries[0], Pixels( entries[0], archive, pixels, out int levels ), levels )
+			: null;
 	}
 
-	public static Texture Make( string name, TextureEntry entry, byte[] pixels )
+	/// <summary>A texture's pixels as they are stored, or null if it can't be read.</summary>
+	/// <param name="file">The file they are in.</param>
+	/// <param name="levels">How many of its mip levels are there: the last may be missing.</param>
+	public static byte[] Pixels( TextureEntry entry, Archive archive, ArchiveFile file, out int levels )
+	{
+		levels = entry.Levels;
+		int size = TextureFile.SizeOf( entry.Format, entry.Width, entry.Height, levels );
+		while ( size > 0 && levels > 1 && entry.At + size > file.Size )
+			size = TextureFile.SizeOf( entry.Format, entry.Width, entry.Height, --levels );
+		return size < 0 || entry.At < 0 || entry.At + size > file.Size ? null : archive.Read( file, entry.At, size );
+	}
+
+	public static Texture Make( string name, TextureEntry entry, byte[] pixels, int levels )
 	{
 		ImageFormat? format = entry.Format switch
 		{
@@ -27,10 +41,7 @@ public class TextureLoader : ResourceLoader<GeoModMount>
 			TextureEntry.Argb8888 => ImageFormat.BGRA8888,
 			_ => null,
 		};
-		int levels = entry.Levels, size = TextureFile.SizeOf( entry.Format, entry.Width, entry.Height, levels );
-		while ( pixels is not null && size > 0 && levels > 1 && entry.At + size > pixels.Length )
-			size = TextureFile.SizeOf( entry.Format, entry.Width, entry.Height, --levels );
-		if ( format is null || pixels is null || size < 0 || entry.At < 0 || entry.At + size > pixels.Length ) return null;
+		if ( format is null || pixels is null ) return null;
 		return Texture.Create( entry.Width, entry.Height, format.Value )
 			.WithName( name )
 			.WithData( TextureFile.SmallestFirst( pixels, entry, levels ) )

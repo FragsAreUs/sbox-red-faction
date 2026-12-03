@@ -135,7 +135,7 @@ foreach ( string name in index.Keys.Where( k => k.EndsWith( ".cvbm_pc" ) ) )
 			// The turned pixels end with the whole largest level, and start with the last one
 			if ( size > 0 && pixels != null && t.At + size <= pixels.Length )
 			{
-				var turned = GeoMod.Formats.TextureFile.SmallestFirst( pixels, t, t.Levels );
+				var turned = GeoMod.Formats.TextureFile.SmallestFirst( pixels.AsSpan( t.At, size ).ToArray(), t, t.Levels );
 				int first = GeoMod.Formats.TextureFile.SizeOf( t.Format, t.Width, t.Height, 1 ), last = GeoMod.Formats.TextureFile.SizeOf( t.Format, Math.Max( 1, t.Width >> (t.Levels - 1) ), Math.Max( 1, t.Height >> (t.Levels - 1) ), 1 );
 				if ( !turned.AsSpan( size - first ).SequenceEqual( pixels.AsSpan( t.At, first ) ) || !turned.AsSpan( 0, last ).SequenceEqual( pixels.AsSpan( t.At + size - last, last ) ) ) { problems++; Console.WriteLine( $"  {name}: levels turned wrongly" ); }
 				else turnedRight++;

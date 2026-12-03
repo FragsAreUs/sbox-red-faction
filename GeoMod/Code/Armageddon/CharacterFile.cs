@@ -6,7 +6,8 @@ namespace GeoMod.Armageddon;
 
 /// <summary>A character's mesh (.ccmesh_pc, mesh block version 9, with its .gcmesh_pc), each vertex moved by up to four of its skeleton's bones.</summary>
 /// <remarks>
-/// Header: 0x08 the mesh block, 0x10 a list of materials and 0x14 how many, 0x18 the texture names. Mesh block: +0x10 detail levels, submeshes, their
+/// Header: 0x08 the mesh block, 0x10 a list of materials and 0x14 how many, 0x18 the texture names; 0x1C detail levels, 0x20 each's first submesh,
+/// 0x24 how many submeshes it has, 0x28 a byte for each submesh: which part of the character it is. Mesh block: +0x14 submeshes, their
 /// table, vertices; +0x20 vertex size, format, UV sets; +0x3C vertices, indices, where they are; +0x48 index size, topology, blocks; +0x4C
 /// the bone palettes' size, +0x54 how many, +0x5C the palettes, then each's size and start. A vertex: position, normal (+12), tangent (+16), weights
 /// (+20), bones (+24), UVs last.
@@ -32,7 +33,8 @@ public sealed class CharacterFile
 	/// <summary>Four a vertex: the skeleton's bones and how much (0-255) each moves it.</summary>
 	public byte[] Bones { get; }
 	public byte[] Weights { get; }
-	public int DetailLevels { get; }
+	/// <summary>The submeshes of the most detailed level, and which part of the character each is.</summary>
+	public List<(int Submesh, int Part)> Parts { get; }
 	public List<List<Part>> Submeshes { get; } = new();
 	public List<Material> Materials { get; } = new();
 
@@ -42,7 +44,6 @@ public sealed class CharacterFile
 		if ( Bytes.I32( c, m ) != 9 ) throw new InvalidDataException( $"mesh block version {Bytes.I32( c, m )}" );
 		int blockSize = Bytes.I32( c, m + 8 );
 		if ( Bytes.I32( c, m + blockSize - 4 ) != Bytes.I32( c, m + 4 ) ) throw new InvalidDataException( "the mesh block doesn't end with its checksum" );
-		DetailLevels = Math.Max( 1, Bytes.I32( c, m + 0x10 ) );
 		int submeshes = Count( Bytes.I32( c, m + 0x14 ), 10_000 ), table = m + Bytes.I32( c, m + 0x18 ), vertices = Count( Bytes.I32( c, m + 0x1C ), 10_000_000 );
 		int size = Bytes.U8( c, m + 0x20 ), format = Bytes.U8( c, m + 0x21 ), uvSets = Bytes.U8( c, m + 0x22 );
 		int vertexAt = Bytes.I32( c, m + 0x3C ), indices = Count( Bytes.I32( c, m + 0x40 ), 30_000_000 ), indexAt = Bytes.I32( c, m + 0x44 );
@@ -128,6 +129,17 @@ public sealed class CharacterFile
 			Submeshes.Add( parts );
 		}
 		ReadMaterials( c );
+		Parts = ReadParts( c );
+	}
+
+	/// <summary>The submeshes of the most detailed level in a .ccmesh_pc, and which part of the character each is.</summary>
+	public static List<(int Submesh, int Part)> ReadParts( byte[] c )
+	{
+		int submeshes = Bytes.I32( c, Bytes.I32( c, 0x08 ) + 0x14 );
+		if ( Bytes.I32( c, 0x1C ) < 1 ) throw new InvalidDataException( "no detail levels" );
+		int first = Bytes.I32( c, Bytes.I32( c, 0x20 ) ), count = Bytes.I32( c, Bytes.I32( c, 0x24 ) ), ids = Bytes.I32( c, 0x28 );
+		if ( first < 0 || count < 0 || first + count > submeshes ) throw new InvalidDataException( $"submeshes {first} and {count} more, of {submeshes}" );
+		return Enumerable.Range( first, count ).Select( s => (s, (int)Bytes.U8( c, ids + s )) ).ToList();
 	}
 
 	/// <summary>

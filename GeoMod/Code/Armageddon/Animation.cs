@@ -25,6 +25,16 @@ public sealed class Animation
 		public int[] RotationTimes = Array.Empty<int>();
 		public Vec3[] Positions = Array.Empty<Vec3>();
 		public int[] PositionTimes = Array.Empty<int>();
+		public float[] Weights = Array.Empty<float>();
+		public int[] WeightTimes = Array.Empty<int>();
+
+		/// <summary>How much the clip moves the bone, 0 to 1: the rest is left to what the character is doing besides.</summary>
+		public float WeightAt( float frame )
+		{
+			if ( Weights.Length == 0 ) return 1;
+			Between( WeightTimes, frame, out int a, out int b, out float t );
+			return Weights[a] + (Weights[b] - Weights[a]) * t;
+		}
 
 		public Quat RotationAt( float frame )
 		{
@@ -79,8 +89,13 @@ public sealed class Animation
 		Movement = new Vec3( Bytes.F32( _d, 0x1C ), Bytes.F32( _d, 0x20 ), Bytes.F32( _d, 0x24 ) );
 		int bones = Bytes.I32( _d, 0x28 ), root = Bytes.I32( _d, 0x2C );
 		_at = bones != 0 ? bones + animated : (_flags & 0x10) != 0 ? 0x38 : 0x30;
-		SkipWeights( animated );
-		for ( int i = 0; i < animated; i++ ) Tracks.Add( Block( bones != 0 ? Bytes.U8( _d, bones + i ) : i ) );
+		var weights = ReadWeights( animated );
+		for ( int i = 0; i < animated; i++ )
+		{
+			var track = Block( bones != 0 ? Bytes.U8( _d, bones + i ) : i );
+			if ( weights is not null ) (track.Weights, track.WeightTimes) = weights[i];
+			Tracks.Add( track );
+		}
 		if ( _at != root ) throw new InvalidDataException( $"the bones' keys end at 0x{_at:X}, not at the root track, 0x{root:X}" );
 	}
 
@@ -103,14 +118,23 @@ public sealed class Animation
 		return times;
 	}
 
-	void SkipWeights( int tracks )
+	/// <summary>Each track's weights and their times, or null: how many each has, then all their values, then all their times.</summary>
+	(float[], int[])[] ReadWeights( int tracks )
 	{
-		if ( (_flags & 0x40) == 0 ) return;
-		int total = 0;
-		for ( int i = 0; i < tracks; i++ ) total += Count();
+		if ( (_flags & 0x40) == 0 ) return null;
+		var counts = new int[tracks];
+		for ( int i = 0; i < tracks; i++ ) counts[i] = Count();
 		Align( 4 );
+		int total = counts.Sum();
+		var values = new float[total];
+		for ( int i = 0; i < total; i++ ) values[i] = Bytes.F32( _d, _at + 4 * i );
 		_at += 4 * total;
-		Times( total );
+		var times = Times( total );
+
+		var weights = new (float[], int[])[tracks];
+		for ( int i = 0, from = 0; i < tracks; from += counts[i], i++ )
+			weights[i] = (values.Skip( from ).Take( counts[i] ).ToArray(), times.Skip( from ).Take( counts[i] ).ToArray());
+		return weights;
 	}
 
 	Track Block( int bone )

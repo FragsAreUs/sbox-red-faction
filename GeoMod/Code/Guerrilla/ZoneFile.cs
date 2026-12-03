@@ -126,6 +126,11 @@ public static class TerrainFile
 		return heights;
 	}
 
+	/// <summary>
+	/// Whether a terrain file of this size can hold a zone's heights: two bytes for each of 512 × 512. The scenery zones' files are much smaller.
+	/// </summary>
+	public static bool HasHeights( int size ) => size > 512 * 512 * 2;
+
 	static void Check( byte[] t )
 	{
 		if ( Bytes.U32( t, 0 ) != 0x52524554 || Bytes.I32( t, 4 ) != 31 ) throw new InvalidDataException( "not a terrain file (version 31)" );

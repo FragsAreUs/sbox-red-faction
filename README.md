@@ -16,10 +16,10 @@ s&box's [contribution guidelines](https://github.com/Facepunch/sbox-public/blob/
 | [Red Faction: Guerrilla Steam Edition](https://store.steampowered.com/app/20500) | `rfg` | ⚠️ | ❌ | ❌ | ⚠️ | ❌ | ❌ | ✅ |
 | [Red Faction: Armageddon](https://store.steampowered.com/app/55110) | `rfa` | ❌ | ❌ | ❌ | ⚠️ | ⚠️ | ❌ | ⚠️ |
 
-- **Guerrilla:** 614 buildings with their pieces, hulls and links, 123 rocks, 102 zones (heights, colours and what stands in them) and
+- **Guerrilla:** 614 buildings with their pieces, hulls and links, 123 rocks, 102 zones (what stands in them, and the ground of the 41 that have one) and
   2,380 textures. The test game turns zones into a world and breaks buildings; the mount has no scenes of its own yet.
-- **Armageddon:** 49 characters with their skeletons, animations for two of them, and 1,189 textures. 31 of the characters' 223 colour
-  textures aren't found yet. The test game has an alien that walks.
+- **Armageddon:** 55 characters with their skeletons and clothes (82 models with their variants), and how the clothes swing, the commonest animations of 43 of them, and 1,189 textures besides
+  the 50 its people share (hands, eyes, teeth). The test game has an alien that walks.
 
 ## What is where
 

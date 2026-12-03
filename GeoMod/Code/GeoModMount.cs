@@ -73,7 +73,18 @@ public abstract class GeoModMount : BaseGameMount
 	public byte[] ReadFile( string name ) =>
 		_index.TryGetValue( name.ToLowerInvariant(), out var found ) ? found.Archive.Read( found.File ) : null;
 
+	/// <summary>Where a file is. False if no archive has it.</summary>
+	public bool Find( string name, out Archive archive, out ArchiveFile file )
+	{
+		bool known = _index.TryGetValue( name.ToLowerInvariant(), out var found );
+		(archive, file) = found;
+		return known;
+	}
+
 	public bool HasFile( string name ) => _index.ContainsKey( name.ToLowerInvariant() );
+
+	/// <summary>A file's size in bytes, 0 if no archive has it.</summary>
+	public int SizeOf( string name ) => _index.TryGetValue( name.ToLowerInvariant(), out var found ) ? found.File.Size : 0;
 
 	/// <summary>The archive or container a file is in, or null.</summary>
 	public Archive ArchiveOf( string name ) => _index.TryGetValue( name.ToLowerInvariant(), out var found ) ? found.Archive : null;

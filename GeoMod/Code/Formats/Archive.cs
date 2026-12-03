@@ -86,14 +86,18 @@ public sealed class Archive
 	}
 
 	/// <summary>A file's bytes.</summary>
-	public byte[] Read( ArchiveFile file )
+	public byte[] Read( ArchiveFile file ) => Read( file, 0, file.Size );
+
+	/// <summary>Part of a file's bytes: some files are far larger than what is wanted of them.</summary>
+	public byte[] Read( ArchiveFile file, int from, int length )
 	{
 		if ( file.Size < 0 || file.Size > MostFileBytes ) throw new InvalidDataException( $"{file.Name} is {file.Size} bytes" );
+		if ( from < 0 || length < 0 || from > file.Size - length ) throw new InvalidDataException( $"{file.Name} has no {length} bytes at {from}" );
 		using var archive = _open();
 
-		if ( (_flags & Compressed) == 0 ) return Read( archive, _dataAt + file.At, file.Size );
-		if ( (_flags & Condensed) == 0 ) return Unpack( Read( archive, file.At, Within( file.Compressed ) ), 0, file.Size );
-		return ReadCondensed( archive, file );
+		if ( (_flags & Compressed) == 0 ) return Read( archive, _dataAt + file.At + from, length );
+		if ( (_flags & Condensed) == 0 ) return Unpack( Read( archive, file.At, Within( file.Compressed ) ), from, length );
+		return ReadCondensed( archive, file, from, length );
 	}
 
 	/// <summary>The container a file of this archive is, read where it lies.</summary>
@@ -101,7 +105,7 @@ public sealed class Archive
 		(_flags & Compressed) == 0 ? new Archive( _open, _start + _dataAt + file.At ) : throw new InvalidDataException( $"{file.Name} is in a compressed archive" );
 
 	/// <summary>A file of a condensed archive. All its data is unpacked at once, and kept for the next files for a while.</summary>
-	byte[] ReadCondensed( Stream archive, ArchiveFile file )
+	byte[] ReadCondensed( Stream archive, ArchiveFile file, int from, int length )
 	{
 		byte[] all;
 		lock ( Kept )
@@ -122,8 +126,8 @@ public sealed class Archive
 			}
 		}
 		if ( file.At < 0 || file.At + file.Size > all.Length ) throw new InvalidDataException( $"{file.Name} runs past its container's end" );
-		var bytes = new byte[file.Size];
-		Array.Copy( all, file.At, bytes, 0, file.Size );
+		var bytes = new byte[length];
+		Array.Copy( all, file.At + from, bytes, 0, length );
 		return bytes;
 	}
 

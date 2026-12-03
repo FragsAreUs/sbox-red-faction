@@ -29,17 +29,17 @@ public static class TextureFile
 	}
 
 	/// <summary>
-	/// A texture's pixels as s&amp;box takes them: the smallest mip level first. (The games store the largest first.) Null for a format not known.
+	/// A texture's pixels as s&amp;box takes them: the smallest mip level first. (The games store the largest first.)
 	/// </summary>
+	/// <param name="pixels">The texture's own, all levels of them.</param>
 	public static byte[] SmallestFirst( byte[] pixels, TextureEntry entry, int levels )
 	{
-		int total = SizeOf( entry.Format, entry.Width, entry.Height, levels );
-		if ( total < 0 ) return null;
+		int total = pixels.Length;
 		var turned = new byte[total];
 		for ( int level = 0, from = 0; level < levels; level++ )
 		{
 			int size = SizeOf( entry.Format, Math.Max( 1, entry.Width >> level ), Math.Max( 1, entry.Height >> level ), 1 );
-			Array.Copy( pixels, entry.At + from, turned, total - from - size, size );
+			Array.Copy( pixels, from, turned, total - from - size, size );
 			from += size;
 		}
 		return turned;

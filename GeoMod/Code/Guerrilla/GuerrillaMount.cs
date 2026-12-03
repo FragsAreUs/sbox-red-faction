@@ -49,14 +49,17 @@ public class GuerrillaMount : GeoModMount
 		}
 		foreach ( var rock in _rocks )
 			context.Add( ResourceType.Model, $"rocks/{BaseName( rock )}", new BuildingLoader( rock ) );
+		int grounds = 0;
 		foreach ( var zone in _zones )
 		{
 			context.Add( ResourceType.Binary, $"zones/{zone}.zone", new ZoneLoader( zone ) );
+			if ( !TerrainFile.HasHeights( SizeOf( zone + ".cterrain_pc" ) ) ) continue;
 			context.Add( ResourceType.Model, $"zones/{zone}", new GroundLoader( zone ) );
+			grounds++;
 		}
 		context.Add( ResourceType.Text, "zones.txt", new TextLoader( string.Join( '\n', _zones.OrderBy( x => x ) ) ) );
 
-		var counts = $"{_buildings.Count} buildings, {_rocks.Count} rocks, {_zones.Count} zones, {_textureFiles.Count} textures in {read} archives; {failed} archives couldn't be read";
+		var counts = $"{_buildings.Count} buildings, {_rocks.Count} rocks, {_zones.Count} zones ({grounds} with ground), {_textureFiles.Count} textures in {read} archives; {failed} archives couldn't be read";
 		context.Add( ResourceType.Text, "buildings.txt", new TextLoader( string.Join( '\n', _buildings.OrderBy( x => x ).Prepend( counts ) ) ) );
 		Log.Info( counts );
 
@@ -84,7 +87,7 @@ public class GuerrillaMount : GeoModMount
 	readonly List<(string Zone, Ground Ground)> _grounds = new();
 
 	/// <summary>The zone's own picture of its ground's colours, a texel a metre.</summary>
-	public Material GroundMaterial( string zone ) => MaterialFor( new Surface { Color = zone + "comb", SpecularPower = 1 } );
+	public Material GroundMaterial( string zone ) => MaterialFor( new Surface { Color = zone + "comb", SpecularPower = 1, Cubed = true } );
 
 	/// <summary>A building's file, read once. The last few are kept: a building's parts ask for it one by one, and its pieces may be read ahead on another thread.</summary>
 	public ChunkFile ReadChunk( string file )
@@ -113,6 +116,12 @@ public class GuerrillaMount : GeoModMount
 	}
 
 	Dictionary<uint, float> _strengths;
+
+	/// <summary>
+	/// Guerrilla's colours are dark (most reflect 1 to 10%), as its sun is 1.4 to 7 times brighter than s&amp;box's and its picture is exposed
+	/// about 1.5 times over: by how much it all comes out brighter there, in the middle of its districts.
+	/// </summary>
+	const float Exposure = 4;
 
 	/// <summary>A material as rfg_surface.shader draws it. Materials that look the same are one.</summary>
 	public Material MaterialFor( ChunkFile chunk, int number )
@@ -145,6 +154,7 @@ public class GuerrillaMount : GeoModMount
 		material.Set( "g_vSpecularTiling", new Vector4( surface.SpecularTiling.X, surface.SpecularTiling.Y, surface.SpecularFromAlpha ? 1 : 0, 0 ) );
 		material.Set( "g_vLayers", new Vector4( surface.Layer1Amount, surface.Layer2Amount, surface.DecalTiling.X, surface.DecalTiling.Y ) );
 		material.Set( "g_vShape", new Vector4( surface.NormalHeight, surface.Overlay, surface.Metalness, surface.SelfIllumination ) );
+		material.Set( "g_vExposure", new Vector2( Exposure, surface.Cubed ? 1 : 0 ) );
 		material.Set( "g_vMaskSub", Of( surface.MaskSub ) );
 		material.Set( "g_vMaskTop", Of( surface.MaskTop ) );
 		material.Set( "g_vMaskShift", new Vector2( surface.MaskShift.X, surface.MaskShift.Y ) );

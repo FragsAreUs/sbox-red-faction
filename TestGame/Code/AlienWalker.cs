@@ -9,8 +9,8 @@ namespace RfgMountTest;
 public sealed class AlienWalker : Component
 {
 	[Property] public string Character { get; set; } = "ch_leg_ass_grunt";
-	[Property] public string Stand { get; set; } = "grnt_b_std";
-	[Property] public string Run { get; set; } = "grnt_b_rn_frwd";
+	[Property] public string Stand { get; set; } = "stand";
+	[Property] public string Run { get; set; } = "run";
 	/// <summary>How fast its run clip moves it, in metres a second.</summary>
 	[Property] public float RunSpeed { get; set; } = 9.7f;
 	[Property] public float Roam { get; set; } = 25f;
