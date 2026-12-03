@@ -31,7 +31,7 @@ public class PiecesLoader : ResourceLoader<GuerrillaMount>
 	{
 		var chunk = Host.ReadChunk( _file );
 		var building = chunk.ObjectOf( _uid );
-		return building is null || !building.Breakable ? null : Write( chunk.Breakables[building.Number], CollisionShapes.Read( Host.ReadFile( _file ) ), Host.LinkStrength );
+		return building is null || chunk.PartsOf( building ) is not { } parts ? null : Write( parts, CollisionShapes.Read( Host.ReadFile( _file ) ), Host.LinkStrength );
 	}
 
 	/// <param name="strength">A material's strength a square metre, by its name hash.</param>

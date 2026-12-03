@@ -91,7 +91,7 @@ public sealed class Archive
 	/// <summary>Part of a file's bytes: some files are far larger than what is wanted of them.</summary>
 	public byte[] Read( ArchiveFile file, int from, int length )
 	{
-		if ( file.Size < 0 || file.Size > MostFileBytes ) throw new InvalidDataException( $"{file.Name} is {file.Size} bytes" );
+		if ( file.Size < 0 || length > MostFileBytes ) throw new InvalidDataException( $"{file.Name} is {file.Size} bytes" );
 		if ( from < 0 || length < 0 || from > file.Size - length ) throw new InvalidDataException( $"{file.Name} has no {length} bytes at {from}" );
 		using var archive = _open();
 

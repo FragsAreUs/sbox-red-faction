@@ -51,6 +51,13 @@ public static class CollisionShapes
 
 		Vec3 V( int a ) => new( Bytes.F32( c, a ), Bytes.F32( c, a + 4 ), Bytes.F32( c, a + 8 ) );
 
+		void Keep( List<Vec3[]> hulls, Vec3[] hull, float radius )
+		{
+			hull = Fewer( hull );
+			Grow( hull, radius );
+			hulls.Add( Thick( hull, radius ) );
+		}
+
 		void Add( int shape, List<Vec3[]> hulls, int depth )
 		{
 			if ( depth > 8 ) throw new InvalidDataException( "lists of shapes within lists" );
@@ -70,7 +77,7 @@ public static class CollisionShapes
 							int b = corners + k / 4 * 48 + k % 4 * 4;
 							hull[k] = new Vec3( Bytes.F32( c, b ), Bytes.F32( c, b + 16 ), Bytes.F32( c, b + 32 ) );
 						}
-						hulls.Add( Thick( Fewer( hull ), Bytes.F32( c, data + shape + 0x10 ) ) );
+						Keep( hulls, hull, Bytes.F32( c, data + shape + 0x10 ) );
 						break;
 					}
 				case "hkpBoxShape":
@@ -78,7 +85,7 @@ public static class CollisionShapes
 						var h = V( data + shape + 0x20 );
 						var hull = new Vec3[8];
 						for ( int k = 0; k < 8; k++ ) hull[k] = new Vec3( (k & 1) == 0 ? -h.X : h.X, (k & 2) == 0 ? -h.Y : h.Y, (k & 4) == 0 ? -h.Z : h.Z );
-						hulls.Add( Thick( Fewer( hull ), Bytes.F32( c, data + shape + 0x10 ) ) );
+						Keep( hulls, hull, Bytes.F32( c, data + shape + 0x10 ) );
 						break;
 					}
 				default:
@@ -94,6 +101,17 @@ public static class CollisionShapes
 			shapes.Add( hulls );
 		}
 		return shapes;
+	}
+
+	/// <summary>Makes a hull's box bigger by a radius on every side, and its corners with it: as Havok's are, but with sharp edges.</summary>
+	static void Grow( Vec3[] hull, float radius )
+	{
+		if ( hull.Length == 0 ) return;
+		Vec3 low = hull.Aggregate( Vec3.Min ), high = hull.Aggregate( Vec3.Max );
+		Vec3 middle = (low + high) / 2, half = (high - low) / 2;
+		float Times( float x ) => x > 1e-4f ? (x + radius) / x : 1;
+		var times = new Vec3( Times( half.X ), Times( half.Y ), Times( half.Z ) );
+		for ( int k = 0; k < hull.Length; k++ ) hull[k] = middle + (hull[k] - middle) * times;
 	}
 
 	/// <summary>

@@ -9,6 +9,10 @@ public sealed class GuerrillaCamera : Component
 	/// <summary>How far it may look up and down, in degrees.</summary>
 	const float PitchLimit = 71.9f;
 
+	/// <summary>How wide it looks, in degrees from top to bottom: Guerrilla's options have 45 to 85, 45 at first.</summary>
+	[ConVar( "rfg_fov", ConVarFlags.Saved, Min = 45, Max = 85 )]
+	public static float WideAngle { get; set; } = 45;
+
 	/// <summary>The way it looks, in degrees; down is more.</summary>
 	public float Heading { get; set; }
 	public float Pitch { get; set; }
@@ -17,10 +21,13 @@ public sealed class GuerrillaCamera : Component
 	public float Distance { get; private set; } = 2.6f;
 	public float Free { get; private set; } = 1;
 
-	/// <summary>A kind of view: its distance and angle, and how long it takes to come and to go.</summary>
-	sealed record View( float Distance, float Angle, float In, float Out );
+	/// <summary>A kind of view: its distance, how much wider than the options' angle (null: not by that), and how long it takes to come and to go.</summary>
+	sealed record View( float Distance, float? Wider, float In, float Out )
+	{
+		public float Angle => Wider is { } wider ? WideAngle.Clamp( 45, 85 ) + wider : 45;
+	}
 
-	static readonly View s_normal = new( 2.6f, 45, 0.2f, 0 ), s_aim = new( 1.5f, 45, 0.15f, 0 ), s_sprint = new( 1.8f, 56, 0.5f, 0.6f );
+	static readonly View s_normal = new( 2.6f, 0, 0.2f, 0 ), s_aim = new( 1.5f, null, 0.15f, 0 ), s_sprint = new( 1.8f, 11, 0.5f, 0.6f );
 
 	View _view = s_normal;
 	float _fromDistance = 2.6f, _angle = 45, _fromAngle = 45, _time, _takes, _offsetTime;

@@ -5,7 +5,8 @@ namespace GeoMod.Guerrilla;
 
 /// <summary>Something a zone places: a building or prop (a .cchk_pc's object, by its uid) or a rock (a .cstch_pc).</summary>
 /// <param name="Right">Its turn: where its own right, up and forward point in the world (Guerrilla's axes).</param>
-public readonly record struct Placement( string File, uint Uid, bool Rock, Vec3 Position, Vec3 Right, Vec3 Up, Vec3 Forward );
+/// <param name="Prop">For a loose prop, what it is in level_objects.xtbl, and Use what it is in gameplay_properties.xtbl.</param>
+public readonly record struct Placement( string File, uint Uid, bool Rock, Vec3 Position, Vec3 Right, Vec3 Up, Vec3 Forward, string Prop = null, string Use = null );
 
 /// <summary>The objects of one of Guerrilla's zones (.rfgzone_pc, "ZONE" version 36) that are drawn from chunk files.</summary>
 /// <remarks>
@@ -16,6 +17,10 @@ public static class ZoneFile
 {
 	const int RelationTable = 87368, Header = 56;
 	static readonly uint ChunkName = Bytes.Hash( "chunk_name" ), Uid = Bytes.Hash( "uid" ), Place = Bytes.Hash( "op" );
+	static readonly uint Props = Bytes.Hash( "props" ), GameplayProps = Bytes.Hash( "gameplay_props" );
+
+	/// <summary>The class of what is a loose prop: a file's general object.</summary>
+	const uint LooseClass = 0x55889D77;
 
 	public static List<Placement> Read( byte[] zone )
 	{
@@ -25,7 +30,7 @@ public static class ZoneFile
 		for ( int i = 0; i < count; i++ )
 		{
 			int size = Bytes.U16( zone, at + 34 ), properties = Bytes.U16( zone, at + 52 ), p = at + Header, place = -1;
-			string file = null;
+			string file = null, prop = "", use = "";
 			uint uid = 0;
 			for ( int k = 0; k < properties; k++ )
 			{
@@ -34,10 +39,13 @@ public static class ZoneFile
 				if ( name == ChunkName ) file = Bytes.Name( zone, p + 8, length );
 				else if ( name == Uid && length == 4 ) uid = Bytes.U32( zone, p + 8 );
 				else if ( name == Place && length == 48 ) place = p + 8;
+				else if ( name == Props ) prop = Bytes.Name( zone, p + 8, length );
+				else if ( name == GameplayProps ) use = Bytes.Name( zone, p + 8, length );
 				p = Bytes.Align( p + 8 + length, 4 );
 			}
+			bool loose = Bytes.U32( zone, at ) == LooseClass;
 			if ( file is not null && place >= 0 )
-				list.Add( new Placement( ChunkFileName( file ), uid, false, V( zone, place ), V( zone, place + 12 ), V( zone, place + 24 ), V( zone, place + 36 ) ) );
+				list.Add( new Placement( ChunkFileName( file ), uid, false, V( zone, place ), V( zone, place + 12 ), V( zone, place + 24 ), V( zone, place + 36 ), loose ? prop : null, loose ? use : null ) );
 			if ( size < Header ) throw new InvalidDataException( $"object {i} is {size} bytes" );
 			at += size;
 		}

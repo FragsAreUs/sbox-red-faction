@@ -62,6 +62,7 @@ public sealed class GuerrillaPlayer : Component
 	SkinnedModelRenderer _body;
 	Vector3 _moving;
 	Vector2 _stick;
+	readonly HashSet<PushedProp> _pushed = new();
 	float _sprintFor, _jumpIn = -1, _jumpAgain, _supportedFor, _stepDown, _slidFor, _air, _standAgain, _lastUp, _waited, _speedDown, _stateFor;
 	bool _wantCrouch, _noGroundAhead, _flatAhead, _nearStep, _askedJump;
 
@@ -372,11 +373,37 @@ public sealed class GuerrillaPlayer : Component
 
 	float Height => State != States.Standard && !Supported ? InTheAir : Crouching ? CrouchedHeight : Standing;
 
-	SceneTraceResult Body( Vector3 from, Vector3 to ) => Scene.Trace.Capsule( new Capsule( Vector3.Up * (Radius + Lift) * M, Vector3.Up * (Height - Radius) * M, Radius * M ), from, to ).Run();
+	SceneTraceResult Body( Vector3 from, Vector3 to )
+	{
+		var trace = Scene.Trace.Capsule( new Capsule( Vector3.Up * (Radius + Lift) * M, Vector3.Up * (Height - Radius) * M, Radius * M ), from, to );
+		var hit = trace.Run();
+		// A loose prop he is in doesn't hold him: it is pushed out of his way
+		return hit.StartedSolid ? trace.IgnoreDynamic().Run() : hit;
+	}
+
+	/// <summary>Pushes the loose props he is in or that he walks into.</summary>
+	void Push( GameObject thing, Vector3 place, Vector3 normal, Vector3 velocity, float delta )
+	{
+		if ( !thing.IsValid() || thing.GetComponent<PushedProp>() is not { } prop || !_pushed.Add( prop ) ) return;
+		prop.Push( velocity, WorldRotation.Right, place, normal, delta * FramesASecond );
+	}
+
+	void PushWhatHeIsIn( Vector3 velocity, float delta )
+	{
+		var from = WorldPosition + Vector3.Up * (Radius + Lift) * M;
+		foreach ( var hit in Scene.Trace.Capsule( new Capsule( Vector3.Zero, Vector3.Up * (Height - 2 * Radius - Lift) * M, Radius * M ), from, from + Vector3.Up * 0.01f ).RunAll() )
+		{
+			if ( !hit.StartedSolid || !hit.GameObject.IsValid() || hit.GameObject.GetComponent<PushedProp>() is null ) continue;
+			var away = (WorldPosition - hit.GameObject.WorldPosition).WithZ( 0 ).Normal;
+			Push( hit.GameObject, hit.GameObject.WorldPosition, away, velocity, delta );
+		}
+	}
 
 	/// <summary>Moves him, along whatever he meets. What is left of the velocity comes back.</summary>
 	Vector3 Slide( ref Vector3 place, Vector3 velocity, float delta )
 	{
+		_pushed.Clear();
+		PushWhatHeIsIn( velocity, delta );
 		var planes = new List<Vector3>();
 		float left = delta;
 		for ( int n = 0; n < 5 && left > 0.0001f && velocity.Length > 0.001f; n++ )
@@ -391,9 +418,17 @@ public sealed class GuerrillaPlayer : Component
 			if ( !hit.Hit ) break;
 			left *= 1 - hit.Fraction;
 			var normal = hit.Normal;
+			Push( hit.GameObject, hit.HitPosition, normal, velocity, delta );
 			place += normal * 0.05f;
 			// On the ground a wall that leans is still a wall
 			if ( Supported && !Stepping && normal.z > 0 && normal.z < 0.64f && normal.WithZ( 0 ).Length > 0.01f ) normal = normal.WithZ( 0 ).Normal;
+			// What he pushes only holds him back to its own speed
+			if ( hit.GameObject.IsValid() && hit.GameObject.GetComponent<PushedProp>() is { } prop )
+			{
+				velocity -= normal * MathF.Min( 0, velocity.Dot( normal ) - prop.SpeedAway( normal ) );
+				velocity = Along( velocity, planes );
+				continue;
+			}
 			planes.Add( normal );
 			velocity = Along( velocity, planes );
 		}

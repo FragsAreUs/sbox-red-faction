@@ -6,9 +6,10 @@ namespace GeoMod.Guerrilla;
 
 /// <summary>
 /// A zone of the campaign map for game code: mount://rfg/zones/&lt;zone&gt;.zone. Little-endian, in s&amp;box's inches and axes, in the world:
-///   "RFGZ", version 1, samples across its heights (0: it has none, as the scenery round the map), the step between them, its corner (3: lowest x and y; z 0)
+///   "RFGZ", version 2, samples across its heights (0: it has none, as the scenery round the map), the step between them, its corner (3: lowest x and y; z 0)
 ///   the heights, row by row along y, each row along x (float)
-///   how many things it places; for each: 0 building or prop / 1 rock, its uid, its name (length, bytes), position (3), forward (3), up (3)
+///   how many things it places; for each: 0 building or prop / 1 rock, its uid, its name (length, bytes), position (3), forward (3), up (3), flags
+///     (1 a loose prop, 2 it lies loose from the start, 4 people push it), and a loose prop's kilograms, friction, bounce, and damping of moving and turning
 /// Its ground near by is mount://rfg/ground/&lt;zone&gt;_n.vmdl, n from 0 to 8 (column + 3 rows, from Guerrilla's lowest x and z), and far off
 /// &lt;zone&gt;.vmdl, or &lt;zone&gt;.vmdl/far_n.vmdl for a ninth of it; all of them stand at its corner.
 /// </summary>
@@ -27,7 +28,7 @@ public class ZoneLoader : ResourceLoader<GuerrillaMount>
 
 		var ground = Host.ReadGround( _zone );
 		I( 0x5A474652 );
-		I( 1 );
+		I( 2 );
 		I( ground.Samples );
 		F( ground.Step );
 		V( ground.Corner );
@@ -48,6 +49,18 @@ public class ZoneLoader : ResourceLoader<GuerrillaMount>
 			V( Units.Point( thing.Position ) );
 			V( Units.Direction( thing.Forward ) );
 			V( Units.Direction( thing.Up ) );
+			if ( thing.Prop is null )
+			{
+				I( 0 );
+				continue;
+			}
+			var prop = Host.Props.Of( thing.Prop );
+			I( 1 | (Host.Props.StartsLoose( thing.Use ) ? 2 : 0) | (prop.Pushed ? 4 : 0) );
+			F( prop.Mass );
+			F( prop.Friction );
+			F( prop.Bounce );
+			F( prop.Damping );
+			F( prop.TurnDamping );
 		}
 		return bytes.ToArray();
 	}

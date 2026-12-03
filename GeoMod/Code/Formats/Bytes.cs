@@ -25,14 +25,21 @@ public static class Bytes
 	public static long Align( long value, int to ) => (value + to - 1) / to * to;
 
 	/// <summary>The games' hash of a shader, texture slot or constant name: CRC-32 of the lower-case name, starting from 0.</summary>
-	public static uint Hash( string name )
+	public static uint Hash( string name ) => HashAsWritten( name.ToLowerInvariant() );
+
+	/// <summary>The same of a name as it is written, as sounds' are.</summary>
+	public static uint HashAsWritten( string name )
 	{
 		uint hash = 0;
-		foreach ( char c in name.ToLowerInvariant() )
-		{
-			hash ^= (byte)c;
-			for ( int k = 0; k < 8; k++ ) hash = (hash & 1) != 0 ? 0xEDB88320 ^ (hash >> 1) : hash >> 1;
-		}
+		foreach ( char c in name ) hash = HashNext( hash, (byte)c );
+		return hash;
+	}
+
+	/// <summary>A hash with one more character.</summary>
+	public static uint HashNext( uint hash, byte c )
+	{
+		hash ^= c;
+		for ( int k = 0; k < 8; k++ ) hash = (hash & 1) != 0 ? 0xEDB88320 ^ (hash >> 1) : hash >> 1;
 		return hash;
 	}
 

@@ -3,7 +3,12 @@ namespace RfgMountTest;
 /// <summary>A zone of the campaign map, as the mount gives it (mount://rfg/zones/&lt;zone&gt;.zone; its layout is in the mount's ZoneLoader.cs).</summary>
 public sealed class ZoneData
 {
-	public readonly record struct Thing( bool Rock, uint Uid, string Name, Transform Place );
+	/// <param name="Prop">How it moves, if it is a loose prop.</param>
+	public readonly record struct Thing( bool Rock, uint Uid, string Name, Transform Place, LooseProp Prop );
+
+	/// <param name="Loose">Whether it isn't fixed to anything from the start.</param>
+	/// <param name="Pushed">Whether people push it out of their way.</param>
+	public sealed record LooseProp( bool Loose, bool Pushed, float Mass, float Friction, float Bounce, float Damping, float TurnDamping );
 
 	public int Samples { get; }
 	public float Step { get; }
@@ -17,7 +22,7 @@ public sealed class ZoneData
 	public ZoneData( byte[] bytes )
 	{
 		_bytes = bytes;
-		if ( I() != 0x5A474652 || I() != 1 ) throw new Exception( "not a version 1 zone" );
+		if ( I() != 0x5A474652 || I() != 2 ) throw new Exception( "not a version 2 zone" );
 		Samples = I();
 		Step = F();
 		Corner = V();
@@ -33,7 +38,9 @@ public sealed class ZoneData
 			_at += length;
 			var position = V();
 			Vector3 forward = V(), up = V();
-			Things.Add( new Thing( rock, uid, name, new Transform( position, Rotation.LookAt( forward, up ) ) ) );
+			int flags = I();
+			var prop = (flags & 1) == 0 ? null : new LooseProp( (flags & 2) != 0, (flags & 4) != 0, F(), F(), F(), F(), F() );
+			Things.Add( new Thing( rock, uid, name, new Transform( position, Rotation.LookAt( forward, up ) ), prop ) );
 		}
 		_bytes = null;
 	}

@@ -18,7 +18,8 @@ public class BuildingLoader : ResourceLoader<GuerrillaMount>
 	{
 		var chunk = Host.ReadChunk( _file );
 		var building = chunk.ObjectOf( 0 );
-		return building is null ? null : Build( Host, Path, chunk, building.Whole, Vector3.Zero, _file.EndsWith( ".cstch_pc" ) );
+		if ( building is null ) return null;
+		return Build( Host, Path, chunk, building.Whole, Vector3.Zero, _file.EndsWith( ".cstch_pc" ), PartLoader.HullsOf( Host, _file, chunk, building ) );
 	}
 
 	protected override ResourceLoader ResolveChild( string name, out ResourceType type )
@@ -41,7 +42,8 @@ public class BuildingLoader : ResourceLoader<GuerrillaMount>
 	/// <summary>A model of some of a building's submeshes, one mesh for each material.</summary>
 	/// <param name="centre">What the model's origin is, in s&amp;box's units.</param>
 	/// <param name="solid">Whether its triangles are its collision too, as the rocks' are.</param>
-	public static Model Build( GuerrillaMount mount, string path, ChunkFile chunk, IEnumerable<PlacedSubmesh> submeshes, Vector3 centre, bool solid = false )
+	/// <param name="hulls">Or its collision's hulls.</param>
+	public static Model Build( GuerrillaMount mount, string path, ChunkFile chunk, IEnumerable<PlacedSubmesh> submeshes, Vector3 centre, bool solid = false, List<List<Vector3>> hulls = null )
 	{
 		var meshes = new Dictionary<int, (List<SurfaceVertex> Vertices, List<int> Indices)>();
 		foreach ( var placed in submeshes )
@@ -65,6 +67,8 @@ public class BuildingLoader : ResourceLoader<GuerrillaMount>
 			builder.AddMesh( mesh );
 			if ( solid ) builder.AddCollisionMesh( vertices.Select( x => x.Position ).ToList(), indices );
 		}
+		if ( hulls is not null )
+			foreach ( var hull in hulls ) builder.AddCollisionHull( hull );
 		return builder.Create();
 	}
 
@@ -129,9 +133,8 @@ public class PartLoader : ResourceLoader<GuerrillaMount>
 		var chunk = Host.ReadChunk( _file );
 		var building = chunk.ObjectOf( _uid );
 		if ( building is null ) return null;
-		if ( _kind == PartKind.Object ) return BuildingLoader.Build( Host, Path, chunk, building.Whole, Vector3.Zero );
-		if ( !building.Breakable ) return null;
-		var breakable = chunk.Breakables[building.Number];
+		if ( _kind == PartKind.Object ) return BuildingLoader.Build( Host, Path, chunk, building.Whole, Vector3.Zero, false, HullsOf( Host, _file, chunk, building ) );
+		if ( chunk.PartsOf( building ) is not { } breakable ) return null;
 
 		if ( _kind == PartKind.Group )
 			return _number >= 0 && _number < breakable.Groups.Count ? BuildingLoader.Build( Host, Path, chunk, new[] { breakable.Groups[_number].Whole }, Vector3.Zero ) : null;
@@ -140,5 +143,14 @@ public class PartLoader : ResourceLoader<GuerrillaMount>
 		if ( group is null || breakable.Pieces[_number].Submesh < 0 ) return null;
 		var box = BBox.FromPoints( new[] { Units.Point( breakable.Pieces[_number].BoxMin ), Units.Point( breakable.Pieces[_number].BoxMax ) } );
 		return BuildingLoader.Build( Host, Path, chunk, new[] { group.Whole with { Submesh = breakable.Pieces[_number].Submesh } }, box.Center );
+	}
+
+	/// <summary>A loose prop's collision, null for anything else: it can be a physics object as it is.</summary>
+	public static List<List<Vector3>> HullsOf( GuerrillaMount mount, string file, ChunkFile chunk, ChunkObject prop )
+	{
+		if ( prop.Breakable || prop.Number < 0 ) return null;
+		var shapes = CollisionShapes.Read( mount.ReadFile( file ) );
+		int shape = chunk.Loose[prop.Number].Pieces[0].Shape;
+		return shape < shapes.Count ? shapes[shape].Where( x => x.Length >= 4 ).Select( x => x.Select( Units.Point ).ToList() ).ToList() : null;
 	}
 }

@@ -19,6 +19,7 @@ public sealed class ChunkFile
 	const int Version = 55, MeshAt = 0x200;
 	const int SubmeshSize = 44, BlockSize = 20, GeneralSize = 88, PieceSize = 64, PieceDataSize = 12, LinkSize = 16, GroupSize = 60;
 	const int ScriptPointSize = 116, IdSize = 520;
+	const int Unbreakable = 0x20;
 
 	public Vec3[] Positions { get; private set; }
 	public Vec3[] Normals { get; private set; }
@@ -35,6 +36,9 @@ public sealed class ChunkFile
 	/// <summary>The breakable objects' groups, pieces and links; an object's Number is its place here.</summary>
 	public List<Breakable> Breakables { get; } = new();
 
+	/// <summary>The loose objects, each as one piece; an object's Number is its place here.</summary>
+	public List<Breakable> Loose { get; } = new();
+
 	/// <summary>The objects in the file, as what is drawn while they are whole.</summary>
 	public List<ChunkObject> Objects { get; } = new();
 
@@ -44,6 +48,9 @@ public sealed class ChunkFile
 	/// <summary>The object a zone names by its uid; the first that is drawn for 0 or one the file hasn't.</summary>
 	public ChunkObject ObjectOf( uint uid ) =>
 		(uid != 0 ? Objects.FirstOrDefault( x => x.Uid == uid && x.Whole.Count > 0 ) : null) ?? Objects.FirstOrDefault( x => x.Whole.Count > 0 );
+
+	/// <summary>An object's groups and pieces; null for a file as a whole.</summary>
+	public Breakable PartsOf( ChunkObject of ) => of.Number < 0 ? null : (of.Breakable ? Breakables : Loose)[of.Number];
 
 	readonly byte[] _c;
 	int _at;  // where the mesh block, then the names, then the materials end
@@ -160,13 +167,19 @@ public sealed class ChunkFile
 
 	void ReadObjects()
 	{
-		// General objects: one submesh each, drawn as stored
+		// Loose objects: one submesh and one shape each, round the object's centre, which is what a zone places. Its box (+4) and,
+		// for that only, its centre (+28) and turn (+40) among the file's other objects
 		var general = new List<List<PlacedSubmesh>>();
 		int records = Bytes.Align( _at, 64 ), generalCount = Count( I( 0x158 ), 10_000 );
 		for ( int k = 0; k < generalCount; k++ )
 		{
-			int submesh = Bytes.I16( _c, records + k * GeneralSize + 82 );
-			general.Add( submesh >= 0 && submesh < Submeshes.Count ? new() { new PlacedSubmesh( submesh, Vec3.Zero, Vec3.UnitX, Vec3.UnitY, Vec3.UnitZ ) } : new() );
+			int r = records + k * GeneralSize, submesh = Bytes.I16( _c, r + 82 );
+			bool drawn = submesh >= 0 && submesh < Submeshes.Count;
+			var whole = new PlacedSubmesh( submesh, Vec3.Zero, Vec3.UnitX, Vec3.UnitY, Vec3.UnitZ );
+			general.Add( drawn ? new() { whole } : new() );
+			Vec3 Own( Vec3 p ) => new( Vec3.Dot( p - V( r + 28 ), V( r + 40 ) ), Vec3.Dot( p - V( r + 28 ), V( r + 52 ) ), Vec3.Dot( p - V( r + 28 ), V( r + 64 ) ) );
+			Vec3 a = Own( V( r + 4 ) ), b = Own( V( r + 16 ) );
+			Loose.Add( new Breakable( new() { new Group( whole, 0, 1 ) }, new() { new Piece( Vec3.Min( a, b ), Vec3.Max( a, b ), Vec3.Zero, 0, Unbreakable, drawn ? submesh : -1, Bytes.U16( _c, r + 76 ), 0 ) }, new() ) );
 		}
 
 		var breakable = ReadBreakable();
@@ -276,7 +289,7 @@ public readonly record struct PlacedSubmesh( int Submesh, Vec3 Position, Vec3 Ri
 public sealed record ChunkObject( uint Uid, string Name, bool Breakable, int Number, List<PlacedSubmesh> Whole );
 
 /// <summary>
-/// A breakable object. A piece's mesh is placed as the group it is in; its collision is turned as its group, but placed at the piece's
+/// A breakable object, or a loose one as one piece without a mass. A piece's mesh is placed as the group it is in; its collision is turned as its group, but placed at the piece's
 /// own position.
 /// </summary>
 public sealed record Breakable( List<Group> Groups, List<Piece> Pieces, List<Link> Links );

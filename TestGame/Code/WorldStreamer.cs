@@ -18,6 +18,8 @@ public sealed class WorldStreamer : Component
 	[Property] public float LoadWithin { get; set; } = 400f;
 	[Property] public float KeepWithin { get; set; } = 550f;
 	[Property] public float SolidWithin { get; set; } = 90f;
+	/// <summary>How far loose props move, in metres: less than what they lie on is solid.</summary>
+	[Property] public float LooseWithin { get; set; } = 45f;
 	/// <summary>How far the ground is drawn in detail, in metres: past 320 it draws itself in the colours it has far off.</summary>
 	[Property] public float DetailWithin { get; set; } = 340f;
 	/// <summary>How far grass and small rocks are kept, in metres: all of them have faded out by 64.</summary>
@@ -29,6 +31,7 @@ public sealed class WorldStreamer : Component
 	public int ThingsDrawn { get; private set; }
 	public int Growths => _zones.Values.Sum( x => x.Growth.Count( g => g is not null ) );
 	public int Solid => _zones.Values.Sum( x => x.Solid.Count );
+	public int Loose => _zones.Values.Sum( x => x.Loose.Count );
 	public int Waiting => _zones.Values.Sum( x => x.Next < x.Order.Count ? x.Order.Count - x.Next : 0 );
 	public int Failed { get; private set; }
 
@@ -40,7 +43,8 @@ public sealed class WorldStreamer : Component
 		public string Name;
 		public ZoneData Data;
 		public bool Ready, Loading;
-		public readonly List<SceneObject> Drawn = new();
+		public readonly Dictionary<int, SceneObject> Drawn = new();
+		public readonly Dictionary<int, GameObject> Loose = new();
 		public readonly SceneObject[] Ground = new SceneObject[9];
 		public readonly bool[] Detailed = new bool[9];
 		public readonly Model[] Detail = new Model[9];
@@ -52,6 +56,10 @@ public sealed class WorldStreamer : Component
 		public int Next;
 		public readonly Dictionary<int, PhysicsBody> Solid = new();
 		public readonly HashSet<int> Reading = new();
+		/// <summary>The loose props that aren't where the file has them, and where they are.</summary>
+		public readonly Dictionary<int, Transform> Moved = new();
+
+		public Transform PlaceOf( int index ) => Moved.TryGetValue( index, out var place ) ? place : Data.Things[index].Place;
 	}
 
 	readonly Dictionary<string, Zone> _zones = new();
@@ -98,6 +106,7 @@ public sealed class WorldStreamer : Component
 			if ( !DrawGround( zone, at, watch ) ) break;
 			if ( !DrawThings( zone, watch ) ) break;
 			if ( !MakeSolid( zone, at, watch ) ) break;
+			if ( !MakeLoose( zone, at, watch ) ) break;
 		}
 		DrawFar( at, watch );
 		ThingsDrawn = _zones.Values.Sum( x => x.Drawn.Count );
@@ -135,7 +144,8 @@ public sealed class WorldStreamer : Component
 
 	void Unload( Zone zone )
 	{
-		foreach ( var drawn in zone.Drawn ) drawn.Delete();
+		foreach ( var drawn in zone.Drawn.Values ) drawn.Delete();
+		foreach ( var loose in zone.Loose.Values ) loose.Destroy();
 		foreach ( var ground in zone.Ground ) ground?.Delete();
 		foreach ( var growth in zone.Growth ) growth?.Delete();
 		foreach ( var body in zone.Bodies ) body?.Remove();
@@ -241,14 +251,15 @@ public sealed class WorldStreamer : Component
 	{
 		while ( zone.Next < zone.Order.Count )
 		{
-			var thing = zone.Data.Things[zone.Order[zone.Next]];
+			int index = zone.Order[zone.Next];
+			var thing = zone.Data.Things[index];
 			var path = thing.Rock ? $"mount://rfg/rocks/{thing.Name}.vmdl" : $"mount://rfg/buildings/{thing.Name}.vmdl/object_{thing.Uid}.vmdl";
 			if ( !_models.ContainsKey( path ) && !Read( thing, path ) ) return true;  // being read on another thread: the rest waits
 
 			Make( thing.Name, () =>
 			{
 				if ( !_models.TryGetValue( path, out var model ) || model is null ) model = _models[path] = Model.Load( path );
-				if ( model is not null && !model.IsError ) zone.Drawn.Add( new SceneObject( Scene.SceneWorld, model, thing.Place ) );
+				if ( model is not null && !model.IsError ) zone.Drawn[index] = new SceneObject( Scene.SceneWorld, model, thing.Place );
 				else Failed++;
 			} );
 			zone.Next++;
@@ -294,7 +305,7 @@ public sealed class WorldStreamer : Component
 		for ( int n = 0; n < zone.Data.Things.Count; n++ )
 		{
 			var thing = zone.Data.Things[n];
-			if ( zone.Solid.ContainsKey( n ) || zone.Reading.Contains( n ) || thing.Place.Position.Distance( at ) > near ) continue;
+			if ( zone.Solid.ContainsKey( n ) || zone.Reading.Contains( n ) || thing.Prop is { Loose: true } || thing.Place.Position.Distance( at ) > near ) continue;
 			if ( thing.Rock )
 			{
 				if ( !_models.TryGetValue( $"mount://rfg/rocks/{thing.Name}.vmdl", out var model ) || model?.Physics is null ) continue;
@@ -314,6 +325,80 @@ public sealed class WorldStreamer : Component
 			if ( watch.Elapsed.TotalMilliseconds > Budget ) return false;
 		}
 		return true;
+	}
+
+	/// <summary>Physics for the loose props near the viewer, once what they lie on is solid; those far away again stay where they are.</summary>
+	bool MakeLoose( Zone zone, Vector3 at, Stopwatch watch )
+	{
+		float near = LooseWithin * 39.37f, far = near * 1.4f;
+		foreach ( var (index, prop) in zone.Loose.ToList() )
+		{
+			if ( prop.IsValid() )
+			{
+				if ( prop.WorldPosition.Distance( at ) < far ) continue;
+				zone.Moved[index] = prop.WorldTransform;
+				prop.Destroy();
+				if ( zone.Drawn.TryGetValue( index, out var drawn ) )
+				{
+					drawn.Transform = zone.Moved[index];
+					drawn.RenderingEnabled = true;
+				}
+			}
+			zone.Loose.Remove( index );
+		}
+		for ( int n = 0; n < zone.Data.Things.Count; n++ )
+		{
+			var thing = zone.Data.Things[n];
+			if ( thing.Prop is not { Loose: true } || zone.Loose.ContainsKey( n ) || !zone.Drawn.TryGetValue( n, out var drawn ) ) continue;
+			var place = zone.PlaceOf( n );
+			if ( place.Position.Distance( at ) > near || drawn.Model.Physics is not { } physics || physics.Parts.Count == 0 || !Settled( place.Position ) ) continue;
+			int index = n;
+			Make( thing.Name + " loose", () =>
+			{
+				zone.Loose[index] = NewProp( thing, place, drawn.Model );
+				drawn.RenderingEnabled = false;
+			} );
+			if ( watch.Elapsed.TotalMilliseconds > Budget ) return false;
+		}
+		return true;
+	}
+
+	/// <summary>Whether all there is round a place is solid by now.</summary>
+	bool Settled( Vector3 place )
+	{
+		float size = ZoneSize / 3, round = 30 * 39.37f;
+		foreach ( var zone in _zones.Values )
+		{
+			if ( DistanceTo( zone.Data?.Corner ?? CornerOf( zone.Name ), place ) > round ) continue;
+			if ( !zone.Ready || zone.Reading.Count > 0 || zone.Next < zone.Order.Count ) return false;
+			for ( int n = 0; n < 9; n++ )
+			{
+				float x = place.x - zone.Data.Corner.x - n / 3 * size, y = place.y - zone.Data.Corner.y - (2 - n % 3) * size;
+				if ( zone.Bodies[n] is null && x >= 0 && y >= 0 && x < size && y < size ) return false;
+			}
+		}
+		return true;
+	}
+
+	Vector3 CornerOf( string name ) => _map.First( x => x.Name == name ).Corner;
+
+	GameObject NewProp( ZoneData.Thing thing, Transform place, Model model )
+	{
+		var made = new GameObject( true, thing.Name );
+		made.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+		made.Tags.Add( "rfgtest" );
+		made.WorldTransform = place;
+		made.AddComponent<ModelRenderer>().Model = model;
+		var collider = made.AddComponent<ModelCollider>();
+		collider.Model = model;
+		collider.Friction = thing.Prop.Friction;
+		collider.Elasticity = thing.Prop.Bounce;
+		made.AddComponent<PushedProp>().Prop = thing.Prop;
+		var body = made.AddComponent<Rigidbody>();
+		body.MassOverride = thing.Prop.Mass;
+		body.LinearDamping = thing.Prop.Damping;
+		body.AngularDamping = thing.Prop.TurnDamping;
+		return made;
 	}
 
 	async Task Solidify( Zone zone, int index, ZoneData.Thing thing )
