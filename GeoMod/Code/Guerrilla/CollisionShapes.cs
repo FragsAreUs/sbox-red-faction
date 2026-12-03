@@ -70,7 +70,7 @@ public static class CollisionShapes
 							int b = corners + k / 4 * 48 + k % 4 * 4;
 							hull[k] = new Vec3( Bytes.F32( c, b ), Bytes.F32( c, b + 16 ), Bytes.F32( c, b + 32 ) );
 						}
-						hulls.Add( hull );
+						hulls.Add( Thick( Fewer( hull ), Bytes.F32( c, data + shape + 0x10 ) ) );
 						break;
 					}
 				case "hkpBoxShape":
@@ -78,7 +78,7 @@ public static class CollisionShapes
 						var h = V( data + shape + 0x20 );
 						var hull = new Vec3[8];
 						for ( int k = 0; k < 8; k++ ) hull[k] = new Vec3( (k & 1) == 0 ? -h.X : h.X, (k & 2) == 0 ? -h.Y : h.Y, (k & 4) == 0 ? -h.Z : h.Z );
-						hulls.Add( hull );
+						hulls.Add( Thick( Fewer( hull ), Bytes.F32( c, data + shape + 0x10 ) ) );
 						break;
 					}
 				default:
@@ -94,6 +94,58 @@ public static class CollisionShapes
 			shapes.Add( hulls );
 		}
 		return shapes;
+	}
+
+	/// <summary>
+	/// A hull's corners, with a flat sheet made into a plate. Havok's shapes are all thicker by their radius,
+	/// which is all the thickness a sheet has; s&amp;box makes no hull of one without.
+	/// </summary>
+	public static Vec3[] Thick( Vec3[] hull, float radius )
+	{
+		const float Flat = 0.003f, Least = 0.0025f;  // metres
+		if ( hull.Length < 4 ) return hull;
+		var a = hull[0];
+		var b = hull.MaxBy( x => Vec3.DistanceSquared( x, a ) );
+		var across = Vec3.Cross( hull.MaxBy( x => Vec3.Cross( x - a, b - a ).LengthSquared() ) - a, b - a );
+		float thickness = MathF.Max( radius, Least );
+		// All in one line: a sheet first, then a rod
+		if ( across.Length() < 1e-6f ) return Vec3.DistanceSquared( a, b ) < Flat * Flat ? hull : Thick( Plate( hull, Across( b - a ) * thickness ), radius );
+
+		var normal = Vec3.Normalize( across );
+		float from = hull.Min( x => Vec3.Dot( x - a, normal ) ), to = hull.Max( x => Vec3.Dot( x - a, normal ) );
+		return to - from > Flat ? hull : Plate( hull, normal * thickness );
+	}
+
+	/// <summary>Some direction at right angles to another.</summary>
+	static Vec3 Across( Vec3 v ) => Vec3.Normalize( Vec3.Cross( v, MathF.Abs( v.Y ) < 0.9f * v.Length() ? Vec3.UnitY : Vec3.UnitX ) );
+
+	static Vec3[] Plate( Vec3[] hull, Vec3 side )
+	{
+		var plate = new Vec3[hull.Length * 2];
+		for ( int k = 0; k < hull.Length; k++ )
+		{
+			plate[k] = hull[k] - side;
+			plate[k + hull.Length] = hull[k] + side;
+		}
+		return plate;
+	}
+
+	/// <summary>A hull's corners, the most spread out of them if there are more than s&amp;box is sure to take (its hulls have few edges; n corners make up to 3n - 6).</summary>
+	public static Vec3[] Fewer( Vec3[] hull )
+	{
+		const int Most = 42;
+		if ( hull.Length <= Most ) return hull;
+		var kept = new Vec3[Most];
+		var middle = hull.Aggregate( Vec3.Zero, ( sum, x ) => sum + x ) / hull.Length;
+		kept[0] = hull.MaxBy( x => Vec3.DistanceSquared( x, middle ) );
+		var away = hull.Select( x => Vec3.DistanceSquared( x, kept[0] ) ).ToArray();
+		for ( int k = 1; k < Most; k++ )
+		{
+			int farthest = Array.IndexOf( away, away.Max() );
+			kept[k] = hull[farthest];
+			for ( int n = 0; n < hull.Length; n++ ) away[n] = MathF.Min( away[n], Vec3.DistanceSquared( hull[n], kept[k] ) );
+		}
+		return kept;
 	}
 
 	static T Required<T>( Dictionary<int, T> from, int key ) =>

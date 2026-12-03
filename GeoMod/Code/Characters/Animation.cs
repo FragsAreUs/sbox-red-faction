@@ -2,7 +2,7 @@ using GeoMod.Formats;
 using Quat = System.Numerics.Quaternion;
 using Vec3 = System.Numerics.Vector3;
 
-namespace GeoMod.Armageddon;
+namespace GeoMod.Characters;
 
 /// <summary>
 /// An animation (.anim_pc, version 10): how each bone turns (in its parent's space) and moves from its rest offset, at 60 frames a second, and
@@ -11,7 +11,7 @@ namespace GeoMod.Armageddon;
 /// <remarks>
 /// 0x05 flags (0x02 wide times, 0x10 an 8-byte extension, 0x20 scale keys, 0x40 weight curves, 0x80 wide counts), 0x06 frames, 0x0A bones
 /// animated, 0x0B the skeleton's, 0x1C the movement, 0x28 the list of bones (0: all of them), 0x2C the root track. Then the weights, and a block a
-/// bone: rotation and position (and scale) key counts, rotation runs (4 bytes) and keys (3 bytes) and times, position runs (8) and keys (3) and
+/// bone: rotation and position (and scale) key counts, rotation runs (4 bytes; 5 in Guerrilla) and keys (3 bytes; 4) and times, position runs (8) and keys (3) and
 /// times, scale keys and times.
 /// </remarks>
 public sealed class Animation
@@ -76,11 +76,14 @@ public sealed class Animation
 
 	readonly byte[] _d;
 	readonly int _flags;
+	readonly bool _guerrilla;
 	int _at;
 
-	public Animation( byte[] file )
+	/// <param name="guerrilla">Whether it is Guerrilla's: its rotations' four parts are all written.</param>
+	public Animation( byte[] file, bool guerrilla )
 	{
 		_d = file;
+		_guerrilla = guerrilla;
 		if ( Bytes.U32( _d, 0 ) != 0x4D494E41 || Bytes.U8( _d, 4 ) != 10 ) throw new InvalidDataException( "not an animation (version 10)" );
 		_flags = Bytes.U8( _d, 5 );
 		Frames = Bytes.U16( _d, 6 );
@@ -143,11 +146,11 @@ public sealed class Animation
 		int rotations = Count(), positions = Count(), scales = (_flags & 0x20) != 0 ? Count() : 0;
 		var track = new Track { Bone = bone };
 
-		int runs = _at;
-		for ( int covered = 0; covered < rotations; _at += 4 ) covered += (Bytes.U8( _d, _at + 3 ) & 0x0F) + 1;
+		int parts = _guerrilla ? 4 : 3, runs = _at;
+		for ( int covered = 0; covered < rotations; _at += parts + 1 ) covered += (Bytes.U8( _d, _at + parts ) & 0x0F) + 1;
 		int keys = _at;
-		_at += rotations * 3;
-		track.Rotations = Rotations( runs, keys, rotations );
+		_at += rotations * parts;
+		track.Rotations = Rotations( runs, keys, rotations, parts );
 		track.RotationTimes = Times( rotations );
 
 		Align( 2 );
@@ -177,19 +180,20 @@ public sealed class Animation
 	}
 
 	/// <summary>
-	/// Runs of keys: a 4-byte header (for x, y, z: bits 0-6 where it starts, signed, × 256, bit 7 whether its steps are big; byte 3: key count - 1, bit 4 w is
-	/// negative, bits 7, 6, 5 doubled steps), then 3 signed steps a key. The game's rotations turn the other way from System.Numerics': kept turned round.
+	/// Runs of keys: a header (a byte for x, y, z and in Guerrilla w: bits 0-6 where it starts, signed, × 256, bit 7 whether its steps are big; then a byte:
+	/// key count - 1, bit 4 w is negative (in Armageddon, which works w out), bits 7, 6, 5 (and 4) doubled steps), then a signed step a part a key. The
+	/// games' rotations turn the other way from System.Numerics': kept turned round.
 	/// </summary>
-	Quat[] Rotations( int runs, int keys, int count )
+	Quat[] Rotations( int runs, int keys, int count, int parts )
 	{
 		var rotations = new Quat[count];
 		int key = 0;
-		int[] start = new int[3], step = new int[3], steps = new int[3];
-		var value = new float[3];
-		for ( int run = runs; key < count; run += 4 )
+		int[] start = new int[4], step = new int[4], steps = new int[4];
+		var value = new float[4];
+		for ( int run = runs; key < count; run += parts + 1 )
 		{
-			int last = Bytes.U8( _d, run + 3 ), keysInRun = (last & 0x0F) + 1;
-			for ( int axis = 0; axis < 3; axis++ )
+			int last = Bytes.U8( _d, run + parts ), keysInRun = (last & 0x0F) + 1;
+			for ( int axis = 0; axis < parts; axis++ )
 			{
 				int b = Bytes.U8( _d, run + axis );
 				start[axis] = (sbyte)(b << 1) >> 1;
@@ -199,13 +203,13 @@ public sealed class Animation
 			}
 			for ( int k = 0; k < keysInRun && key < count; k++, key++ )
 			{
-				for ( int axis = 0; axis < 3; axis++ )
+				for ( int axis = 0; axis < parts; axis++ )
 				{
-					steps[axis] += (sbyte)Bytes.U8( _d, keys + key * 3 + axis );
+					steps[axis] += (sbyte)Bytes.U8( _d, keys + key * parts + axis );
 					value[axis] = (short)(start[axis] * 256 + steps[axis] * step[axis]) / 16383f;
 				}
-				float w = MathF.Sqrt( 1 - MathF.Min( 1, value[0] * value[0] + value[1] * value[1] + value[2] * value[2] ) );
-				rotations[key] = new Quat( -value[0], -value[1], -value[2], (last & 0x10) != 0 ? -w : w );
+				float w = parts == 4 ? value[3] : MathF.Sqrt( 1 - MathF.Min( 1, value[0] * value[0] + value[1] * value[1] + value[2] * value[2] ) );
+				rotations[key] = Quat.Normalize( new Quat( -value[0], -value[1], -value[2], parts == 3 && (last & 0x10) != 0 ? -w : w ) );
 			}
 		}
 		return rotations;

@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 using Quat = System.Numerics.Quaternion;
 using Vec3 = System.Numerics.Vector3;
 
-namespace GeoMod.Armageddon;
+namespace GeoMod.Characters;
 
 /// <summary>A vertex moved by bones, as rfg_surface.shader reads it.</summary>
 public struct CharacterVertex
@@ -18,34 +18,57 @@ public struct CharacterVertex
 	[VertexLayout.BlendWeight] public Color32 Weights;
 }
 
-/// <summary>A character as a model with its skeleton, and animations made for it.</summary>
-public class CharacterLoader : ResourceLoader<ArmageddonMount>
+/// <summary>A cape or the like: a mesh of its own, whose skeleton shares some bones with its wearer's.</summary>
+public sealed record Garment( string Mesh, string Rig );
+
+/// <summary>A cap or the like: a mesh that doesn't bend.</summary>
+/// <param name="Place">Where on the wearer: one of its skeleton's tags, or its bones.</param>
+/// <param name="Tag">The place on the mesh that goes there.</param>
+public sealed record RigidProp( string Mesh, string Place, string Tag );
+
+/// <summary>A head that isn't in the body's mesh.</summary>
+/// <param name="Mesh">The mesh the characters' heads are made from.</param>
+/// <param name="Name">What its face, materials and skeleton are called.</param>
+public sealed record Head( string Mesh, string Name );
+
+/// <summary>What a character is made of.</summary>
+/// <param name="Mesh">Its body.</param>
+/// <param name="Rig">Its skeleton.</param>
+/// <param name="Sets">Its animation sets: the first that has any clips is used.</param>
+public sealed record Character( string Mesh, string Rig, List<string> Sets )
 {
-	/// <summary>The game's clips run at 60 frames a second; every second one is kept.</summary>
+	/// <summary>The parts of the body shown; null: all.</summary>
+	public List<int> Parts { get; init; }
+	public List<Garment> Clothes { get; init; } = new();
+	public List<RigidProp> Props { get; init; } = new();
+	public Head Head { get; init; }
+	/// <summary>How much bigger it is than its mesh.</summary>
+	public float Scale { get; init; } = 1;
+	/// <summary>Whether its body has what it wears in it too, stiff: those triangles are left out.</summary>
+	public bool ClothesInBody { get; init; }
+}
+
+/// <summary>A character as a model with its skeleton, and animations made for it.</summary>
+public class CharacterLoader : ResourceLoader<CharacterMount>
+{
+	/// <summary>The games' clips run at 60 frames a second; every second one is kept.</summary>
 	const int Skip = 2;
 
-	readonly string _name;
-	readonly List<int> _parts;
-	readonly List<CharacterTable.Clothing> _clothes;
+	readonly Character _character;
 
-	/// <param name="name">The character's mesh.</param>
-	/// <param name="parts">The parts of it that are shown.</param>
-	/// <param name="clothes">What it wears.</param>
-	public CharacterLoader( string name, List<int> parts, List<CharacterTable.Clothing> clothes )
-	{
-		_name = name;
-		_parts = parts;
-		_clothes = clothes;
-	}
+	public CharacterLoader( Character character ) => _character = character;
+
+	Vector3 Point( Vec3 at ) => Units.Point( at * _character.Scale );
 
 	protected override object Load()
 	{
-		var rig = new Rig( Host.ReadFile( Host.RigOf( _name ) ) );
-		var file = new CharacterFile( Host.ReadFile( _name + ".ccmesh_pc" ), Host.ReadFile( _name + ".gcmesh_pc" ), rig );
+		var rig = new Rig( Host.ReadFile( _character.Rig + ".rig_pc" ) );
+		var bodyFile = _character.Mesh + ".ccmesh_pc";
+		var file = new CharacterFile( Host.ReadFile( bodyFile ), Host.ReadFile( _character.Mesh + ".gcmesh_pc" ), rig );
 
 		var bones = new List<RigBone>( rig.Bones );
 		var worn = new List<Worn>();
-		foreach ( var item in _clothes )
+		foreach ( var item in _character.Clothes )
 			if ( Host.HasFile( item.Mesh + ".ccmesh_pc" ) && Host.HasFile( item.Rig + ".rig_pc" ) ) worn.Add( PutOn( item, bones, rig.Bones.Count ) );
 
 		var builder = Model.Builder.WithName( Path );
@@ -57,18 +80,18 @@ public class CharacterLoader : ResourceLoader<ArmageddonMount>
 			for ( int n = 2; names.Contains( own ); n++ ) own = $"{bone.Name}_{n}";
 			names.Add( own );
 			// s&box's documentation says from its parent, but its skin is made from where the bone is in the model
-			builder.AddBone( own, Units.Point( bone.Position ), Rotation.Identity, bone.Parent < 0 ? null : names[bone.Parent] );
+			builder.AddBone( own, Point( bone.Position ), Rotation.Identity, bone.Parent < 0 ? null : names[bone.Parent] );
 		}
 
-		foreach ( var shown in file.Parts.Where( x => _parts.Contains( x.Part ) ) )
+		foreach ( var shown in file.Parts.Where( x => _character.Parts?.Contains( x.Part ) ?? true ) )
 			foreach ( var part in file.Submeshes[shown.Submesh] )
-				AddPart( builder, _name, file, WithoutClothes( file, part, worn ) );
-		foreach ( var item in worn )
-			foreach ( var shown in item.File.Parts )
-				foreach ( var part in item.File.Submeshes[shown.Submesh] )
-					AddPart( builder, item.Mesh, item.File, part, item );
+				AddPart( builder, bodyFile, file, _character.ClothesInBody ? WithoutClothes( file, part, worn ) : part );
+		foreach ( var item in worn ) AddWorn( builder, item.Mesh + ".ccmesh_pc", item );
+		if ( _character.Head is { } head && Host.HasFile( head.Mesh + ".ccmesh_pc" ) ) AddHead( builder, head, bones, rig.Bones.Count );
+		foreach ( var prop in _character.Props )
+			if ( Host.HasFile( prop.Mesh + ".csmesh_pc" ) ) AddProp( builder, prop, rig );
 
-		var cloths = worn.Select( x => Swinging( x, rig, names ) ).Where( x => x is not null ).ToArray();
+		var cloths = worn.Select( x => Swinging( x, rig, names ) ).Prepend( Host.SharedBones > 0 ? SwingingBody( file, rig, names ) : null ).Where( x => x is not null ).ToArray();
 		if ( cloths.Length > 0 ) builder.WithData( cloths );
 
 		AddClips( builder, rig, bones );
@@ -77,7 +100,7 @@ public class CharacterLoader : ResourceLoader<ArmageddonMount>
 
 	static (int, int, int) Cell( Vec3 at ) => ((int)MathF.Floor( at.X * 1000 ), (int)MathF.Floor( at.Y * 1000 ), (int)MathF.Floor( at.Z * 1000 ));
 
-	/// <summary>Some bodies have what they wear in them too, stiff: those triangles are left out.</summary>
+	/// <summary>The triangles of a body that aren't what it wears.</summary>
 	static CharacterFile.Part WithoutClothes( CharacterFile file, CharacterFile.Part part, List<Worn> worn )
 	{
 		if ( worn.Count == 0 ) return part;
@@ -105,11 +128,14 @@ public class CharacterLoader : ResourceLoader<ArmageddonMount>
 	/// cloth has, are added to the wearer's, hanging where they hang in its own.
 	/// </summary>
 	/// <param name="body">How many of the bones are the body's own.</param>
-	Worn PutOn( CharacterTable.Clothing item, List<RigBone> bones, int body )
+	Worn PutOn( Garment item, List<RigBone> bones, int body )
 	{
 		var own = new Rig( Host.ReadFile( item.Rig + ".rig_pc" ) );
-		var file = new CharacterFile( Host.ReadFile( item.Mesh + ".ccmesh_pc" ), Host.ReadFile( item.Mesh + ".gcmesh_pc" ), own );
+		return PutOn( item.Mesh, own, new CharacterFile( Host.ReadFile( item.Mesh + ".ccmesh_pc" ), Host.ReadFile( item.Mesh + ".gcmesh_pc" ), own ), bones, body );
+	}
 
+	static Worn PutOn( string mesh, Rig own, CharacterFile file, List<RigBone> bones, int body )
+	{
 		var used = new bool[own.Bones.Count];
 		for ( int i = 0; i < file.Bones.Length; i++ )
 			if ( file.Weights[i] > 0 )
@@ -120,7 +146,7 @@ public class CharacterLoader : ResourceLoader<ArmageddonMount>
 		for ( int b = 0; b < own.Bones.Count; b++ )
 		{
 			var bone = own.Bones[b];
-			int at = bones.FindIndex( 0, body, x => x.Name == bone.Name );
+			int at = bones.FindIndex( 0, body, x => x.Name.Equals( bone.Name, StringComparison.OrdinalIgnoreCase ) );
 			if ( at >= 0 )
 			{
 				moved[b] = bones[at].Position - bone.Position;
@@ -139,7 +165,66 @@ public class CharacterLoader : ResourceLoader<ArmageddonMount>
 		var near = new HashSet<(int, int, int)>();
 		foreach ( var (x, y, z) in file.Positions.Select( Cell ) )
 			for ( int i = 0; i < 27; i++ ) near.Add( (x + i % 3 - 1, y + i / 3 % 3 - 1, z + i / 9 - 1) );
-		return new Worn( item.Mesh, file, own, to, used, moved, near );
+		return new Worn( mesh, file, own, to, used, moved, near );
+	}
+
+	/// <summary>A body's own bones may swing too: coats and shirts that are in its mesh.</summary>
+	ClothData SwingingBody( CharacterFile file, Rig rig, List<string> names )
+	{
+		var numbers = new byte[rig.Bones.Count];
+		for ( int i = 0; i < numbers.Length; i++ ) numbers[i] = (byte)i;
+		return Swinging( new Worn( _character.Mesh, file, rig, numbers, numbers.Select( x => true ).ToArray(), new Vec3[numbers.Length], null ), rig, names );
+	}
+
+	void AddWorn( ModelBuilder builder, string textures, Worn worn )
+	{
+		foreach ( var shown in worn.File.Parts )
+			foreach ( var part in worn.File.Submeshes[shown.Submesh] )
+				AddPart( builder, textures, worn.File, part, worn );
+	}
+
+	/// <summary>A head's skeleton is of the body's bones; its materials take the place of the mesh's own, and its face changes the mesh's shape.</summary>
+	void AddHead( ModelBuilder builder, Head head, List<RigBone> bones, int body )
+	{
+		string meshFile = head.Mesh + ".ccmesh_pc", textures = meshFile, rig = head.Name + ".rig_pc";
+		var own = new Rig( Host.ReadFile( Host.HasFile( rig ) ? rig : head.Mesh + ".rig_pc" ) );
+		var file = new CharacterFile( Host.ReadFile( meshFile ), Host.ReadFile( head.Mesh + ".gcmesh_pc" ), own );
+		if ( Host.ReadFile( head.Name + ".morph_pc" ) is { } morph ) file.Shape( morph );
+		if ( Host.ReadFile( head.Name + ".mat_pc" ) is { } bytes )
+		{
+			textures = head.Name + ".mat_pc";
+			foreach ( var material in GameMaterial.ReadFile( bytes ) )
+			{
+				int at = file.Materials.FindIndex( x => x.Name == material.Name );
+				if ( at >= 0 ) file.Materials[at] = material;
+			}
+		}
+		AddWorn( builder, textures, PutOn( head.Mesh, own, file, bones, body ) );
+	}
+
+	/// <summary>A mesh that doesn't bend, its tag put on the wearer's.</summary>
+	void AddProp( ModelBuilder builder, RigidProp prop, Rig rig )
+	{
+		var c = Host.ReadFile( prop.Mesh + ".csmesh_pc" );
+		var file = new CharacterFile( c, Host.ReadFile( prop.Mesh + ".gsmesh_pc" ), null );
+		bool Named( string name ) => name.Equals( prop.Place, StringComparison.OrdinalIgnoreCase );
+		int bone = rig.Bones.FindIndex( x => Named( x.Name ) ), tag = rig.Tags.FindIndex( x => Named( x.Name ) );
+		var to = tag >= 0 ? rig.Tags[tag] : new RigTag( "", bone, Vec3.UnitX, Vec3.UnitY, Vec3.UnitZ, Vec3.Zero );
+		if ( to.Bone < 0 || to.Bone >= rig.Bones.Count ) return;
+		// Without the tag it is put there as it is
+		var from = CharacterFile.ReadTags( c ).GetValueOrDefault( Bytes.Hash( prop.Tag ), new RigTag( "", 0, Vec3.UnitX, Vec3.UnitY, Vec3.UnitZ, Vec3.Zero ) );
+
+		Vec3 Turned( Vec3 v ) => to.Right * Vec3.Dot( v, from.Right ) + to.Up * Vec3.Dot( v, from.Up ) + to.Forward * Vec3.Dot( v, from.Forward );
+		for ( int v = 0; v < file.Positions.Length; v++ )
+		{
+			file.Positions[v] = Turned( file.Positions[v] - from.Position ) + to.Position + rig.Bones[to.Bone].Position;
+			file.Normals[v] = Turned( file.Normals[v] );
+			file.Tangents[v] = Turned( file.Tangents[v] );
+			file.Bones[v * 4] = (byte)to.Bone;
+		}
+		foreach ( var shown in file.Parts )
+			foreach ( var part in file.Submeshes[shown.Submesh] )
+				AddPart( builder, prop.Mesh + ".csmesh_pc", file, part );
 	}
 
 	/// <summary>How a piece of clothing swings, on its wearer's bones. Null if the game doesn't move it.</summary>
@@ -149,7 +234,7 @@ public class CharacterLoader : ResourceLoader<ArmageddonMount>
 		ClothFile file;
 		try
 		{
-			file = new ClothFile( bytes );
+			file = new ClothFile( bytes, Host.IsGuerrilla );
 		}
 		catch ( Exception e )
 		{
@@ -157,14 +242,15 @@ public class CharacterLoader : ResourceLoader<ArmageddonMount>
 			return null;
 		}
 
-		var data = ClothData.Make( worn.Mesh, file, worn.Own, worn.Bones, worn.Has, worn.Moved, body, names );
+		var data = ClothData.Make( worn.Mesh, file, worn.Own, worn.Bones, worn.Has, worn.Moved, body, Host.SharedBones > 0 ? Host.SharedBones : body.Bones.Count, names, _character.Scale );
 		if ( data is null ) Log.Warning( $"{worn.Mesh}.sim_pc: it is for another skeleton" );
 		return data;
 	}
 
-	void AddPart( ModelBuilder builder, string meshName, CharacterFile file, CharacterFile.Part part, Worn worn = null )
+	/// <param name="textures">The file whose container has its textures.</param>
+	void AddPart( ModelBuilder builder, string textures, CharacterFile file, CharacterFile.Part part, Worn worn = null )
 	{
-		var from = part.Material < file.Materials.Count ? file.Materials[part.Material] : new CharacterFile.Material();
+		var from = part.Material < file.Materials.Count ? file.Materials[part.Material] : new GameMaterial();
 		if ( part.Triangles.Count == 0 || from.Texture( "Diffuse_Map" )?.StartsWith( "ch_com_gore", StringComparison.OrdinalIgnoreCase ) == true ) return;
 
 		var vertices = new List<CharacterVertex>();
@@ -182,7 +268,7 @@ public class CharacterLoader : ResourceLoader<ArmageddonMount>
 				byte Bone( int k ) => worn is null ? file.Bones[v * 4 + k] : worn.Bones[file.Bones[v * 4 + k]];
 				vertices.Add( new CharacterVertex
 				{
-					Position = Units.Point( position ),
+					Position = Point( position ),
 					Normal = Units.Direction( file.Normals[v] ),
 					Tangent = new Vector4( along.x, along.y, along.z, -file.TangentSigns[v] ),
 					Uv0 = new Vector2( file.Uvs[v].X, file.Uvs[v].Y ),
@@ -192,46 +278,23 @@ public class CharacterLoader : ResourceLoader<ArmageddonMount>
 			}
 			indices.Add( to );
 		}
-		var mesh = new Mesh( MaterialFor( meshName, part.Material, from ) );
+		var mesh = new Mesh( Host.CharacterMaterial( textures, from ) );
 		mesh.CreateVertexBuffer<CharacterVertex>( vertices.Count, vertices );
 		mesh.CreateIndexBuffer( indices.Count, indices );
 		mesh.Bounds = BBox.FromPoints( vertices.Select( x => x.Position ) );
 		builder.AddMesh( mesh );
 	}
 
-	Material MaterialFor( string meshName, int number, CharacterFile.Material from )
-	{
-		var material = Material.Create( $"{Path} {meshName} {number}", "shaders/rfg_surface.shader" );
-		if ( (from.Flags & 3) == 2 ) material.SetFeature( "F_ALPHA_TEST", 1 );
-		if ( (from.Flags & 3) == 1 ) material.SetFeature( "F_TRANSLUCENT", 1 );
-		var tint = from.Constant( "Diffuse_Color", Vec3.One );
-		var shine = from.Constant( "Specular_Color", Vec3.One );
-		material.Set( "g_tColor", Host.LoadTexture( meshName, from.Texture( "Diffuse_Map" ) ) ?? Texture.White );
-		material.Set( "g_tNormal", Host.LoadTexture( meshName, from.Texture( "Normal_Map" ) ) ?? FlatNormal );
-		material.Set( "g_tSpecular", Host.LoadTexture( meshName, from.Texture( "Specular_Map" ) ) ?? Texture.Black );
-		material.Set( "g_tLayer1", Texture.Transparent );
-		material.Set( "g_tLayer2", Texture.Transparent );
-		material.Set( "g_tMask", Texture.White );
-		material.Set( "g_flKind", 0f );
-		material.Set( "g_vTint", new Vector3( tint.X, tint.Y, tint.Z ) );
-		material.Set( "g_vTiling", new Vector4( 1, 1, 1, 1 ) );
-		material.Set( "g_vSpecular", new Vector4( shine.X, shine.Y, shine.Z, 30 ) );
-		material.Set( "g_vSpecularTiling", new Vector4( 1, 1, 0, 0 ) );
-		material.Set( "g_vLayers", new Vector4( 0, 0, 1, 1 ) );
-		material.Set( "g_vShape", new Vector4( 1, 1, 0, 0 ) );
-		return material;
-	}
-
 	void AddClips( ModelBuilder builder, Rig rig, List<RigBone> bones )
 	{
 		var files = new Dictionary<string, Animation>();
 		int[] others = null;
-		foreach ( var clip in Host.ClipsOf( _name ) )
+		foreach ( var clip in Host.ClipsOf( _character.Sets ) )
 		{
 			if ( ReadClip( clip.File, rig, files ) is not { } moving ) continue;
-			var tracks = TracksOf( moving, bones.Count );
+			var tracks = TracksOf( moving, rig, bones.Count );
 			var mirror = clip.Mirrored ? others ??= bones.Select( x => OtherSide( x.Name, bones ) ).ToArray() : null;
-			var under = ReadClip( clip.Under, rig, files ) is { } standing ? TracksOf( standing, bones.Count ) : tracks;
+			var under = ReadClip( clip.Under, rig, files ) is { } standing ? TracksOf( standing, rig, bones.Count ) : tracks;
 			var animation = builder.AddAnimation( clip.Name, Animation.FramesPerSecond / Skip ).WithLooping( clip.Loops );
 			for ( int frame = 0; frame <= moving.Frames; frame += Skip )
 			{
@@ -247,7 +310,7 @@ public class CharacterLoader : ResourceLoader<ArmageddonMount>
 						at = weight < 1 ? Vec3.Lerp( at, to, weight ) : to;
 						turn = weight < 1 ? Quat.Slerp( turn, turned, weight ) : turned;
 					}
-					pose.Add( new Transform( Units.Point( bones[b].Offset + at ), Units.Turn( turn ) ) );
+					pose.Add( new Transform( Point( bones[b].Offset + at ), Units.Turn( turn ) ) );
 				}
 				animation.AddFrame( pose );
 			}
@@ -278,11 +341,13 @@ public class CharacterLoader : ResourceLoader<ArmageddonMount>
 	static (Vec3 At, Quat Turn) Moved( Animation.Track track, float frame ) =>
 		track is null ? (Vec3.Zero, Quat.Identity) : (track.PositionAt( frame ), track.RotationAt( frame ));
 
-	static Animation.Track[] TracksOf( Animation clip, int bones )
+	/// <summary>A clip's tracks, by the bone each moves. One made on a skeleton of another size moves only the bones that all have.</summary>
+	Animation.Track[] TracksOf( Animation clip, Rig rig, int bones )
 	{
+		int most = clip.SkeletonBones == rig.Bones.Count ? bones : Host.SharedBones;
 		var tracks = new Animation.Track[bones];
 		foreach ( var track in clip.Tracks )
-			if ( track.Bone < bones ) tracks[track.Bone] = track;
+			if ( track.Bone < most ) tracks[track.Bone] = track;
 		return tracks;
 	}
 
@@ -292,8 +357,9 @@ public class CharacterLoader : ResourceLoader<ArmageddonMount>
 		if ( files.TryGetValue( file, out var clip ) ) return clip;
 		try
 		{
-			clip = new Animation( Host.ReadFile( file ) );
-			if ( clip.SkeletonBones != rig.Bones.Count || clip.Frames < 2 ) clip = null;
+			clip = new Animation( Host.ReadFile( file ), Host.IsGuerrilla );
+			bool fits = clip.SkeletonBones == rig.Bones.Count || Host.SharedBones > 0 && Math.Min( clip.SkeletonBones, rig.Bones.Count ) >= Host.SharedBones;
+			if ( !fits || clip.Frames < 2 ) clip = null;
 		}
 		catch ( Exception e )
 		{
@@ -301,7 +367,4 @@ public class CharacterLoader : ResourceLoader<ArmageddonMount>
 		}
 		return files[file] = clip;
 	}
-
-	static Texture FlatNormal => s_flatNormal ??= Texture.Create( 1, 1, ImageFormat.RGBA8888 ).WithData( new byte[] { 128, 128, 255, 255 } ).Finish();
-	static Texture s_flatNormal;
 }

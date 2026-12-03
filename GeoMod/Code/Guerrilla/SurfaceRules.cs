@@ -18,8 +18,6 @@ public sealed class Surface
 	public Vec2 ColorTiling = Vec2.One, NormalTiling = Vec2.One, SpecularTiling = Vec2.One, DecalTiling = Vec2.One, MaskShift;
 	public float SpecularPower = 100, Layer1Amount, Layer2Amount, NormalHeight = 1, Overlay = 1, Metalness, SelfIllumination;
 	public bool SpecularFromAlpha, CutOut, Blended, TwoSided;
-	/// <summary>Whether the colour is the colour map's cubed, as a zone's ground has it.</summary>
-	public bool Cubed;
 
 	const string DiffuseTiling = "Diffuse_Map_Tiling", NormalMapTiling = "Normal_Map_Tiling";
 
@@ -67,9 +65,9 @@ public sealed class Surface
 	}
 
 	/// <summary>Whether a material's shader has a rule; else it is drawn as a plain standard one.</summary>
-	public static bool IsKnown( ChunkMaterial material ) => Rules.ContainsKey( material.Shader );
+	public static bool IsKnown( GameMaterial material ) => Rules.ContainsKey( material.Shader );
 
-	public static Surface Of( ChunkMaterial m )
+	public static Surface Of( GameMaterial m )
 	{
 		if ( !Rules.TryGetValue( m.Shader, out var rule ) ) rule = new( SurfaceKind.Standard, 0, DiffuseTiling, NormalMapTiling, true, true );
 
@@ -134,5 +132,5 @@ public sealed class Surface
 	}
 
 	/// <summary>Surfaces with the same key look the same.</summary>
-	public string Key => $"{Kind}|{Color}|{Normal}|{Specular}|{Layer1}|{Layer2}|{Mask}|{Tint}|{SpecularColor}|{MaskSub}|{MaskTop}|{ColorTiling}|{NormalTiling}|{SpecularTiling}|{DecalTiling}|{MaskShift}|{SpecularPower}|{Layer1Amount}|{Layer2Amount}|{NormalHeight}|{Overlay}|{Metalness}|{SelfIllumination}|{SpecularFromAlpha}|{CutOut}|{Blended}|{TwoSided}|{Cubed}".ToLowerInvariant();
+	public string Key => $"{Kind}|{Color}|{Normal}|{Specular}|{Layer1}|{Layer2}|{Mask}|{Tint}|{SpecularColor}|{MaskSub}|{MaskTop}|{ColorTiling}|{NormalTiling}|{SpecularTiling}|{DecalTiling}|{MaskShift}|{SpecularPower}|{Layer1Amount}|{Layer2Amount}|{NormalHeight}|{Overlay}|{Metalness}|{SelfIllumination}|{SpecularFromAlpha}|{CutOut}|{Blended}|{TwoSided}".ToLowerInvariant();
 }

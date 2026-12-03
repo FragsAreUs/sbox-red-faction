@@ -1,7 +1,7 @@
 using Sandbox.ModelEditor;
 using Vec3 = System.Numerics.Vector3;
 
-namespace GeoMod.Armageddon;
+namespace GeoMod.Characters;
 
 /// <summary>
 /// How a piece of clothing on a model swings, for game code to move its bones by: the model's "rf_cloth" data, one a piece. Lengths are in inches and
@@ -79,20 +79,24 @@ public class ClothData
 	/// <param name="has">Which of its own the model has.</param>
 	/// <param name="moved">How far each of its own moved to be on the wearer.</param>
 	/// <param name="body">The wearer's skeleton: the model's first bones.</param>
+	/// <param name="bodyBones">How many of the model's first bones cloth never moves.</param>
 	/// <param name="names">The model's bones.</param>
-	public static ClothData Make( string name, ClothFile file, Rig clothing, byte[] to, bool[] has, Vec3[] moved, Rig body, List<string> names )
+	/// <param name="scale">How much bigger the model is than its meshes.</param>
+	public static ClothData Make( string name, ClothFile file, Rig clothing, byte[] to, bool[] has, Vec3[] moved, Rig body, int bodyBones, List<string> names, float scale )
 	{
 		var own = clothing.Bones;
 		if ( file.Nodes.Any( x => x.Bone >= own.Count || x.Bone < 0 && (x.Parent < 0 || file.Nodes[x.Parent].Bone < 0) ) || file.Capsules.Any( x => x.Bone >= body.Bones.Count ) )
 			return null;
 
-		bool OnBody( int bone ) => has[bone] && to[bone] < body.Bones.Count;
+		bool OnBody( int bone ) => has[bone] && to[bone] < bodyBones;
 		// The body's bone that one of the clothing's hangs from, or is
 		int BodyBone( int bone )
 		{
 			while ( bone >= 0 && !OnBody( bone ) ) bone = own[bone].Parent;
 			return bone < 0 ? 0 : to[bone];
 		}
+
+		Vector3 Point( Vec3 at ) => Units.Point( at * scale );
 
 		// Only the bits of the capsules there are: the data has no room for all 32
 		int Those( uint capsules ) => (int)(capsules & ((1u << file.Capsules.Count) - 1));
@@ -114,7 +118,7 @@ public class ClothData
 			{
 				Bone = node.Bone >= 0 && has[bone] && !OnBody( bone ) ? names[to[bone]] : "",
 				Body = names[from],
-				Place = Units.Point( own[bone].Position + moved[bone] + node.Offset - body.Bones[from].Position ),
+				Place = Point( own[bone].Position + moved[bone] + node.Offset - body.Bones[from].Position ),
 				Parent = node.Parent,
 				Link = node.ParentLink,
 				Capsules = Those( node.Capsules ),
@@ -122,15 +126,15 @@ public class ClothData
 			} );
 		}
 		foreach ( var link in file.Links )
-			data.Links.Add( new Link { A = link.A, B = link.B, Capsules = Those( link.Capsules ), Length = link.Length * Units.Inches, Stretch = link.Stretch } );
+			data.Links.Add( new Link { A = link.A, B = link.B, Capsules = Those( link.Capsules ), Length = link.Length * scale * Units.Inches, Stretch = link.Stretch } );
 		foreach ( var capsule in file.Capsules )
 			data.Capsules.Add( new Capsule
 			{
 				Bone = capsule.Bone < 0 ? "" : names[capsule.Bone],
 				Rounded = capsule.Rounded,
-				Radius = capsule.Radius * Units.Inches,
-				From = Units.Point( capsule.Position ),
-				To = Units.Point( capsule.Position + capsule.Axis * capsule.Height ),
+				Radius = capsule.Radius * scale * Units.Inches,
+				From = Point( capsule.Position ),
+				To = Point( capsule.Position + capsule.Axis * capsule.Height ),
 			} );
 
 		// The bones that hang from a node's without one of their own
@@ -141,7 +145,7 @@ public class ClothData
 			int up = own[b].Parent;
 			while ( up >= 0 && !OnBody( up ) && NodeOf( up ) < 0 ) up = own[up].Parent;
 			if ( up >= 0 && !OnBody( up ) )
-				data.Followers.Add( new Follower { Bone = names[to[b]], Node = NodeOf( up ), Place = Units.Point( own[b].Position - own[up].Position ) } );
+				data.Followers.Add( new Follower { Bone = names[to[b]], Node = NodeOf( up ), Place = Point( own[b].Position - own[up].Position ) } );
 		}
 		return data;
 	}

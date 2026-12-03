@@ -18,6 +18,8 @@ public sealed class WorldStreamer : Component
 	[Property] public float LoadWithin { get; set; } = 400f;
 	[Property] public float KeepWithin { get; set; } = 550f;
 	[Property] public float SolidWithin { get; set; } = 90f;
+	/// <summary>How far the ground is drawn in detail, in metres: past 320 it draws itself in the colours it has far off.</summary>
+	[Property] public float DetailWithin { get; set; } = 340f;
 	/// <summary>How much of each frame may go on making things, in milliseconds.</summary>
 	[Property] public float Budget { get; set; } = 3f;
 
@@ -35,10 +37,12 @@ public sealed class WorldStreamer : Component
 		public string Name;
 		public ZoneData Data;
 		public bool Ready, Loading;
-		public PhysicsBody Body;
 		public readonly List<SceneObject> Drawn = new();
-		public readonly SceneObject[] Ground = new SceneObject[16];
-		public readonly int[] GroundSkip = new int[16];
+		public readonly SceneObject[] Ground = new SceneObject[9];
+		public readonly bool[] Detailed = new bool[9];
+		public readonly Model[] Detail = new Model[9];
+		public readonly bool[] Asked = new bool[9];
+		public readonly PhysicsBody[] Bodies = new PhysicsBody[9];
 		public List<int> Order = new();
 		public int Next;
 		public readonly Dictionary<int, PhysicsBody> Solid = new();
@@ -47,6 +51,8 @@ public sealed class WorldStreamer : Component
 
 	readonly Dictionary<string, Zone> _zones = new();
 	readonly Dictionary<string, Model> _models = new();
+	/// <summary>The whole map's ground as seen from afar: a zone's is hidden while its own is loaded.</summary>
+	readonly Dictionary<string, SceneObject> _far = new();
 	List<(string Name, Vector3 Corner)> _map;
 	BaseGameMount _mount;
 	int _reading;
@@ -88,6 +94,7 @@ public sealed class WorldStreamer : Component
 			if ( !DrawThings( zone, watch ) ) break;
 			if ( !MakeSolid( zone, at, watch ) ) break;
 		}
+		DrawFar( at, watch );
 		ThingsDrawn = _zones.Values.Sum( x => x.Drawn.Count );
 	}
 
@@ -125,38 +132,81 @@ public sealed class WorldStreamer : Component
 	{
 		foreach ( var drawn in zone.Drawn ) drawn.Delete();
 		foreach ( var ground in zone.Ground ) ground?.Delete();
+		foreach ( var body in zone.Bodies ) body?.Remove();
 		foreach ( var solid in zone.Solid.Values ) solid.Remove();
-		zone.Body?.Remove();
 		_zones.Remove( zone.Name );
 	}
 
-	/// <summary>The ground's blocks, finer near the viewer, and its collision. False once the frame's time is up.</summary>
+	/// <summary>The zone's ninths, in detail near the viewer, and their collision. False once the frame's time is up.</summary>
 	bool DrawGround( Zone zone, Vector3 at, Stopwatch watch )
 	{
-		if ( zone.Data.Samples == 0 ) return true;
-		if ( zone.Body is null )
+		float size = ZoneSize / 3;
+		for ( int n = 0; n < 9; n++ )
 		{
-			Make( zone.Name + " collision", () => zone.Body = GroundBody( zone.Data ) );
-			if ( watch.Elapsed.TotalMilliseconds > Budget ) return false;
-		}
-		float block = ZoneSize / 4;
-		for ( int n = 0; n < 16; n++ )
-		{
-			var middle = zone.Data.Corner + new Vector3( (n % 4 + 0.5f) * block, (n / 4 + 0.5f) * block, 0 );
-			float away = (middle - at).WithZ( 0 ).Length / 39.37f;
-			int skip = away < 200 ? 1 : away < 400 ? 2 : 4;
-			if ( zone.GroundSkip[n] == skip ) continue;
+			// A ninth's column is along Guerrilla's x, which is s&box's -y
+			var corner = zone.Data.Corner + new Vector3( n / 3 * size, (2 - n % 3) * size, 0 );
+			float x = MathF.Max( 0, MathF.Max( corner.x - at.x, at.x - corner.x - size ) ), y = MathF.Max( 0, MathF.Max( corner.y - at.y, at.y - corner.y - size ) );
+			float away = MathF.Sqrt( x * x + y * y ) / 39.37f;
 			int index = n;
-			Make( $"{zone.Name} ground {skip}", () =>
+			bool detailed = away < DetailWithin;
+			if ( detailed && zone.Detail[n] is null )
 			{
-				var model = Model.Load( $"mount://rfg/zones/{zone.Name}.vmdl/ground_{skip}_{index % 4}_{index / 4}.vmdl" );
-				zone.Ground[index]?.Delete();
-				zone.Ground[index] = new SceneObject( Scene.SceneWorld, model, new Transform( zone.Data.Corner ) );
-				zone.GroundSkip[index] = skip;
-			} );
+				if ( !zone.Asked[n] ) _ = ReadGround( zone, n );
+				detailed = false;
+			}
+			if ( zone.Ground[n] is null || zone.Detailed[n] != detailed )
+				Make( $"{zone.Name} ground {n}", () =>
+				{
+					var model = detailed ? zone.Detail[index] : Model.Load( $"mount://rfg/zones/{zone.Name}.vmdl/far_{index}.vmdl" );
+					zone.Ground[index]?.Delete();
+					zone.Ground[index] = new SceneObject( Scene.SceneWorld, model, new Transform( zone.Data.Corner ) );
+					zone.Detailed[index] = detailed;
+				} );
+			if ( zone.Bodies[n] is null && away < SolidWithin && zone.Detail[n]?.Physics is { } physics )
+				Make( $"{zone.Name} ground {n} collision", () =>
+				{
+					zone.Bodies[index] = NewBody( new Transform( zone.Data.Corner ) );
+					foreach ( var part in physics.Parts )
+						foreach ( var mesh in part.Meshes ) zone.Bodies[index].AddShape( mesh, global::Transform.Zero, false, false );
+				} );
+			else if ( zone.Bodies[n] is not null && away > SolidWithin * 1.4f )
+			{
+				zone.Bodies[n].Remove();
+				zone.Bodies[n] = null;
+			}
 			if ( watch.Elapsed.TotalMilliseconds > Budget ) return false;
 		}
 		return true;
+	}
+
+	async Task ReadGround( Zone zone, int number )
+	{
+		zone.Asked[number] = true;
+		var loader = _mount.GetByPath( $"mount://rfg/ground/{zone.Name}_{number}.vmdl" );
+		if ( loader is null ) return;
+		var model = await Model.LoadAsync( loader.Path );
+		if ( model is not null && !model.IsError ) zone.Detail[number] = model;
+		else Failed++;
+	}
+
+	/// <summary>The rest of the map, nearest first.</summary>
+	void DrawFar( Vector3 at, Stopwatch watch )
+	{
+		foreach ( var (name, corner) in _map.OrderBy( x => DistanceTo( x.Corner, at ) ) )
+		{
+			bool hidden = _zones.TryGetValue( name, out var zone ) && zone.Ready && zone.Ground.All( x => x is not null );
+			if ( _far.TryGetValue( name, out var far ) )
+			{
+				if ( far is not null ) far.RenderingEnabled = !hidden;
+				continue;
+			}
+			if ( hidden || watch.Elapsed.TotalMilliseconds > Budget ) continue;
+			Make( name + " far", () =>
+			{
+				var model = Model.Load( $"mount://rfg/zones/{name}.vmdl" );
+				_far[name] = model is null || model.IsError ? null : new SceneObject( Scene.SceneWorld, model, new Transform( corner ) );
+			} );
+		}
 	}
 
 	bool DrawThings( Zone zone, Stopwatch watch )
@@ -264,29 +314,6 @@ public sealed class WorldStreamer : Component
 
 	PhysicsBody NewBody( Transform place ) => new( Scene.PhysicsWorld ) { BodyType = PhysicsBodyType.Static, Transform = place };
 
-	/// <summary>The ground's collision: triangles every second sample (a height field's own layout isn't documented).</summary>
-	PhysicsBody GroundBody( ZoneData data )
-	{
-		const int skip = 2;
-		int across = (data.Samples - 1) / skip + 1;
-		var vertices = new Vector3[across * across];
-		for ( int row = 0; row < across; row++ )
-			for ( int column = 0; column < across; column++ )
-				vertices[row * across + column] = new Vector3( column * skip * data.Step, row * skip * data.Step, data.Heights[row * skip * data.Samples + column * skip] );
-		var indices = new int[(across - 1) * (across - 1) * 6];
-		int at = 0;
-		for ( int row = 0; row + 1 < across; row++ )
-			for ( int column = 0; column + 1 < across; column++ )
-			{
-				int a = row * across + column;
-				indices[at++] = a; indices[at++] = a + 1; indices[at++] = a + across;
-				indices[at++] = a + 1; indices[at++] = a + across + 1; indices[at++] = a + across;
-			}
-		var body = NewBody( new Transform( data.Corner ) );
-		body.AddMeshShape( vertices, indices );
-		return body;
-	}
-
 	void Make( string what, Action make )
 	{
 		var watch = Stopwatch.StartNew();
@@ -310,5 +337,6 @@ public sealed class WorldStreamer : Component
 	protected override void OnDestroy()
 	{
 		foreach ( var zone in _zones.Values.ToList() ) Unload( zone );
+		foreach ( var far in _far.Values ) far?.Delete();
 	}
 }

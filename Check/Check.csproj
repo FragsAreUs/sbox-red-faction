@@ -12,6 +12,7 @@
     <Compile Include="Program.cs" />
     <Compile Include="..\GeoMod\Code\Formats\Archive.cs" />
     <Compile Include="..\GeoMod\Code\Formats\Bytes.cs" />
+    <Compile Include="..\GeoMod\Code\Formats\GameMaterial.cs" />
     <Compile Include="..\GeoMod\Code\Formats\TextureFile.cs" />
     <Compile Include="..\GeoMod\Code\Guerrilla\ChunkFile.cs" />
     <Compile Include="..\GeoMod\Code\Guerrilla\CollisionShapes.cs" />

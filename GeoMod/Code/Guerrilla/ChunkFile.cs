@@ -30,7 +30,7 @@ public sealed class ChunkFile
 	public Vec3[] Tangents { get; private set; }
 	public float[] TangentSigns { get; private set; }
 	public List<Submesh> Submeshes { get; } = new();
-	public List<ChunkMaterial> Materials { get; } = new();
+	public List<GameMaterial> Materials { get; } = new();
 
 	/// <summary>The breakable objects' groups, pieces and links; an object's Number is its place here.</summary>
 	public List<Breakable> Breakables { get; } = new();
@@ -39,7 +39,7 @@ public sealed class ChunkFile
 	public List<ChunkObject> Objects { get; } = new();
 
 	/// <summary>A material, or an empty one for a number the file hasn't.</summary>
-	public ChunkMaterial MaterialOf( int number ) => number < Materials.Count ? Materials[number] : new ChunkMaterial();
+	public GameMaterial MaterialOf( int number ) => number < Materials.Count ? Materials[number] : new GameMaterial();
 
 	/// <summary>The object a zone names by its uid; the first that is drawn for 0 or one the file hasn't.</summary>
 	public ChunkObject ObjectOf( uint uid ) =>
@@ -142,7 +142,7 @@ public sealed class ChunkFile
 		{
 			int size = I( _at ), textures = Bytes.U16( _c, _at + 0x10 ), constants = Bytes.U8( _c, _at + 0x12 );
 			if ( size <= 0 ) throw new InvalidDataException( $"material {k} is {size} bytes" );
-			var material = new ChunkMaterial { Shader = Bytes.U32( _c, _at + 0x04 ), Flags = Bytes.U32( _c, _at + 0x0C ) };
+			var material = new GameMaterial { Shader = Bytes.U32( _c, _at + 0x04 ), Flags = Bytes.U32( _c, _at + 0x0C ) };
 			for ( int t = 0; t < textures; t++ )
 			{
 				int e = _at + 0x20 + t * 12;
@@ -179,8 +179,8 @@ public sealed class ChunkFile
 			bool breaks = I( id + 32 ) != 0;
 			if ( number < 0 )
 			{
-				// The file as a whole, as rocks are: its first submesh
-				if ( Submeshes.Count > 0 ) Objects.Add( new ChunkObject( Bytes.U32( _c, id ), Bytes.Name( _c, id + 4, 24 ), false, number, new() { new PlacedSubmesh( 0, Vec3.Zero, Vec3.UnitX, Vec3.UnitY, Vec3.UnitZ ) } ) );
+				// The file as a whole, as rocks are: all its submeshes (a cap's second one is the rest of it, to the ground's hole)
+				if ( Submeshes.Count > 0 ) Objects.Add( new ChunkObject( Bytes.U32( _c, id ), Bytes.Name( _c, id + 4, 24 ), false, number, Submeshes.Select( ( _, i ) => new PlacedSubmesh( i, Vec3.Zero, Vec3.UnitX, Vec3.UnitY, Vec3.UnitZ ) ).ToList() ) );
 				continue;
 			}
 			var from = breaks ? breakable : general;
@@ -294,18 +294,3 @@ public readonly record struct Piece( Vec3 BoxMin, Vec3 BoxMax, Vec3 Position, fl
 
 /// <param name="Area">In square metres: a link's strength is this times its weaker material's.</param>
 public readonly record struct Link( int A, int B, float Area );
-
-public sealed class ChunkMaterial
-{
-	/// <summary>Its shader's name hash.</summary>
-	public uint Shader { get; set; }
-	/// <summary>1: see-through, 2: cut out by its colour texture's alpha.</summary>
-	public uint Flags { get; set; }
-	/// <summary>Texture names by slot hash.</summary>
-	public Dictionary<uint, string> Textures { get; } = new();
-	/// <summary>The first three numbers of each constant, by name hash.</summary>
-	public Dictionary<uint, Vec3> Constants { get; } = new();
-
-	public string Texture( string slot ) => Textures.GetValueOrDefault( Bytes.Hash( slot ) );
-	public Vec3 Constant( string name, Vec3 otherwise ) => Constants.TryGetValue( Bytes.Hash( name ), out var value ) ? value : otherwise;
-}

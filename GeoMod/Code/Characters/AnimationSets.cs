@@ -1,9 +1,11 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
+using GeoMod.Formats;
 
-namespace GeoMod.Armageddon;
+namespace GeoMod.Characters;
 
 /// <summary>
-/// The game's tables of animation sets. A set (npc_table.xtbl, legion_heavy.xtbl, ...) has groups, a group for each kind of weapon and "Default", and
+/// The games' tables of animation sets. A set (npc_table.xtbl, legion_heavy.xtbl, ...) has groups, a group for each kind of weapon and "Default", and
 /// a group the file of each state (what a character is doing: those go on and on) and each action (what it does once). What a set doesn't have,
 /// the set it comes from has.
 /// </summary>
@@ -41,6 +43,10 @@ public sealed class AnimationSets
 		("sprint", new[] { "sprint", "sprint forward" }),
 		("crouch", new[] { "crouch" }),
 		("crouch walk", new[] { "crouch walk" }),
+		("cower", new[] { "cower stand", "cower crouch" }),
+		("sit", new[] { "sitting" }),
+		("talk", new[] { "talk" }),
+		("mine", new[] { "ambient mining a" }),
 		("fall", new[] { "calm fall state", "fall state" }),
 		("panic", new[] { "run panicked" }),
 		("turn left", new[] { "stand shuffle left", "stand ready shuffle left" }),
@@ -66,20 +72,29 @@ public sealed class AnimationSets
 		("death fire", new[] { "death fire" }),
 	};
 
-	/// <summary>The groups read, with what their clips' names start with.</summary>
-	static readonly (string Group, string Start)[] s_groups = { ("default", ""), ("rifle", "rifle ") };
-
 	/// <summary>What a set with none of the wanted ones gives: that many of those it has.</summary>
 	const int Otherwise = 8;
 
 	/// <summary>A dodge that stands where the player's deaths would be: the game has none.</summary>
 	const string NoDeath = "pc_hmr_dge_l";
 
+	/// <summary>In the names of clips of Guerrilla's that move only a face.</summary>
+	const string FaceOnly = "_fcl_";
+
 	readonly Func<string, string> _read;
+	readonly (string Group, string Start)[] _groups;
 	readonly Dictionary<string, Set> _sets = new();
+	readonly Dictionary<string, string> _blends = new();
 
 	/// <param name="read">A table's text by its file name, or null.</param>
-	public AnimationSets( Func<string, string> read ) => _read = read;
+	/// <param name="groups">The groups read, with what their clips' names start with. Those with the same start are as one.</param>
+	public AnimationSets( Func<string, string> read, params (string Group, string Start)[] groups )
+	{
+		_read = read;
+		_groups = groups;
+		foreach ( var blend in Table.Elements( Table.Rows( read( "anim_blend_trees.xtbl" ) ), "Blend_trees" ) )
+			_blends.TryAdd( Table.First( blend, "Name" ).ToLowerInvariant(), blend );
+	}
 
 	/// <summary>The clips of a set of animations, "stand" first if it has that. Empty if there is no such set.</summary>
 	/// <param name="name">The set's file.</param>
@@ -92,13 +107,17 @@ public sealed class AnimationSets
 		for ( var set = Find( name ); set is not null && !sets.Contains( set ); set = set.Parent.Length > 0 ? Find( set.Parent + ".xtbl" ) : null )
 		{
 			sets.Add( set );
-			entries.AddRange( set.Entries.Where( x => exists( x.File ) ) );
+			foreach ( var entry in set.Entries )
+			{
+				var file = exists( entry.File ) ? entry.File : Blended( entry );
+				if ( file is not null && exists( file ) ) entries.Add( entry with { File = file } );
+			}
 		}
 
 		var clips = new List<Clip>();
-		foreach ( var (group, start) in s_groups )
+		foreach ( var start in _groups.Select( x => x.Start ).Distinct() )
 		{
-			Entry Named( string id ) => entries.FirstOrDefault( x => x.Group == group && x.Id == id );
+			Entry Named( string id ) => entries.FirstOrDefault( x => x.Id == id && _groups.Any( y => y.Group == x.Group && y.Start == start ) );
 			foreach ( var (own, ids) in s_wanted )
 			{
 				if ( ids.Select( Named ).FirstOrDefault( x => x is not null ) is not { } entry ) continue;
@@ -112,8 +131,44 @@ public sealed class AnimationSets
 
 		foreach ( var entry in entries )
 			if ( clips.Count < Otherwise && clips.All( x => x.File != entry.File ) )
-				clips.Add( new Clip( CharacterTable.WithoutEnding( entry.File ), entry.File, entry.IsState, entry.Mirrored, entry.File ) );
+				clips.Add( new Clip( Table.WithoutEnding( entry.File ), entry.File, entry.IsState, entry.Mirrored, entry.File ) );
 		return clips;
+	}
+
+	/// <summary>
+	/// The file played most by an entry that names a blend of several instead, or null: at the speed the entry is for, or on the flat for those blended by
+	/// the ground's slope.
+	/// </summary>
+	string Blended( Entry entry )
+	{
+		if ( !_blends.TryGetValue( Table.WithoutEnding( entry.File ), out var blend ) ) return null;
+		float.TryParse( Table.First( blend, "Control_input_low" ), CultureInfo.InvariantCulture, out float low );
+		float input = low < 0 || !s_moves.IsMatch( entry.Id ) ? 0 : entry.Id.StartsWith( "walk" ) ? 0.2f : entry.Id.StartsWith( "run" ) ? 1 : 1.5f;
+		string best = null;
+		float most = 0;
+		foreach ( var state in Table.Elements( blend, "State" ) )
+		{
+			float share = ShareAt( input, state );
+			if ( share > most ) (best, most) = (Table.First( state, "Filename" ), share);
+		}
+		return best is null ? null : Table.WithoutEnding( best ) + ".anim_pc";
+	}
+
+	static readonly Regex s_moves = new( "^(walk|run|sprint)" );
+
+	/// <summary>How much of a file is played in a blend: between its control points, in line; beyond them, none.</summary>
+	static float ShareAt( float input, string state )
+	{
+		(float At, float Share)? before = null;
+		foreach ( var point in Table.Elements( state, "Control_point" ) )
+		{
+			float.TryParse( Table.First( point, "Range" ), CultureInfo.InvariantCulture, out float at );
+			float.TryParse( Table.First( point, "Value" ), CultureInfo.InvariantCulture, out float share );
+			if ( at == input ) return share;
+			if ( at > input ) return before is var (from, had) ? had + (share - had) * (input - from) / (at - from) : 0;
+			before = (at, share);
+		}
+		return 0;
 	}
 
 	Set Find( string name )
@@ -125,20 +180,20 @@ public sealed class AnimationSets
 
 	static Set Read( string text )
 	{
-		text = CharacterTable.First( text, "Skeleton_Set" );
+		text = Table.First( text, "Skeleton_Set" );
 		var entries = new List<Entry>();
-		foreach ( var group in CharacterTable.Elements( text, "Group" ) )
+		foreach ( var group in Table.Elements( text, "Group" ) )
 		{
-			var name = CharacterTable.First( group, "group" ).ToLowerInvariant();
+			var name = Table.First( group, "group" ).ToLowerInvariant();
 			foreach ( Match match in Regex.Matches( group, "<(State|Action)>(.*?)</\\1>", RegexOptions.Singleline ) )
 			{
 				var entry = match.Groups[2].Value;
-				string id = CharacterTable.First( entry, "ID" ).ToLowerInvariant(), file = CharacterTable.First( CharacterTable.First( entry, "Animation" ), "Filename" );
-				if ( id.Length == 0 || file.Length == 0 || CharacterTable.WithoutEnding( file ) == NoDeath && id.StartsWith( "death" ) ) continue;
-				bool mirrored = CharacterTable.Elements( entry, "Flag" ).Contains( "Mirror" );
-				entries.Add( new Entry( name, id, CharacterTable.WithoutEnding( file ) + ".anim_pc", match.Groups[1].Value == "State", mirrored ) );
+				string id = Table.First( entry, "ID" ).ToLowerInvariant(), file = Table.First( Table.First( entry, "Animation" ), "Filename" );
+				if ( id.Length == 0 || file.Length == 0 || file.Contains( FaceOnly ) || Table.WithoutEnding( file ) == NoDeath && id.StartsWith( "death" ) ) continue;
+				bool mirrored = Table.Elements( entry, "Flag" ).Contains( "Mirror" );
+				entries.Add( new Entry( name, id, Table.WithoutEnding( file ) + ".anim_pc", match.Groups[1].Value == "State", mirrored ) );
 			}
 		}
-		return new Set( CharacterTable.First( text, "Parent_Skeleton" ), entries );
+		return new Set( Table.First( text, "Parent_Skeleton" ), entries );
 	}
 }

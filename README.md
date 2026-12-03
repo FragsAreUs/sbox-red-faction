@@ -13,10 +13,11 @@ s&box's [contribution guidelines](https://github.com/Facepunch/sbox-public/blob/
 
 | Game | Ident | Maps | NPCs | Weapons | Models | Anims | Sounds | Materials |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [Red Faction: Guerrilla Steam Edition](https://store.steampowered.com/app/20500) | `rfg` | ⚠️ | ❌ | ❌ | ⚠️ | ❌ | ❌ | ✅ |
+| [Red Faction: Guerrilla Steam Edition](https://store.steampowered.com/app/20500) | `rfg` | ⚠️ | ❌ | ❌ | ⚠️ | ⚠️ | ❌ | ✅ |
 | [Red Faction: Armageddon](https://store.steampowered.com/app/55110) | `rfa` | ❌ | ❌ | ❌ | ⚠️ | ⚠️ | ❌ | ⚠️ |
 
-- **Guerrilla:** 614 buildings with their pieces, hulls and links, 123 rocks, 102 zones (what stands in them, and the ground of the 41 that have one) and
+- **Guerrilla:** 146 characters with their skeletons, heads, clothes and the commonest of their animations, and how the clothes swing. 614 buildings with their pieces, hulls and links, 123 rocks, 102 zones: what stands in them, their ground near by in 918 pieces (its
+  layers, cliffs and roads, solid), and all of it from afar. And
   2,380 textures. The test game turns zones into a world and breaks buildings; the mount has no scenes of its own yet.
 - **Armageddon:** 55 characters with their skeletons and clothes (82 models with their variants), and how the clothes swing, the commonest animations of 43 of them, and 1,189 textures besides
   the 50 its people share (hands, eyes, teeth). The test game has an alien that walks.
@@ -24,7 +25,8 @@ s&box's [contribution guidelines](https://github.com/Facepunch/sbox-public/blob/
 ## What is where
 
 - `GeoMod/`: the mount project for both games.
-  - `Code/Formats/`: the archives and textures both games share. `Code/GeoModMount.cs`: what their mounts share.
+  - `Code/Formats/`: the archives, tables, materials and textures both games share. `Code/Characters/`: their characters. `Code/GeoModMount.cs`: what
+    their mounts share.
   - `Code/Guerrilla/`, `Code/Armageddon/`: each game's mount, file formats and loaders.
 - `TestGame/`: buildings that break (`BreakableBuilding`, `Structure`), a world that streams (`WorldStreamer`), a walking alien
   (`AlienWalker`) and a camera to fly round with (`FlyCamera`).

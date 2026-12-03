@@ -81,7 +81,7 @@ PS
 	float4 g_vSpecularTiling < Default4( 1, 1, 0, 0 ); >;// the specular map's tiling; z 1: the colour map's alpha is the specular map
 	float4 g_vLayers < Default4( 0, 0, 1, 1 ); >;        // how much of layers 1 and 2 shows, the decal's tiling
 	float4 g_vShape < Default4( 1, 1, 0, 0 ); >;         // Normal_Map_Height, Decal_Map_1_Overlay, metalness, self-illumination
-	float2 g_vExposure < Default2( 0, 0 ); >;            // how much brighter the colours come out (0: as they are), 1: the colour map is cubed
+	float g_flExposure < Default( 0 ); >;                // how much brighter the colours come out (0: as they are)
 	float3 g_vMaskSub < Default3( 0, 0, 0 ); >;          // composite: the mask's channels for the core and the panel, the panel's shift
 	float3 g_vMaskTop < Default3( 0, 0, 0 ); >;
 	float2 g_vMaskShift < Default2( 0, 0 ); >;
@@ -97,7 +97,7 @@ PS
 	// Guerrilla's tone curve: its dark colours come out brighter, its light ones stay under 1
 	float3 Exposed( float3 color )
 	{
-		return g_vExposure.x > 0 ? 1 - exp( -g_vExposure.x * color ) : color;
+		return g_flExposure > 0 ? 1 - exp( -g_flExposure * color ) : color;
 	}
 
 	float RoughnessOf( float power )
@@ -112,7 +112,6 @@ PS
 		float4 normal = g_tNormal.Sample( g_sWrap, uv0 * g_vTiling.zw );
 		float3 specularMap = g_vSpecularTiling.z > 0.5 ? color.aaa : g_tSpecular.Sample( g_sWrap, uv0 * g_vSpecularTiling.xy ).rgb;
 
-		if ( g_vExposure.y > 0.5 ) color.rgb = color.rgb * color.rgb * color.rgb;
 		float3 albedo = color.rgb * g_vTint;
 		float opacity = color.a;
 		float covered = 0;  // how much of the shine the layers hide

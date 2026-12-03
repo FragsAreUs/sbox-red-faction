@@ -1,15 +1,17 @@
 using System.Text;
+using GeoMod.Characters;
 using GeoMod.Formats;
 using Vec3 = System.Numerics.Vector3;
+using Vec4 = System.Numerics.Vector4;
 
 namespace GeoMod.Guerrilla;
 
 /// <summary>
 /// Red Faction: Guerrilla (Steam Edition): the buildings that lie in its archives and the campaign map's containers, as models
-/// (mount://rfg/buildings/..., mount://rfg/rocks/...), their textures (mount://rfg/textures/...) and the map's zones
-/// (mount://rfg/zones/...). mount://rfg/buildings.txt and zones.txt list them.
+/// (mount://rfg/buildings/..., mount://rfg/rocks/...), its people (mount://rfg/characters/...), their textures (mount://rfg/textures/...) and the map's zones
+/// (mount://rfg/zones/...) and ground (mount://rfg/ground/...). mount://rfg/buildings.txt and zones.txt list them.
 /// </summary>
-public class GuerrillaMount : GeoModMount
+public class GuerrillaMount : CharacterMount
 {
 	public override string Ident => "rfg";
 	public override string Title => "Red Faction: Guerrilla";
@@ -18,28 +20,44 @@ public class GuerrillaMount : GeoModMount
 	readonly List<string> _buildings = new();
 	readonly List<string> _rocks = new();
 	readonly List<string> _zones = new();
+	readonly List<string> _subZones = new();
 	readonly List<string> _textureFiles = new();
 
-	/// <summary>The campaign map's files are in containers inside its two level archives.</summary>
-	protected override bool HasContainers( string archive ) => archive.StartsWith( "terr01_l" );
+	/// <summary>
+	/// The campaign map's files are in containers inside its two level archives, and so are people's, what they wear and how that swings.
+	/// </summary>
+	protected override bool HasContainers( string archive ) =>
+		archive.StartsWith( "terr01_l" ) || archive is "humans.vpp_pc" or "items.vpp_pc" or "items_mp.vpp_pc" or "cloth_sim.vpp_pc";
+
+	public override bool IsGuerrilla => true;
+
+	/// <summary>The bodies, hands and eyes.</summary>
+	public override int SharedBones => 52;
+
+	protected override (string Group, string Start)[] AnimationGroups =>
+		new[] { ("default", ""), ("rifle", "rifle "), ("ak", "rifle "), ("hammer", "hammer ") };
 
 	protected override void Found( string name )
 	{
 		if ( name.EndsWith( ".cchk_pc" ) ) _buildings.Add( name );
 		else if ( name.EndsWith( ".cstch_pc" ) ) _rocks.Add( name );
 		else if ( name.EndsWith( ".cterrain_pc" ) ) _zones.Add( BaseName( name ) );
+		else if ( name.EndsWith( ".ctmesh_pc" ) ) _subZones.Add( BaseName( name ) );
 		else if ( name.EndsWith( ".cvbm_pc" ) ) _textureFiles.Add( name );
 	}
 
 	protected override Task Mount( MountContext context )
 	{
-		foreach ( var list in new[] { _buildings, _rocks, _zones, _textureFiles } ) list.Clear();
+		foreach ( var list in new[] { _buildings, _rocks, _zones, _subZones, _textureFiles } ) list.Clear();
 		_chunks.Clear();
 		_grounds.Clear();
+		_looks.Clear();
+		_farMeshes.Clear();
 		_materials.Clear();
 		_strengths = null;
 		var (read, failed) = ReadArchives();
 
+		ReadCharacters();
 		foreach ( var texture in _textureFiles )
 			context.Add( ResourceType.Texture, $"textures/{BaseName( texture )}", new TextureLoader( texture ) );
 		foreach ( var building in _buildings )
@@ -49,17 +67,23 @@ public class GuerrillaMount : GeoModMount
 		}
 		foreach ( var rock in _rocks )
 			context.Add( ResourceType.Model, $"rocks/{BaseName( rock )}", new BuildingLoader( rock ) );
-		int grounds = 0;
 		foreach ( var zone in _zones )
 		{
 			context.Add( ResourceType.Binary, $"zones/{zone}.zone", new ZoneLoader( zone ) );
-			if ( !TerrainFile.HasHeights( SizeOf( zone + ".cterrain_pc" ) ) ) continue;
-			context.Add( ResourceType.Model, $"zones/{zone}", new GroundLoader( zone ) );
-			grounds++;
+			context.Add( ResourceType.Model, $"zones/{zone}", new FarGroundLoader( zone ) );
+		}
+		foreach ( var ground in _subZones )
+			context.Add( ResourceType.Model, $"ground/{ground}", new GroundLoader( ground ) );
+		int people = 0;
+		foreach ( var (name, character) in PeopleTable.Read( ReadTable ) )
+		{
+			if ( !HasFile( character.Mesh + ".ccmesh_pc" ) || !HasFile( character.Rig + ".rig_pc" ) ) continue;
+			context.Add( ResourceType.Model, $"characters/{name}", new CharacterLoader( character ) );
+			people++;
 		}
 		context.Add( ResourceType.Text, "zones.txt", new TextLoader( string.Join( '\n', _zones.OrderBy( x => x ) ) ) );
 
-		var counts = $"{_buildings.Count} buildings, {_rocks.Count} rocks, {_zones.Count} zones ({grounds} with ground), {_textureFiles.Count} textures in {read} archives; {failed} archives couldn't be read";
+		var counts = $"{_buildings.Count} buildings, {_rocks.Count} rocks, {_zones.Count} zones, {_subZones.Count} pieces of ground, {people} characters, {_textureFiles.Count} textures in {read} archives; {failed} archives couldn't be read";
 		context.Add( ResourceType.Text, "buildings.txt", new TextLoader( string.Join( '\n', _buildings.OrderBy( x => x ).Prepend( counts ) ) ) );
 		Log.Info( counts );
 
@@ -67,27 +91,149 @@ public class GuerrillaMount : GeoModMount
 		return Task.CompletedTask;
 	}
 
-	/// <summary>A zone's heights. The last few are kept: its blocks ask for them one by one.</summary>
-	public Ground ReadGround( string zone )
+	/// <summary>A zone's heights. The last few are kept.</summary>
+	public Ground ReadGround( string zone ) => Remembered( _grounds, zone, () => Ground.Read( zone, ReadFile( zone + ".cterrain_pc" ) ) );
+
+	/// <summary>What a zone's ground and cliffs are drawn with. The last few are kept: its ninths ask for it one by one.</summary>
+	public ZoneLook LookOf( string zone ) => Remembered( _looks, zone, () => new ZoneLook( TerrainFile.Materials( ReadFile( zone + ".cterrain_pc" ), out var cliffs ), cliffs ) );
+
+	/// <summary>A zone's far meshes. The last few are kept.</summary>
+	public List<(Vec3[] Positions, Vec3[] Normals, List<int> Triangles)> FarMeshesOf( string zone ) =>
+		Remembered( _farMeshes, zone, () => TerrainFile.FarMeshes( ReadFile( zone + ".cterrain_pc" ), ReadFile( zone + ".gterrain_pc" ) ) );
+
+	readonly List<(string Name, Ground Value)> _grounds = new();
+	readonly List<(string Name, ZoneLook Value)> _looks = new();
+	readonly List<(string Name, List<(Vec3[] Positions, Vec3[] Normals, List<int> Triangles)> Value)> _farMeshes = new();
+
+	static T Remembered<T>( List<(string Name, T Value)> known, string name, Func<T> read )
 	{
-		lock ( _grounds )
+		lock ( known )
 		{
-			int at = _grounds.FindIndex( x => x.Zone == zone );
-			if ( at >= 0 ) return _grounds[at].Ground;
+			int at = known.FindIndex( x => x.Name == name );
+			if ( at >= 0 ) return known[at].Value;
 		}
-		var ground = Ground.Read( zone, ReadFile( zone + ".cterrain_pc" ) );
-		lock ( _grounds )
+		var value = read();
+		lock ( known )
 		{
-			_grounds.Add( (zone, ground) );
-			if ( _grounds.Count > 12 ) _grounds.RemoveAt( 0 );
+			known.Add( (name, value) );
+			if ( known.Count > 12 ) known.RemoveAt( 0 );
 		}
-		return ground;
+		return value;
 	}
 
-	readonly List<(string Zone, Ground Ground)> _grounds = new();
+	/// <summary>A zone's ground, with one of its cliffs over it where that shows.</summary>
+	public Material GroundMaterial( string zone, ZoneLook look, TerrainMaterial cliff ) => NamedMaterial( $"ground {zone} {look.Cliffs.IndexOf( cliff )}", () =>
+	{
+		var material = NewGround( zone, GroundKind.Ground );
+		SetLayers( material, zone, look.Ground, 4 );
+		if ( cliff is not null ) SetCliff( material, zone, cliff );
+		return material;
+	} );
 
-	/// <summary>The zone's own picture of its ground's colours, a texel a metre.</summary>
-	public Material GroundMaterial( string zone ) => MaterialFor( new Surface { Color = zone + "comb", SpecularPower = 1, Cubed = true } );
+	/// <summary>A road: the zone's first three ground layers with its own texture among them.</summary>
+	public Material RoadMaterial( string zone, TerrainMaterial road )
+	{
+		var key = $"road {zone} {road.Shader} {road.Texture( "Diffuse_Map_3" )} {road.Constant( "Diffuse_color_3" )} {road.Constant( RoadEdge )} {road.Constant( RoadTile )}";
+		return NamedMaterial( key, () =>
+		{
+			var material = NewGround( zone, road.Shader == Bytes.Hash( "rl_terrain_road_layer2" ) ? GroundKind.Road2 : road.Shader == Bytes.Hash( "rl_terrain_road_layer3" ) ? GroundKind.Road3 : GroundKind.Road4 );
+			SetLayers( material, zone, road, 3 );
+			SetLayer( material, road, 3 );
+			material.Set( "g_vRoadEdge", Of( road.Constant( RoadEdge ) ) );
+			material.Set( "g_vRoadTile", Of( road.Constant( RoadTile ) ) );
+			return material;
+		} );
+	}
+
+	/// <summary>A zone's ground from afar.</summary>
+	public Material FarGroundMaterial( string zone ) => NamedMaterial( $"far {zone}", () => NewGround( zone, GroundKind.Far ) );
+
+	/// <summary>rfg_ground.shader's g_flKind.</summary>
+	enum GroundKind { Ground, Far, Road2, Road3, Road4 }
+
+	/// <summary>Terrain constants whose names aren't known from the files: how the road fades at its sides, how its texture lies across it.</summary>
+	const uint RoadEdge = 0xB92F865F, RoadTile = 0x57CB7618;
+
+	Material NamedMaterial( string key, Func<Material> make )
+	{
+		lock ( _materials )
+		{
+			if ( _materials.TryGetValue( key, out var known ) && known.IsValid() ) return known;
+		}
+		var material = make();
+		lock ( _materials ) _materials[key] = material;
+		return material;
+	}
+
+	Material NewGround( string zone, GroundKind kind )
+	{
+		var material = Material.Create( $"rfg {kind} {zone} {_materials.Count}", "shaders/rfg_ground.shader" );
+		material.Set( "g_flKind", (float)(int)kind );
+		material.Set( "g_flExposure", Exposure );
+		material.Set( "g_tBlend", LoadTexture( zone + "_alpha00" ) ?? Texture.Black );
+		material.Set( "g_tFar", LoadTexture( zone + "comb" ) ?? Texture.White );
+		for ( int k = 0; k < 4; k++ )
+		{
+			material.Set( $"g_tColor{k}", Texture.White );
+			material.Set( $"g_tNormal{k}", FlatNormal );
+		}
+		for ( int k = 0; k < 2; k++ )
+		{
+			material.Set( $"g_tCliffColor{k}", Texture.White );
+			material.Set( $"g_tCliffNormal{k}", FlatNormal );
+		}
+		material.Set( "g_flCliffs", 0f );
+		return material;
+	}
+
+	void SetLayer( Material material, TerrainMaterial from, int layer )
+	{
+		material.Set( $"g_tColor{layer}", LoadTexture( from.Texture( $"Diffuse_Map_{layer}" ) ) ?? Texture.White );
+		material.Set( $"g_tNormal{layer}", LoadTexture( from.Texture( $"Normal_Map_{layer}" ) ) ?? FlatNormal );
+		var tint = from.Constant( $"Diffuse_color_{layer}" );
+		material.Set( $"g_vTint{layer}", new Vector3( tint.X, tint.Y, tint.Z ) );
+	}
+
+	void SetLayers( Material material, string zone, TerrainMaterial from, int many )
+	{
+		ZoneGrid.Corner( zone, out float x, out float z );
+		for ( int k = 0; k < many; k++ )
+		{
+			SetLayer( material, from, k );
+			// A layer's texture lies at (the place in the world / the zone's size + offset) × scale
+			var lie = from.Constant( $"Terrain_layer{k}_scale_offset" );
+			material.Set( $"g_vLie{k}", new Vector4( lie.X, lie.Y, lie.Z + x / ZoneGrid.Size, lie.W + z / ZoneGrid.Size ) );
+		}
+		material.Set( "g_vShine", Of( from.Constant( "Terrain_layer_spec_alpha" ) ) );
+		material.Set( "g_vShinePower", Of( from.Constant( "Terrain_layer_spec_power" ) ) );
+	}
+
+	/// <summary>A cliff's one or two textures, each projected from two sides: where along the texture a place in the world is (rows 0 and 2 of each).</summary>
+	void SetCliff( Material material, string zone, TerrainMaterial cliff )
+	{
+		ZoneGrid.Corner( zone, out float x, out float z );
+		Vector4 Row( int side, int row )
+		{
+			var r = cliff.Constant( $"Terrain_layer{side}_xform", row );
+			return new Vector4( r.X, r.Y, r.Z, r.W + r.X * x + r.Z * z );
+		}
+		int many = cliff.Texture( "Diffuse_Map_1" ) is null ? 1 : 2;
+		material.Set( "g_flCliffs", (float)many );
+		for ( int k = 0; k < many; k++ )
+		{
+			material.Set( $"g_tCliffColor{k}", LoadTexture( cliff.Texture( $"Diffuse_Map_{k}" ) ) ?? Texture.White );
+			material.Set( $"g_tCliffNormal{k}", LoadTexture( cliff.Texture( $"Normal_Map_{k}" ) ) ?? FlatNormal );
+			var tint = cliff.Constant( $"Diffuse_color_{k}" );
+			material.Set( $"g_vCliffTint{k}", new Vector3( tint.X, tint.Y, tint.Z ) );
+			for ( int side = k * 2; side < k * 2 + 2; side++ )
+			{
+				material.Set( $"g_vCliffU{side}", Row( side, 0 ) );
+				material.Set( $"g_vCliffV{side}", Row( side, 2 ) );
+			}
+		}
+	}
+
+	static Vector4 Of( Vec4 v ) => new( v.X, v.Y, v.Z, v.W );
 
 	/// <summary>A building's file, read once. The last few are kept: a building's parts ask for it one by one, and its pieces may be read ahead on another thread.</summary>
 	public ChunkFile ReadChunk( string file )
@@ -123,17 +269,22 @@ public class GuerrillaMount : GeoModMount
 	/// </summary>
 	const float Exposure = 4;
 
-	/// <summary>A material as rfg_surface.shader draws it. Materials that look the same are one.</summary>
-	public Material MaterialFor( ChunkFile chunk, int number )
-	{
-		return MaterialFor( Surface.Of( chunk.MaterialOf( number ) ) );
-	}
+	/// <summary>Its people's colours aren't as dark: at that the palest skin is white.</summary>
+	const float PeopleExposure = 2.5f;
 
-	Material MaterialFor( Surface surface )
+	/// <summary>A material as rfg_surface.shader draws it. Materials that look the same are one.</summary>
+	public Material MaterialFor( ChunkFile chunk, int number ) => MaterialFor( Surface.Of( chunk.MaterialOf( number ) ) );
+
+	public override Material CharacterMaterial( string file, GameMaterial material ) => MaterialFor( Surface.Of( material ), file );
+
+	/// <param name="file">The file whose container has its textures, if it is a character's.</param>
+	Material MaterialFor( Surface surface, string file = null )
 	{
+		var key = file is null ? surface.Key : $"{surface.Key}|{file}";
+		Texture Load( string name ) => file is null ? LoadTexture( name ) : CharacterTexture( file, name );
 		lock ( _materials )
 		{
-			if ( _materials.TryGetValue( surface.Key, out var known ) && known.IsValid() ) return known;
+			if ( _materials.TryGetValue( key, out var known ) && known.IsValid() ) return known;
 		}
 
 		var material = Material.Create( $"rfg surface {_materials.Count}", "shaders/rfg_surface.shader" );
@@ -141,12 +292,12 @@ public class GuerrillaMount : GeoModMount
 		if ( surface.Blended ) material.SetFeature( "F_TRANSLUCENT", 1 );
 		if ( surface.TwoSided || surface.Blended ) material.SetFeature( "F_RENDER_BACKFACES", 1 );
 
-		material.Set( "g_tColor", LoadTexture( surface.Color ) ?? Texture.White );
-		material.Set( "g_tNormal", LoadTexture( surface.Normal ) ?? FlatNormal );
-		material.Set( "g_tSpecular", LoadTexture( surface.Specular ) ?? Texture.Black );
-		material.Set( "g_tLayer1", LoadTexture( surface.Layer1 ) ?? Texture.Transparent );
-		material.Set( "g_tLayer2", LoadTexture( surface.Layer2 ) ?? Texture.Transparent );
-		material.Set( "g_tMask", LoadTexture( surface.Mask ) ?? Texture.White );
+		material.Set( "g_tColor", Load( surface.Color ) ?? Texture.White );
+		material.Set( "g_tNormal", Load( surface.Normal ) ?? FlatNormal );
+		material.Set( "g_tSpecular", Load( surface.Specular ) ?? Texture.Black );
+		material.Set( "g_tLayer1", Load( surface.Layer1 ) ?? Texture.Transparent );
+		material.Set( "g_tLayer2", Load( surface.Layer2 ) ?? Texture.Transparent );
+		material.Set( "g_tMask", Load( surface.Mask ) ?? Texture.White );
 		material.Set( "g_flKind", (float)(int)surface.Kind );
 		material.Set( "g_vTint", Of( surface.Tint ) );
 		material.Set( "g_vTiling", new Vector4( surface.ColorTiling.X, surface.ColorTiling.Y, surface.NormalTiling.X, surface.NormalTiling.Y ) );
@@ -154,20 +305,17 @@ public class GuerrillaMount : GeoModMount
 		material.Set( "g_vSpecularTiling", new Vector4( surface.SpecularTiling.X, surface.SpecularTiling.Y, surface.SpecularFromAlpha ? 1 : 0, 0 ) );
 		material.Set( "g_vLayers", new Vector4( surface.Layer1Amount, surface.Layer2Amount, surface.DecalTiling.X, surface.DecalTiling.Y ) );
 		material.Set( "g_vShape", new Vector4( surface.NormalHeight, surface.Overlay, surface.Metalness, surface.SelfIllumination ) );
-		material.Set( "g_vExposure", new Vector2( Exposure, surface.Cubed ? 1 : 0 ) );
+		material.Set( "g_flExposure", file is null ? Exposure : PeopleExposure );
 		material.Set( "g_vMaskSub", Of( surface.MaskSub ) );
 		material.Set( "g_vMaskTop", Of( surface.MaskTop ) );
 		material.Set( "g_vMaskShift", new Vector2( surface.MaskShift.X, surface.MaskShift.Y ) );
-		lock ( _materials ) _materials[surface.Key] = material;
+		lock ( _materials ) _materials[key] = material;
 		return material;
 	}
 
 	static Vector3 Of( Vec3 v ) => new( v.X, v.Y, v.Z );
 
 	readonly Dictionary<string, Material> _materials = new();
-
-	static Texture FlatNormal => s_flatNormal ??= Texture.Create( 1, 1, ImageFormat.RGBA8888 ).WithData( new byte[] { 128, 128, 255, 255 } ).Finish();
-	static Texture s_flatNormal;
 
 	/// <summary>One of Guerrilla's textures by the name a material gives it, or null.</summary>
 	public Texture LoadTexture( string name )
@@ -177,3 +325,6 @@ public class GuerrillaMount : GeoModMount
 		return GetByPath( path ) is null ? null : Texture.Load( path, false );
 	}
 }
+
+/// <summary>What a zone's ground and its cliffs are drawn with.</summary>
+public sealed record ZoneLook( TerrainMaterial Ground, List<TerrainMaterial> Cliffs );
