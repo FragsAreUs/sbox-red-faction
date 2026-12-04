@@ -10,7 +10,7 @@ namespace GeoMod.Guerrilla;
 /// Red Faction: Guerrilla (Steam Edition): the buildings that lie in its archives and the campaign map's containers, as models
 /// (mount://rfg/buildings/..., mount://rfg/rocks/...), its people (mount://rfg/characters/...) and vehicles (mount://rfg/vehicles/...), their textures (mount://rfg/textures/...) and the map's zones
 /// (mount://rfg/zones/...), ground with its grass and small rocks (mount://rfg/ground/..., mount://rfg/foliage/...), its sounds (mount://rfg/sounds/...),
-/// its weapons (mount://rfg/weapons/...) and the pictures of its screens (mount://rfg/pictures/...). mount://rfg/buildings.txt, zones.txt, sounds.txt, vehicles.txt and weapons.txt list them.
+/// its weapons (mount://rfg/weapons/...), every other mesh, item and landmark (see ModelMount.cs) and the pictures of its screens (mount://rfg/pictures/...). mount://rfg/buildings.txt, zones.txt, sounds.txt, vehicles.txt and weapons.txt list them.
 /// </summary>
 public partial class GuerrillaMount : CharacterMount
 {
@@ -26,10 +26,12 @@ public partial class GuerrillaMount : CharacterMount
 	readonly List<string> _textureFiles = new();
 
 	/// <summary>
-	/// The campaign map's files are in containers inside its two level archives, and so are people's, what they wear and how that swings, and vehicles'.
+	/// The campaign map's files are in containers inside its two level archives, and so are people's, what they wear and how that swings, vehicles', activities' and missions' places, effects and decals,
+	/// the screens' documents and pictures, the sky and a few buildings. (Multiplayer's and Wrecking Crew's maps aren't looked into.)
 	/// </summary>
 	protected override bool HasContainers( string archive ) =>
-		archive.StartsWith( "terr01_l" ) || archive is "humans.vpp_pc" or "items.vpp_pc" or "items_mp.vpp_pc" or "cloth_sim.vpp_pc" or "vehicles_r.vpp_pc";
+		archive.StartsWith( "terr01_l" ) || archive is "humans.vpp_pc" or "items.vpp_pc" or "items_mp.vpp_pc" or "cloth_sim.vpp_pc" or "vehicles_r.vpp_pc" or "activities.vpp_pc" or "missions.vpp_pc" or "effects.vpp_pc" or "decals.vpp_pc"
+			or "interface.vpp_pc" or "skybox.vpp_pc" or "chunks.vpp_pc";
 
 	public override bool IsGuerrilla => true;
 
@@ -100,9 +102,15 @@ public partial class GuerrillaMount : CharacterMount
 		}
 		int vehicles = AddVehicles( context );
 		AddWeapons( context, out int weapons );
+		var (models, packed) = AddModels( context );
+		int skeletons = AddAnimations( context );
+		var (tables, data) = DataFiles.Add( this, context );
+		_zoneNames = null;
+		foreach ( var file in FilesNamed( "", ".rfgzone_pc" ) ) context.Add( ResourceType.Text, $"zones/{BaseName( file )}.objects", new ZoneObjectsLoader( file ) );
+		foreach ( var file in FilesNamed( "", ".layer_pc" ) ) context.Add( ResourceType.Text, $"layers/{BaseName( file )}.objects", new ZoneObjectsLoader( file ) );
 		context.Add( ResourceType.Text, "zones.txt", new TextLoader( string.Join( '\n', _zones.OrderBy( x => x ) ) ) );
 
-		var counts = $"{_buildings.Count} buildings, {_rocks.Count} rocks, {_zones.Count} zones, {_subZones.Count} pieces of ground, {people} characters, {weapons} weapons, {vehicles} vehicles, {Sounds.Count} sounds, {_textureFiles.Count} textures in {read} archives; {failed} archives couldn't be read";
+		var counts = $"{_buildings.Count} buildings, {_rocks.Count} rocks, {_zones.Count} zones, {_subZones.Count} pieces of ground, {people} characters, {weapons} weapons, {vehicles} vehicles, {models} other models, {skeletons} skeletons, {tables} tables, {data} data files, {Sounds.Count} sounds, {_textureFiles.Count} + {packed} textures in {read} archives; {failed} archives couldn't be read";
 		context.Add( ResourceType.Text, "buildings.txt", new TextLoader( string.Join( '\n', _buildings.OrderBy( x => x ).Prepend( counts ) ) ) );
 		Log.Info( counts );
 
@@ -139,6 +147,11 @@ public partial class GuerrillaMount : CharacterMount
 	/// <summary>Its sounds, by their names in order.</summary>
 	public List<SoundCue> Sounds { get; } = new();
 	public List<SoundGroup> SoundGroups { get; } = new();
+
+	Dictionary<uint, string> _zoneNames;
+
+	/// <summary>The names of what is in zones.</summary>
+	public Dictionary<uint, string> ZoneNames => _zoneNames ??= ZoneObjects.Names( ReadTable( "rfg_zonex_format.txt" ) );
 
 	public string TableText( string name ) => ReadTable( name );
 

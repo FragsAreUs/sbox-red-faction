@@ -101,6 +101,13 @@ public sealed class HeldWeapon
 		_parts.Clear();
 	}
 
+	/// <summary>Not seen until it is put in a hand again.</summary>
+	public void Hide()
+	{
+		foreach ( var one in _made.Values )
+			if ( one.Renderer.IsValid() ) one.Renderer.Enabled = false;
+	}
+
 	/// <summary>Plays the weapon's own movement of a shot, if it has one.</summary>
 	public void Fire() => _ownAt = 0;
 

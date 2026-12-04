@@ -17,8 +17,8 @@ public class ArmageddonMount : CharacterMount
 	readonly List<string> _characters = new();
 	readonly List<string> _textureFiles = new();
 
-	/// <summary>The characters' files are in containers, and so is how their clothes swing.</summary>
-	protected override bool HasContainers( string archive ) => archive is "humans.vpp_pc" or "cloth_sim.vpp_pc";
+	/// <summary>The characters' files are in containers, and so are how their clothes swing and missions' places.</summary>
+	protected override bool HasContainers( string archive ) => archive is "humans.vpp_pc" or "cloth_sim.vpp_pc" or "missions.vpp_pc";
 
 	/// <summary>The game's tables of characters.</summary>
 	public CharacterTable Characters { get; private set; }
@@ -65,7 +65,8 @@ public class ArmageddonMount : CharacterMount
 			context.Add( ResourceType.Texture, $"textures/{BaseName( texture )}", new TextureLoader( texture ) );
 		foreach ( var texture in SharedTextures )
 			context.Add( ResourceType.Texture, $"textures/{texture}", new SharedTextureLoader( texture ) );
-		Log.Info( $"{shown} characters ({models} with their variants), {_textureFiles.Count + SharedTextures.Count()} textures in {read} archives; {failed} archives couldn't be read" );
+		var (tables, data) = DataFiles.Add( this, context );
+		Log.Info( $"{shown} characters ({models} with their variants), {tables} tables, {data} data files, {_textureFiles.Count + SharedTextures.Count()} textures in {read} archives; {failed} archives couldn't be read" );
 
 		IsMounted = true;
 		return Task.CompletedTask;

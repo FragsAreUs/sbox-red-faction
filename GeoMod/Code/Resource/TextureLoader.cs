@@ -39,6 +39,11 @@ public class TextureLoader : ResourceLoader<GeoModMount>
 
 	public static Texture Make( string name, TextureEntry entry, byte[] pixels, int levels )
 	{
+		if ( pixels is not null && TextureFile.IsNarrow( entry.Format ) )
+		{
+			pixels = TextureFile.Widened( pixels, entry.Format );
+			entry = entry with { Format = TextureEntry.Argb8888 };
+		}
 		ImageFormat? format = entry.Format switch
 		{
 			TextureEntry.Dxt1 => ImageFormat.DXT1,

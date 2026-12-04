@@ -9,6 +9,8 @@ public sealed partial class WorldBuilding
 	const float M = 39.37f;
 	/// <summary>How fast the drawing it needs is made, in milliseconds a frame.</summary>
 	const float Budget = 3;
+	/// <summary>How long what comes loose may take of a frame, in milliseconds.</summary>
+	const float BreakBudget = 4;
 
 	/// <summary>A shape's piece.</summary>
 	public readonly record struct Held( WorldBuilding Building, int Piece );
@@ -110,9 +112,14 @@ public sealed partial class WorldBuilding
 	readonly Dictionary<int, List<PhysicsShape>> _shapes = new();
 	readonly Dictionary<int, SceneObject> _groups = new(), _pieces = new();
 	readonly Dictionary<int, Model> _groupModels = new(), _pieceModels = new();
+	/// <summary>What is loaded but not drawn yet, out of sight: s&box makes a model's mesh over some frames once something is drawn with it, and nothing is there till then.</summary>
+	readonly Dictionary<Model, SceneObject> _ahead = new();
 	readonly List<(int Part, int Was)> _waiting = new();
 	bool _making, _removed;
 	public bool Prepared { get; private set; }
+
+	/// <summary>How far below the world it is out of sight; how long what was just loaded takes to be drawn, in seconds.</summary>
+	const float OutOfSight = 200000, MadeIn = 0.1f;
 
 	PieceFile File => Structure.File;
 
@@ -246,7 +253,17 @@ public sealed partial class WorldBuilding
 		}
 	}
 
-	Model Load( string part ) => Model.Load( $"{_path}/{part}.vmdl" ) is { IsError: false } model ? model : null;
+	Model Load( string part )
+	{
+		if ( Model.Load( $"{_path}/{part}.vmdl" ) is not { IsError: false } model ) return null;
+		if ( !_removed && !_ahead.ContainsKey( model ) )
+		{
+			var ahead = new SceneObject( Scene.SceneWorld, model, new Transform( Vector3.Down * OutOfSight ) );
+			ahead.Flags.CastShadows = false;
+			_ahead[model] = ahead;
+		}
+		return model;
+	}
 
 	bool HasModels( IEnumerable<int> pieces )
 	{
@@ -264,7 +281,15 @@ public sealed partial class WorldBuilding
 		return true;
 	}
 
-	SceneObject Draw( Model model, Transform place ) => model is null ? null : new SceneObject( Scene.SceneWorld, model, place );
+	SceneObject Draw( Model model, Transform place )
+	{
+		if ( model is null ) return null;
+		// A new one costs far more than one that is there
+		if ( !_ahead.Remove( model, out var drawn ) ) return new SceneObject( Scene.SceneWorld, model, place );
+		drawn.Transform = place;
+		drawn.Flags.CastShadows = true;
+		return drawn;
+	}
 
 	/// <summary>Draws it in its groups, and those with something missing in their pieces.</summary>
 	void DrawBroken()
@@ -292,7 +317,9 @@ public sealed partial class WorldBuilding
 	/// <summary>Sets loose what no longer leads to the ground.</summary>
 	public void Settle()
 	{
-		foreach ( var (part, was, pieces) in Structure.Settle() )
+		using var slow = Slow.Time( "settling" );
+		// The biggest first, as they don't all come loose in one frame
+		foreach ( var (part, was, pieces) in Structure.Settle().OrderByDescending( x => x.Pieces.Count ) )
 		{
 			_waiting.Add( (part, was) );
 			// What is loose but not there yet isn't in the way
@@ -307,6 +334,7 @@ public sealed partial class WorldBuilding
 	async Task MakeLoose()
 	{
 		_making = true;
+		var watch = Stopwatch.StartNew();
 		while ( _waiting.Count > 0 && !_removed )
 		{
 			var (part, was) = _waiting[0];
@@ -314,19 +342,36 @@ public sealed partial class WorldBuilding
 			if ( !HasModels( pieces ) )
 			{
 				await LoadModels( pieces.Select( x => File.Pieces[x].Group ) );
+				await GameTask.DelaySeconds( MadeIn );
 				if ( _removed ) return;
+				watch.Restart();
 				// It may have fallen apart further in the meantime
 				pieces = Structure.PiecesOf( part ).ToList();
 			}
 			_waiting.RemoveAt( 0 );
-			DrawBroken();
-			if ( pieces.Count > 0 ) MakeChunk( part, ChunkOf( was ), pieces );
+			using ( Slow.Time( "breaking" ) )
+			{
+				DrawBroken();
+				if ( pieces.Count > 0 ) MakeChunk( part, ChunkOf( was ), pieces );
+			}
+			if ( watch.Elapsed.TotalMilliseconds < BreakBudget ) continue;
+			// What else comes loose does in the frames after
+			await GameTask.DelaySeconds( 0.005f );
+			if ( _removed ) return;
+			watch.Restart();
 		}
 		_making = false;
 	}
 
+	/// <summary>From how many pieces that come off so many what they come off is held still for it.</summary>
+	const int ManyOff = 100000;
+
 	void MakeChunk( int part, Chunk from, List<int> pieces )
 	{
+		// Each shape that goes has what moves weighed anew, all of it
+		var moves = from?.Body is { } body0 && body0.IsValid() && body0.BodyType == PhysicsBodyType.Dynamic && (long)pieces.Count * from.Pieces.Count > ManyOff ? body0 : null;
+		var (was, turned, asleep) = moves is null ? default : (moves.Velocity, moves.AngularVelocity, moves.Sleeping);
+		if ( moves is not null ) moves.BodyType = PhysicsBodyType.Static;
 		foreach ( int n in pieces )
 		{
 			if ( _shapes.Remove( n, out var shapes ) )
@@ -339,6 +384,12 @@ public sealed partial class WorldBuilding
 			if ( !_groups.Remove( group, out var whole ) ) continue;
 			whole.Delete();
 			DrawPieces( group );
+		}
+		if ( moves is not null )
+		{
+			moves.BodyType = PhysicsBodyType.Dynamic;
+			(moves.Velocity, moves.AngularVelocity) = (was, turned);
+			if ( asleep ) moves.Sleeping = true;
 		}
 		var place = from?.Body is { } old && old.IsValid() ? old.Transform : Place;
 		if ( from is not null )
@@ -420,6 +471,7 @@ public sealed partial class WorldBuilding
 	/// <param name="place">Where the part is.</param>
 	void Shatter( int part, List<int> pieces, Transform place )
 	{
+		using var slow = Slow.Time( "glass" );
 		foreach ( int n in pieces )
 		{
 			var piece = File.Pieces[n];
@@ -465,7 +517,8 @@ public sealed partial class WorldBuilding
 			(chunk.Velocity, chunk.Spin, chunk.Middle) = (chunk.Body.Velocity, chunk.Body.AngularVelocity, chunk.Body.MassCenter);
 			Plough( chunk );
 		}
-		if ( Structure.Touched ) Test();
+		if ( Structure.Touched )
+			using ( Slow.Time( "carrying" ) ) Test();
 		Settle();
 	}
 
@@ -549,6 +602,8 @@ public sealed partial class WorldBuilding
 		Chunks.Clear();
 		foreach ( var shapes in _shapes.Values )
 			foreach ( var shape in shapes ) _held.Remove( shape );
+		foreach ( var ahead in _ahead.Values ) ahead.Delete();
+		_ahead.Clear();
 		foreach ( var drawn in _groups.Values ) drawn.Delete();
 		foreach ( var drawn in _pieces.Values ) drawn.Delete();
 		if ( _body.IsValid() ) _body.Remove();

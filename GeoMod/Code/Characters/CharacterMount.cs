@@ -31,6 +31,51 @@ public abstract class CharacterMount : GeoModMount
 
 	protected string ReadTable( string name ) => ReadFile( name ) is { } table ? Encoding.UTF8.GetString( table ) : null;
 
+	/// <summary>
+	/// Every skeleton as a model of bones to play any animation on (mount://&lt;game&gt;/rigs/..., see SkeletonLoader), and animations.txt: a line for each
+	/// skeleton (rig, its name, how many bones) and each animation (anim, its name, frames at 60 a second, bones it moves, bones of the skeleton it is
+	/// for, seconds to blend in and out, how far it moves the character in s&amp;box's inches: x, y, z); "error" and why where one can't be read.
+	/// </summary>
+	/// <returns>How many skeletons there are.</returns>
+	protected int AddAnimations( MountContext context )
+	{
+		var rigs = FilesNamed( "", ".rig_pc" );
+		foreach ( var rig in rigs ) context.Add( ResourceType.Model, $"rigs/{BaseName( rig )}", new SkeletonLoader( BaseName( rig ) ) );
+		context.Add( ResourceType.Text, "animations.txt", new ListingLoader( () => AnimationListing( rigs ) ) );
+		return rigs.Count;
+	}
+
+	string AnimationListing( List<string> rigs )
+	{
+		var lines = new List<string>();
+		static string N( float x ) => x.ToString( "R", System.Globalization.CultureInfo.InvariantCulture );
+		foreach ( var rig in rigs )
+		{
+			try
+			{
+				lines.Add( $"rig\t{BaseName( rig )}\t{new Rig( ReadFile( rig ) ).Bones.Count}" );
+			}
+			catch ( Exception e )
+			{
+				lines.Add( $"rig\t{BaseName( rig )}\terror\t{e.Message}" );
+			}
+		}
+		foreach ( var file in FilesNamed( "", ".anim_pc" ) )
+		{
+			try
+			{
+				var clip = new Animation( ReadFile( file ), IsGuerrilla );
+				var moved = Units.Point( clip.Movement );
+				lines.Add( $"anim\t{BaseName( file )}\t{clip.Frames}\t{clip.Tracks.Count}\t{clip.SkeletonBones}\t{N( clip.BlendIn )}\t{N( clip.BlendOut )}\t{N( moved.x )}\t{N( moved.y )}\t{N( moved.z )}" );
+			}
+			catch ( Exception e )
+			{
+				lines.Add( $"anim\t{BaseName( file )}\terror\t{e.Message}" );
+			}
+		}
+		return string.Join( '\n', lines );
+	}
+
 	/// <summary>Once the archives are read.</summary>
 	protected void ReadCharacters()
 	{
@@ -124,11 +169,20 @@ public abstract class CharacterMount : GeoModMount
 	/// <summary>The textures in every texture file: of those with one name, one of them.</summary>
 	Dictionary<string, PackedTexture> AllPacked()
 	{
-		if ( _all is not null ) return _all;
-		_all = new();
-		foreach ( var file in FilesNamed( "", ".cpeg_pc" ) ) AddTextures( _all, ArchiveOf( file ), file );
-		return _all;
+		lock ( _textures )
+		{
+			if ( _all is not null ) return _all;
+			var all = new Dictionary<string, PackedTexture>();
+			foreach ( var file in FilesNamed( "", ".cpeg_pc" ) ) AddTextures( all, ArchiveOf( file ), file );
+			return _all = all;
+		}
 	}
+
+	/// <summary>The names of all the textures in texture files.</summary>
+	protected IEnumerable<string> PackedNames => AllPacked().Keys;
+
+	/// <summary>One of the textures in texture files, or null.</summary>
+	public Texture TextureFromPacks( string name ) => AllPacked().TryGetValue( name, out var texture ) ? texture.Make( name, _made ) : null;
 
 	Dictionary<string, PackedTexture> _all;
 

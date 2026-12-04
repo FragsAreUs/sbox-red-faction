@@ -24,15 +24,31 @@ public sealed class Rig
 	{
 		int bones = Bytes.I32( file, 0x24 ), tags = Bytes.I32( file, 0x30 );
 		if ( bones is <= 0 or > 256 || tags is < 0 or > 4096 ) throw new InvalidDataException( $"a rig of {bones} bones" );
-		int at = 0x40 + 4 * bones, names = at + 36 * bones + 60 * tags;
+		// A word for each bone, then bones of 36 bytes; three test rigs no table names have no words, or bones of 32 bytes
+		foreach ( var (words, size) in new[] { (4, 36), (0, 36), (4, 32) } )
+			if ( Read( file, bones, tags, words, size ) ) return;
+		throw new InvalidDataException( "a rig laid out in no way known" );
+	}
+
+	bool Read( byte[] file, int bones, int tags, int words, int size )
+	{
+		Bones.Clear();
+		Tags.Clear();
+		int at = 0x40 + words * bones, names = at + size * bones + 60 * tags;
+		if ( names >= file.Length ) return false;
+		bool Named( int offset ) => offset >= 0 && names + offset < file.Length;
 		Vec3 V( int o ) => new( Bytes.F32( file, o ), Bytes.F32( file, o + 4 ), Bytes.F32( file, o + 8 ) );
-		for ( int i = 0; i < bones; i++, at += 36 )
+		for ( int i = 0; i < bones; i++, at += size )
 		{
 			int parent = Bytes.I32( file, at + 28 );
-			if ( parent >= i || parent < -1 ) throw new InvalidDataException( $"bone {i}'s parent is {parent}" );
+			if ( parent >= i || parent < -1 || !Named( Bytes.I32( file, at ) ) ) return false;
 			Bones.Add( new RigBone( Bytes.Name( file, names + Bytes.I32( file, at ) ), parent, -V( at + 4 ), V( at + 16 ) ) );
 		}
 		for ( int i = 0; i < tags; i++, at += 60 )
+		{
+			if ( !Named( Bytes.I32( file, at ) ) ) return false;
 			Tags.Add( new RigTag( Bytes.Name( file, names + Bytes.I32( file, at ) ), Bytes.I32( file, at + 52 ), V( at + 4 ), V( at + 16 ), V( at + 28 ), V( at + 40 ) ) );
+		}
+		return true;
 	}
 }

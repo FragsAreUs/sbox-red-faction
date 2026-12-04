@@ -45,6 +45,30 @@ public static class TextureFile
 		return turned;
 	}
 
+	/// <summary>Whether a format's pixels are 16 or 24 bits, which s&amp;box takes as 32: see <see cref="Widened"/>.</summary>
+	public static bool IsNarrow( int format ) => format is TextureEntry.Rgb565 or TextureEntry.Argb1555 or TextureEntry.Argb4444 or TextureEntry.Rgb888;
+
+	/// <summary>Pixels of 16 or 24 bits as 32: blue, green, red and alpha, a byte each, as <see cref="TextureEntry.Argb8888"/>'s are.</summary>
+	public static byte[] Widened( byte[] pixels, int format )
+	{
+		int size = format == TextureEntry.Rgb888 ? 3 : 2, many = pixels.Length / size;
+		var wide = new byte[many * 4];
+		static byte Of( int value, int bits ) => (byte)(value * 255 / ((1 << bits) - 1));
+		for ( int i = 0; i < many; i++ )
+		{
+			int p = i * size, v = size == 2 ? pixels[p] | pixels[p + 1] << 8 : 0;
+			var (b, g, r, a) = format switch
+			{
+				TextureEntry.Rgb565 => (Of( v & 31, 5 ), Of( v >> 5 & 63, 6 ), Of( v >> 11 & 31, 5 ), (byte)255),
+				TextureEntry.Argb1555 => (Of( v & 31, 5 ), Of( v >> 5 & 31, 5 ), Of( v >> 10 & 31, 5 ), (byte)(v >> 15 != 0 ? 255 : 0)),
+				TextureEntry.Argb4444 => (Of( v & 15, 4 ), Of( v >> 4 & 15, 4 ), Of( v >> 8 & 15, 4 ), Of( v >> 12 & 15, 4 )),
+				_ => (pixels[p], pixels[p + 1], pixels[p + 2], (byte)255),
+			};
+			(wide[i * 4], wide[i * 4 + 1], wide[i * 4 + 2], wide[i * 4 + 3]) = (b, g, r, a);
+		}
+		return wide;
+	}
+
 	/// <summary>The bytes of all of a texture's mip levels, or -1 for a format not known.</summary>
 	public static int SizeOf( int format, int width, int height, int levels )
 	{
@@ -57,6 +81,8 @@ public static class TextureFile
 				TextureEntry.Dxt1 => blocks * 8,
 				TextureEntry.Dxt3 or TextureEntry.Dxt5 => blocks * 16,
 				TextureEntry.Argb8888 => w * h * 4,
+				TextureEntry.Rgb565 or TextureEntry.Argb1555 or TextureEntry.Argb4444 => w * h * 2,
+				TextureEntry.Rgb888 => w * h * 3,
 				_ => -1,
 			};
 			if ( size < 0 ) return -1;
@@ -68,5 +94,5 @@ public static class TextureFile
 
 public readonly record struct TextureEntry( string Name, int Width, int Height, int Format, int Levels, int At, int Size )
 {
-	public const int Dxt1 = 400, Dxt3 = 401, Dxt5 = 402, Argb8888 = 407;
+	public const int Dxt1 = 400, Dxt3 = 401, Dxt5 = 402, Rgb565 = 403, Argb1555 = 404, Argb4444 = 405, Rgb888 = 406, Argb8888 = 407;
 }

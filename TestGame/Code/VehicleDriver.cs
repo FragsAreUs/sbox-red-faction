@@ -47,6 +47,9 @@ public sealed class VehicleDriver : Component
 	public GuerrillaVehicle Vehicle { get; private set; }
 	/// <summary>Whether he sits at the wheel.</summary>
 	public bool Drives => _doing == Steps.Drive;
+	/// <summary>Whether the key for it is for a vehicle now: he is at one, or near enough to get into it.</summary>
+	public bool Uses => _doing != Steps.None || CanAsk && Nearest() is not null;
+	bool CanAsk => _player.IsValid() && _player.Enabled && !_player.Flying && !_player.Waiting && _player.State == GuerrillaPlayer.States.Standard;
 
 	protected override void OnStart() => _player = GetComponent<GuerrillaPlayer>();
 
@@ -63,7 +66,7 @@ public sealed class VehicleDriver : Component
 		switch ( _doing )
 		{
 			case Steps.None:
-				if ( use && _player.Enabled && !_player.Flying && !_player.Waiting && _player.State == GuerrillaPlayer.States.Standard ) Ask();
+				if ( use && CanAsk ) Ask();
 				break;
 			case Steps.Walk: Walk( use, delta ); break;
 			case Steps.Drive:
@@ -85,13 +88,19 @@ public sealed class VehicleDriver : Component
 		if ( Vehicle.IsValid() && Vehicle.Driver == this ) Vehicle.Driver = null;
 	}
 
-	/// <summary>Goes to the nearest vehicle's nearest way in.</summary>
-	void Ask()
+	GuerrillaVehicle Nearest()
 	{
 		GuerrillaVehicle nearest = null;
 		float least = Near;
 		foreach ( var vehicle in Scene.GetAllComponents<GuerrillaVehicle>() )
 			if ( vehicle.Dynamics is not null && !vehicle.Driver.IsValid() && vehicle.Distance( WorldPosition ) is var away && away < least ) (nearest, least) = (vehicle, away);
+		return nearest;
+	}
+
+	/// <summary>Goes to the nearest vehicle's nearest way in.</summary>
+	void Ask()
+	{
+		var nearest = Nearest();
 		if ( nearest is null || nearest.Data.Values.Text( "vehicle_interaction" ) is not { } name || !nearest.Data.Of.Interactions.TryGetValue( name.ToLowerInvariant(), out var row ) ) return;
 
 		Vehicle = nearest;
@@ -139,6 +148,7 @@ public sealed class VehicleDriver : Component
 		}
 		_player.Stick = null;
 		_player.Enabled = false;
+		if ( GetComponent<PlayerWeapons>() is { } weapons ) weapons.Away = true;
 		foreach ( var mixed in GetComponents<MixedAnimation>() ) mixed.Enabled = mixed == _mixed;
 		_walking ??= GetComponent<GuerrillaCamera>();
 		_switched = false;
@@ -368,6 +378,7 @@ public sealed class VehicleDriver : Component
 			if ( _doing == Steps.Drive && Vehicle.IsValid() ) WorldPosition += Vector3.Up * 2 * M;
 			WorldRotation = Rotation.FromYaw( WorldRotation.Yaw() );
 			_player.Enabled = true;
+			if ( GetComponent<PlayerWeapons>() is { } weapons ) weapons.Away = false;
 		}
 		_player.Stick = null;
 		_doing = Steps.None;

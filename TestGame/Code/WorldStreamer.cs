@@ -505,6 +505,8 @@ public sealed class WorldStreamer : Component
 
 	void UpdateBuildings( Vector3 at )
 	{
+		Slow.Tell();
+		using var slow = Slow.Time( "buildings" );
 		GlassShards.Update( Time.Delta );
 		WorldBuilding next = null;
 		float nearest = PrepareWithin * 39.37f, hold = SolidWithin * 1.3f * 39.37f, free = SolidWithin * 0.7f * 39.37f;
@@ -642,5 +644,6 @@ public sealed class WorldStreamer : Component
 	{
 		foreach ( var zone in _zones.Values.ToList() ) Unload( zone );
 		foreach ( var far in _far.Values ) far?.Delete();
+		GlassShards.Clear();
 	}
 }

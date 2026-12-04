@@ -24,7 +24,7 @@ sealed class GameFiles
 				var archive = new Archive( () => File.OpenRead( path ) );
 				Add( archive );
 				string name = Path.GetFileName( path ).ToLowerInvariant();
-				if ( !name.StartsWith( "terr01_l" ) && name is not ("humans.vpp_pc" or "items.vpp_pc" or "items_mp.vpp_pc" or "cloth_sim.vpp_pc" or "vehicles_r.vpp_pc") && !(Remastered && name == "chunks.vpp_pc") ) continue;
+				if ( !name.StartsWith( "terr01_l" ) && name is not ("humans.vpp_pc" or "items.vpp_pc" or "items_mp.vpp_pc" or "cloth_sim.vpp_pc" or "activities.vpp_pc" or "missions.vpp_pc" or "effects.vpp_pc" or "decals.vpp_pc" or "vehicles_r.vpp_pc" or "interface.vpp_pc" or "skybox.vpp_pc" or "chunks.vpp_pc") ) continue;
 				foreach ( var container in archive.Files.Where( f => f.Name.EndsWith( ".str2_pc", StringComparison.OrdinalIgnoreCase ) ) ) Add( archive.Container( container ) );
 			}
 			catch ( Exception e ) { Failed.Add( $"{Path.GetFileName( path )}: {e.Message}" ); }
@@ -70,6 +70,20 @@ static class Kinds
 		long vertices = 0, triangles = 0, rocks = 0, far = 0, heights = 0, layers = 0, patches = 0, maps = 0, roads = 0, things = 0, drawn = 0, lost = 0, effects = 0;
 		double height = 0;
 		var ground = new SortedSet<string>();
+		int rows = 0;
+		Each( ".xtbl", () => $": {rows} different elements", k => rows += System.Xml.Linq.XDocument.Parse( game.Text( k )!.TrimStart( (char)0xFEFF ) ).Descendants().Select( x => x.Name ).Distinct().Count() );
+		int places2 = 0, nameless = 0;
+		var names = ZoneObjects.Names( game.Text( "rfg_zonex_format.txt" ) ?? "" );
+		var hashes = new Dictionary<string, int>();
+		void Objects( string k, bool layer )
+		{
+			var text = ZoneObjects.Listing( Get( k ), layer, names, out int many, out int unknown );
+			places2 += many; nameless += unknown;
+			foreach ( System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches( text, "(?m)^\\t?#[0-9a-f]{8}" ) ) hashes[m.Value] = hashes.GetValueOrDefault( m.Value ) + 1;
+		}
+		Each( ".layer_pc", () => $": {places2} things, {nameless} names not known", k => Objects( k, true ) );
+		places2 = nameless = 0;
+		Each( ".rfgzone_pc", () => $": {places2} things, {nameless} names not known: {string.Join( " ", hashes.OrderByDescending( x => x.Value ).Take( 12 ).Select( x => x.Key.Trim() + "x" + x.Value ) )}", k => Objects( k, false ) );
 		Each( ".cstch_pc", () => $": {vertices} vertices", k => vertices += new ChunkFile( Get( k ), Get( k.Replace( ".cstch", ".gstch" ) ) ).Positions.Length );
 		Each( ".cterrain_pc", () => $": {rocks} rocks, {far} triangles far off, {heights} with heights (middle {height / Math.Max( heights, 1 ):F3} m), {layers} layers of undergrowth in {patches} patches, {maps} with what they are made of ({string.Join( ", ", ground )})", k =>
 		{
@@ -111,10 +125,36 @@ static class Kinds
 		}
 		Each( ".ccmesh_pc", () => $": {vertices} vertices, {triangles} triangles", Character );
 		Each( ".csmesh_pc", () => $": with those {vertices} vertices, {triangles} triangles", k => { Character( k ); CharacterFile.ReadTags( Get( k ) ); } );
+		vertices = triangles = 0;
+		Each( ".clandmark_pc", () => $": {vertices} vertices, {triangles} triangles", k =>
+		{
+			var landmark = new LandmarkFile( Get( k ), Get( k.Replace( ".cland", ".gland" ) ) );
+			vertices += landmark.Positions.Length;
+			triangles += landmark.Triangles.Count / 3;
+			if ( landmark.Positions.Any( x => !float.IsFinite( x.Y ) || x.Y < -200 || x.Y > 600 || x.X < -1 || x.X > 512 ) ) throw new InvalidDataException( "places out of the zone" );
+			if ( !game.Has( Base( k ) + "_lm_d.cvbm_pc" ) ) throw new InvalidDataException( "no colour map" );
+		} );
+		int packed = 0;
+		var packedNames = new HashSet<string>();
+		foreach ( var k in game.Named( ".cpeg_pc" ) )
+			foreach ( var t in TextureFile.Read( Get( k ) ) )
+			{
+				var n = t.Name.ToLowerInvariant().Trim();
+				if ( n.EndsWith( ".tga" ) ) n = n[..^4];
+				if ( packedNames.Add( n.Trim() ) && !game.Has( n.Trim() + ".cvbm_pc" ) ) packed++;
+			}
+		Console.WriteLine( $"packed textures: {packedNames.Count} names, {packed} not files of their own" );
 		Each( ".mat_pc", null, k => GameMaterial.ReadFile( Get( k ) ) );
 		Each( ".rig_pc", null, k => _ = new Rig( Get( k ) ) );
 		Each( ".anim_pc", null, k => _ = new Animation( Get( k ), true ) );
 		Each( ".sim_pc", null, k => _ = new ClothFile( Get( k ), true ) );
+		int targets = 0, moves = 0;
+		Each( ".morph_pc", () => $": {targets} targets moving {moves} vertices", k =>
+		{
+			var morph = new MorphFile( Get( k ) );
+			targets += morph.Targets.Count;
+			moves += morph.Targets.Sum( x => x.Moves.Count );
+		} );
 		vertices = triangles = 0;
 		int parts = 0, hulls = 0, lights = 0, tracks = 0;
 		var models = new HashSet<string>();

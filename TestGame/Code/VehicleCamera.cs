@@ -92,7 +92,7 @@ public sealed class VehicleCamera
 		var ahead = _vehicle.WorldRotation.Forward.WithZ( 0 );
 		if ( ahead.Length < 0.1f ) return;
 		float vehicle = MathF.Atan2( ahead.y, ahead.x ).RadianToDegree();
-		float way = (vehicle - _heading).NormalizeDegrees().DegreeToRadian() - _steered;
+		float way = MathX.DeltaDegrees( _heading, vehicle ).DegreeToRadian() - _steered;
 		float step = (1 - Held) * 0.5f * way * speed * delta * 0.5f;
 		if ( MathF.Abs( step ) > MathF.Abs( way ) ) step = way;
 		_heading = (_heading + step.RadianToDegree()).NormalizeDegrees();

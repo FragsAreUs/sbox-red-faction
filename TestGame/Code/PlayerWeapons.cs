@@ -109,6 +109,23 @@ public sealed partial class PlayerWeapons : Component
 		if ( this.IsValid() && Slots.FirstOrDefault( x => x.Data.Name == name ) is { } slot ) Equip( slot );
 	}
 
+	/// <summary>Whether he has them away, as in a vehicle.</summary>
+	public bool Away
+	{
+		get => _away;
+		set
+		{
+			if ( value && !_away )
+			{
+				EndReload( false );
+				StopLoop();
+				foreach ( var slot in Slots ) slot.Model.Hide();
+			}
+			_away = value;
+		}
+	}
+	bool _away;
+
 	void Drop( Slot slot )
 	{
 		if ( slot == Current )

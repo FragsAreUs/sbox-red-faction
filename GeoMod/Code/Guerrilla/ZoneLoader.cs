@@ -129,3 +129,13 @@ public sealed class Ground
 		return ground;
 	}
 }
+
+/// <summary>A zone's or a layer's objects, see <see cref="ZoneObjects.Listing"/>.</summary>
+public class ZoneObjectsLoader : ResourceLoader<GuerrillaMount>
+{
+	readonly string _file;
+
+	public ZoneObjectsLoader( string file ) => _file = file;
+
+	protected override object Load() => ZoneObjects.Listing( Host.ReadFile( _file ), _file.EndsWith( ".layer_pc" ), Host.ZoneNames, out _, out _ );
+}

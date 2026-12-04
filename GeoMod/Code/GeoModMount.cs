@@ -45,8 +45,11 @@ public abstract class GeoModMount : BaseGameMount
 			_used.Clear();
 		}
 		int read = 0, failed = 0;
-		foreach ( var file in _files.FindFile( Archives, "*.vpp_pc" ).OrderBy( x => x ) )
+		var all = _files.FindFile( Archives, "*.vpp_pc" ).OrderBy( x => x ).ToList();
+		var stems = all.Select( Stem ).ToHashSet();
+		foreach ( var file in all )
 		{
+			if ( IsOtherLanguage( Stem( file ), stems ) ) continue;
 			try
 			{
 				var path = $"{Archives}/{file}";
@@ -67,6 +70,13 @@ public abstract class GeoModMount : BaseGameMount
 			big.Key.Want( big.Select( x => x.File.Name.ToLowerInvariant() ).ToHashSet() );
 		return (read, failed);
 	}
+
+	static readonly string[] s_languages = { "_fr", "_de", "_es", "_it", "_ru", "_pl", "_cz" };
+
+	static string Stem( string file ) => file.ToLowerInvariant().Replace( ".vpp_pc", "" );
+
+	/// <summary>Whether an archive has the same files as another in another language: the one without a language is English.</summary>
+	static bool IsOtherLanguage( string stem, HashSet<string> all ) => s_languages.Any( x => stem.EndsWith( x ) && all.Contains( stem[..^x.Length] ) );
 
 	void Index( Archive archive )
 	{

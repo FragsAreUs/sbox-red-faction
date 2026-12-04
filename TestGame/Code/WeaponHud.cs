@@ -39,7 +39,7 @@ public sealed class WeaponHud : Component
 
 	protected override void OnUpdate()
 	{
-		if ( !Weapons.IsValid() || Weapons.Current is not { } slot || !Scene.Camera.IsValid() ) return;
+		if ( !Weapons.IsValid() || Weapons.Away || Weapons.Current is not { } slot || !Scene.Camera.IsValid() ) return;
 		var hud = Scene.Camera.Hud;
 		float scale = Screen.Height / 720, width = Screen.Width, height = Screen.Height;
 		var data = slot.Data;

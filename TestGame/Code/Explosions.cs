@@ -92,9 +92,10 @@ public sealed class Explosions : GameObjectSystem<Explosions>
 		if ( kind.Duration > -1 ) _cutters.Add( new Cutter { From = one } );
 		else
 		{
-			WorldDamage.Explode( world, one.Place.Position, kind );
+			using ( Slow.Time( "explosion" ) ) WorldDamage.Explode( world, one.Place.Position, kind );
 			WorldDamage.Push( Scene, one.Place.Position, kind, one.Owner );
 		}
+		using var slow = Slow.Time( "effects" );
 		var effects = Scene.GetSystem<EffectSystem>();
 		if ( one.Material is not null && kind.MaterialEffects.TryGetValue( one.Material, out var its ) ) effects?.Run( its, one.Place );
 		foreach ( var effect in kind.Effects ) effects?.Run( effect, one.Place );
@@ -113,7 +114,7 @@ public sealed class Explosions : GameObjectSystem<Explosions>
 			WorldDamage.Push( Scene, at, kind, cutter.From.Owner );
 		}
 		float grown = kind.Duration > 0 ? ((cutter.Time - kind.Delay) / kind.Duration).Clamp( 0, 1 ) : 1;
-		WorldDamage.Cut( world, at, kind, kind.Radius * grown );
+		using ( Slow.Time( "explosion" ) ) WorldDamage.Cut( world, at, kind, kind.Radius * grown );
 		if ( grown >= 1 ) _cutters.Remove( cutter );
 	}
 

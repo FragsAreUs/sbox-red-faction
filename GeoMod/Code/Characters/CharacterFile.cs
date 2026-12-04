@@ -173,27 +173,15 @@ public sealed class CharacterFile
 		return tags;
 	}
 
-	/// <summary>
-	/// Gives one of Guerrilla's heads a face (.morph_pc, version 2, Re-Mars-tered's 3, format 1: what its first target moves).
-	/// </summary>
-	/// <remarks>
-	/// 0x0C targets; 0x14 one each, 36 bytes: name, vertices, the most a position moves, the most a normal bends. Then, from a multiple of 16, 12 bytes
-	/// a vertex: how far it moves (3 × int16, of 32,767 of the most), which it is, how its normal bends (3 bytes, 127: not at all).
-	/// </remarks>
+	/// <summary>Gives one of Guerrilla's heads a face: what the first target of its morph (.morph_pc) moves.</summary>
 	public void Shape( byte[] morph )
 	{
-		const int header = 0x14, targetSize = 0x24, moveSize = 12;
-		if ( Bytes.U32( morph, 0 ) != 0x0BADBEEF || Bytes.I32( morph, 4 ) is not (2 or 3) || Bytes.I32( morph, 8 ) != 1 ) throw new InvalidDataException( "not a morph (version 2 or 3, format 1)" );
-		int targets = Count( Bytes.I32( morph, 0x0C ), 1024 ), moves = targets > 0 ? Count( Bytes.I32( morph, header + 4 ), 1_000_000 ) : 0;
-		Vec3 V( int o ) => new( Bytes.F32( morph, o ), Bytes.F32( morph, o + 4 ), Bytes.F32( morph, o + 8 ) );
-		Vec3 most = V( header + 8 ), bend = V( header + 20 );
-		int at = Bytes.Align( header + targetSize * targets, 16 );
-		for ( int i = 0; i < moves; i++, at += moveSize )
+		var file = new MorphFile( morph );
+		if ( file.Targets.Count == 0 ) return;
+		foreach ( var (v, moved, bent) in file.Targets[0].Moves )
 		{
-			int v = Bytes.U16( morph, at + 6 );
 			if ( v >= Positions.Length ) throw new InvalidDataException( $"a morph moves vertex {v} of {Positions.Length}" );
-			Positions[v] += new Vec3( Bytes.I16( morph, at ), Bytes.I16( morph, at + 2 ), Bytes.I16( morph, at + 4 ) ) / 32767f * most;
-			var bent = new Vec3( Bytes.U8( morph, at + 8 ) - 127, Bytes.U8( morph, at + 9 ) - 127, Bytes.U8( morph, at + 10 ) - 127 ) * bend / 127.5f;
+			Positions[v] += moved;
 			Normals[v] = Vec3.Normalize( Normals[v] + bent );
 			var tangent = Tangents[v] - Normals[v] * Vec3.Dot( Normals[v], Tangents[v] );
 			if ( tangent.LengthSquared() > 1e-8f ) Tangents[v] = Vec3.Normalize( tangent );
@@ -249,4 +237,41 @@ public sealed class CharacterFile
 	}
 
 	static int Count( int value, int most ) => value >= 0 && value <= most ? value : throw new InvalidDataException( $"a count of {value}" );
+}
+
+/// <summary>
+/// The shapes a head's mesh can be changed to (.morph_pc, version 2, Re-Mars-tered's 3, format 1): base_head's 40 for faces made at random, the
+/// named heads' one, their own face.
+/// </summary>
+/// <remarks>
+/// 0x0C targets; 0x14 one each, 36 bytes: its name's hash, how many vertices it moves, the most a position moves, the most a normal bends. Then, from
+/// a multiple of 16, each target's moves one after another, 12 bytes each: how far (3 × int16, of 32,767 of the most), which vertex, how its normal
+/// bends (3 bytes, 127: not at all).
+/// </remarks>
+public sealed class MorphFile
+{
+	public sealed record Target( uint Name, List<(int Vertex, Vec3 Moved, Vec3 Bent)> Moves );
+
+	public List<Target> Targets { get; } = new();
+
+	public MorphFile( byte[] morph )
+	{
+		const int header = 0x14, targetSize = 0x24, moveSize = 12;
+		if ( Bytes.U32( morph, 0 ) != 0x0BADBEEF || Bytes.I32( morph, 4 ) is not (2 or 3) || Bytes.I32( morph, 8 ) != 1 ) throw new InvalidDataException( "not a morph (version 2 or 3, format 1)" );
+		int targets = Bytes.I32( morph, 0x0C );
+		if ( targets is < 0 or > 1024 ) throw new InvalidDataException( $"{targets} targets" );
+		Vec3 V( int o ) => new( Bytes.F32( morph, o ), Bytes.F32( morph, o + 4 ), Bytes.F32( morph, o + 8 ) );
+		int at = Bytes.Align( header + targetSize * targets, 16 );
+		for ( int t = 0; t < targets; t++ )
+		{
+			int own = header + t * targetSize, moves = Bytes.I32( morph, own + 4 );
+			if ( moves < 0 || at + moves * moveSize > morph.Length ) throw new InvalidDataException( $"target {t} moves {moves} vertices past the file's end" );
+			Vec3 most = V( own + 8 ), bend = V( own + 20 );
+			var list = new List<(int, Vec3, Vec3)>( moves );
+			for ( int i = 0; i < moves; i++, at += moveSize )
+				list.Add( (Bytes.U16( morph, at + 6 ), new Vec3( Bytes.I16( morph, at ), Bytes.I16( morph, at + 2 ), Bytes.I16( morph, at + 4 ) ) / 32767f * most,
+					new Vec3( Bytes.U8( morph, at + 8 ) - 127, Bytes.U8( morph, at + 9 ) - 127, Bytes.U8( morph, at + 10 ) - 127 ) * bend / 127.5f) );
+			Targets.Add( new Target( Bytes.U32( morph, own ), list ) );
+		}
+	}
 }

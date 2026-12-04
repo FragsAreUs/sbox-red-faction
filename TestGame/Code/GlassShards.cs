@@ -34,6 +34,12 @@ public sealed class GlassShards
 		public Vector3 Centre, Velocity, Axis;
 		/// <summary>Degrees a second.</summary>
 		public float Turn;
+		/// <summary>Where it flies from since when; how far it is then.</summary>
+		public Vector3 From, At;
+		public float Since;
+		/// <summary>It lies somewhere, turned like this.</summary>
+		public bool Lies;
+		public Rotation Lying;
 		/// <summary>It goes with the one before it.</summary>
 		public bool Joined;
 	}
@@ -46,8 +52,11 @@ public sealed class GlassShards
 	Vector3 _normal, _across, _up;
 	Vector2 _least, _most;
 	float _thick, _depth, _time;
-	Mesh _mesh;
-	SceneObject _drawn;
+	int _next;
+	Scene _scene;
+	GpuBuffer<Vertex> _buffer;
+	GpuBuffer<int> _indices;
+	SceneCustomObject _drawn;
 
 	GlassShards( Vector3 centre ) => _centre = centre;
 
@@ -66,6 +75,7 @@ public sealed class GlassShards
 		made.Cut( pane, (at - place.Position) / M );
 		if ( made._shards.Count == 0 ) return;
 		made.Push( (at - place.Position) / M, push );
+		made._scene = scene;
 		made.Draw( scene, material );
 		s_all.Add( made );
 	}
@@ -269,30 +279,83 @@ public sealed class GlassShards
 				Triangle( side + 1, side + 2, side + 3 );
 			}
 		}
-		_mesh = new Mesh( material );
-		_mesh.CreateVertexBuffer<Vertex>( _vertices.Count, _vertices );
-		_mesh.CreateIndexBuffer( indices.Count, indices );
-		_mesh.Bounds = BBox.FromPositionAndSize( Vector3.Zero, 200 * M );
-		var model = Model.Builder.AddMesh( _mesh ).Create();
-		_drawn = new SceneObject( scene.SceneWorld, model, new Transform( _centre ) );
-		_drawn.Flags.CastShadows = false;
+		// Not a Mesh: s&box's new renderer takes no notice of what is set in one later
+		_buffer = new GpuBuffer<Vertex>( _vertices.Count, GpuBuffer.UsageFlags.Vertex );
+		_buffer.SetData( _vertices );
+		_indices = new GpuBuffer<int>( indices.Count, GpuBuffer.UsageFlags.Index );
+		_indices.SetData( indices );
+		_drawn = new SceneCustomObject( scene.SceneWorld ) { Bounds = BBox.FromPositionAndSize( _centre, 200 * M ) };
+		_drawn.RenderOverride = _ =>
+		{
+			if ( _buffer.IsValid() ) Graphics.Draw( _buffer, _indices, material );
+		};
 	}
 
 	/// <summary>A shard's vertices: its front, its back and three sides.</summary>
 	const int Each = 18;
 
+	static float Flown( float time ) => (MathF.Pow( Damping, time ) - 1) / MathF.Log( Damping );
+
+	/// <summary>How far from where it was in the pane a shard has got.</summary>
+	Vector3 Moved( in Shard shard )
+	{
+		if ( shard.Lies ) return shard.From;
+		float time = _time - shard.Since;
+		return shard.From + shard.Velocity * Flown( time ) + Vector3.Down * Gravity * 0.5f * time * time;
+	}
+
+	/// <summary>The shards come down on what is under them, and don't go through walls. A third of them are looked at each time: that Guerrilla's fall through
+	/// is this game's one change to its glass.</summary>
+	void Land()
+	{
+		_next = (_next + 1) % 3;
+		for ( int n = 0; n < _shards.Count; n++ )
+		{
+			var shard = _shards[n];
+			if ( shard.Lies ) continue;
+			if ( shard.Joined && n > 0 )
+			{
+				var before = _shards[n - 1];
+				(shard.From, shard.At, shard.Since, shard.Velocity, shard.Lies, shard.Lying) = (before.From, before.At, before.Since, before.Velocity, before.Lies, before.Lying);
+				_shards[n] = shard;
+				continue;
+			}
+			if ( n % 3 != _next ) continue;
+			var to = Moved( shard );
+			var from = _centre + (shard.Centre + shard.At) * M;
+			var hit = _scene.Trace.Ray( from, _centre + (shard.Centre + to) * M ).IgnoreDynamic().WithoutTags( "player" ).Run();
+			shard.At = to;
+			if ( hit.Hit && !hit.StartedSolid )
+			{
+				shard.From = shard.At = (hit.HitPosition - _centre) / M + hit.Normal * (_thick / 2 + 0.005f) - shard.Centre;
+				shard.Since = _time;
+				shard.Lies = hit.Normal.z > 0.6f;
+				if ( shard.Lies ) shard.Lying = Flat( hit.Normal );
+				else shard.Velocity = Vector3.Reflect( shard.Velocity, hit.Normal ) * 0.1f;
+			}
+			_shards[n] = shard;
+		}
+	}
+
+	/// <summary>The turn from how the pane was to how something lies.</summary>
+	Rotation Flat( Vector3 up )
+	{
+		var normal = _normal.Dot( up ) < 0 ? -_normal : _normal;
+		var axis = Vector3.Cross( normal, up );
+		return axis.Length < 1e-4f ? Rotation.Identity : Rotation.FromAxis( axis.Normal, MathF.Acos( normal.Dot( up ).Clamp( -1, 1 ) ).RadianToDegree() );
+	}
+
 	/// <summary>Sets the vertices for where the shards have got to.</summary>
 	void Place()
 	{
 		_vertices.Clear();
-		float flown = (MathF.Pow( Damping, _time ) - 1) / MathF.Log( Damping );
-		var fallen = Vector3.Down * Gravity * 0.5f * _time * _time;
+		float flown = Flown( _time );
 		var size = Vector2.Max( _most - _least, new Vector2( 0.01f ) );
 		foreach ( var shard in _shards )
 		{
 			// About a way through its middle from the pane's
-			var turn = Rotation.FromAxis( shard.Axis, shard.Turn * flown );
-			var moved = shard.Velocity * flown + fallen;
+			var turn = shard.Lies ? shard.Lying : Rotation.FromAxis( shard.Axis, shard.Turn * flown );
+			var middle = shard.Centre + Moved( shard );
 			void Add( Vector2 corner, float depth, Vector3 normal, Vector3 along )
 			{
 				var uv = (corner - _least) / size;
@@ -300,7 +363,7 @@ public sealed class GlassShards
 				var tangent = turn * along;
 				_vertices.Add( new Vertex
 				{
-					Position = (turn * (OffPane( corner ) + _normal * (_depth + depth)) + moved) * M,
+					Position = _centre + (middle + turn * (OffPane( corner ) + _normal * (_depth + depth) - shard.Centre)) * M,
 					Normal = turn * normal,
 					Tangent = new Vector4( tangent.x, tangent.y, tangent.z, 1 ),
 					Uv0 = uv,
@@ -331,6 +394,20 @@ public sealed class GlassShards
 		}
 	}
 
+	/// <summary>Takes them all away: what is static would keep their scene.</summary>
+	public static void Clear()
+	{
+		foreach ( var one in s_all ) one.Remove();
+		s_all.Clear();
+	}
+
+	void Remove()
+	{
+		if ( _drawn.IsValid() ) _drawn.Delete();
+		_buffer.Dispose();
+		_indices.Dispose();
+	}
+
 	/// <summary>Moves them all on.</summary>
 	public static void Update( float delta )
 	{
@@ -340,11 +417,12 @@ public sealed class GlassShards
 			one._time += delta;
 			if ( one._time < Lasts && one._drawn.IsValid() )
 			{
+				one.Land();
 				one.Place();
-				one._mesh.SetVertexBufferData( one._vertices );
+				one._buffer.SetData( one._vertices );
 				continue;
 			}
-			if ( one._drawn.IsValid() ) one._drawn.Delete();
+			one.Remove();
 			s_all.RemoveAt( n );
 		}
 	}

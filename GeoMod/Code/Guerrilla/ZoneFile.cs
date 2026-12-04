@@ -90,7 +90,8 @@ public static class ZoneFile
 		return list;
 	}
 
-	static int Objects( byte[] zone ) => 24 + Bytes.I32( zone, 12 ) * 4 + ((Bytes.U32( zone, 20 ) & 1) == 0 ? RelationTable : 0);
+	/// <summary>Where a zone's objects begin.</summary>
+	internal static int Objects( byte[] zone ) => 24 + Bytes.I32( zone, 12 ) * 4 + ((Bytes.U32( zone, 20 ) & 1) == 0 ? RelationTable : 0);
 
 	/// <summary>The wind of a zone that has none of its own, in miles an hour.</summary>
 	public const float LeastWind = 75, MostWind = 85;
