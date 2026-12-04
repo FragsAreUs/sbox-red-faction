@@ -48,7 +48,7 @@ public sealed partial class WorldBuilding
 	/// <summary>A heap's pieces are looked over every so many frames: a piece that starts to move is still for that long at most.</summary>
 	const int HeapLook = 4;
 	/// <summary>How long a heap's new model is drawn out of sight before it takes over, in seconds.</summary>
-	const float HeapWarm = 1;
+	const float HeapWarm = 2;
 
 	async Task LoadMeshes()
 	{
@@ -166,10 +166,11 @@ public sealed partial class WorldBuilding
 	bool Kept( int piece, SceneObject drawn, Transform at ) =>
 		_pieces.TryGetValue( piece, out var now ) && now == drawn && drawn.IsValid() && Same( drawn.Transform, at );
 
-	/// <summary>Within about a centimetre and half a degree: closer than the eye tells, and further than a piece at rest jitters.</summary>
+	/// <summary>Within about 5 cm and 2 degrees: what a piece at rest creeps when something nudges it awake for a moment; in rubble the
+	/// eye doesn't tell it, and each heap made again costs.</summary>
 	static bool Same( Transform a, Transform b ) =>
-		(a.Position - b.Position).LengthSquared < 0.25f && (a.Rotation.Forward - b.Rotation.Forward).LengthSquared < 1e-4f
-		&& (a.Rotation.Up - b.Rotation.Up).LengthSquared < 1e-4f && a.Scale == b.Scale;
+		(a.Position - b.Position).LengthSquared < 4 && (a.Rotation.Forward - b.Rotation.Forward).LengthSquared < 0.0012f
+		&& (a.Rotation.Up - b.Rotation.Up).LengthSquared < 0.0012f && a.Scale == b.Scale;
 
 	/// <summary>Makes a heap again: without what left it, with what joins it.</summary>
 	void Make( (int, int, int) cell, Heap heap, List<int> joining )
