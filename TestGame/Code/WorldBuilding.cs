@@ -238,7 +238,8 @@ public sealed partial class WorldBuilding
 		}
 		for ( int n = 0; n < File.Groups.Count && !_removed; n++ )
 		{
-			if ( !_groupModels.ContainsKey( n ) ) _groupModels[n] = Load( $"group_{_uid}_{n}" );
+			if ( !_groupModels.ContainsKey( n ) )
+				using ( Slow.Time( "building models" ) ) _groupModels[n] = Load( $"group_{_uid}_{n}" );
 			await Pause();
 		}
 		foreach ( int group in wanted )
@@ -247,7 +248,8 @@ public sealed partial class WorldBuilding
 			var (first, count) = File.Groups[group];
 			for ( int n = first; n < first + count && !_removed; n++ )
 			{
-				if ( File.Pieces[n].Drawn && !_pieceModels.ContainsKey( n ) ) _pieceModels[n] = Load( $"piece_{_uid}_{n}" );
+				if ( File.Pieces[n].Drawn && !_pieceModels.ContainsKey( n ) )
+					using ( Slow.Time( "piece models" ) ) _pieceModels[n] = Load( $"piece_{_uid}_{n}" );
 				await Pause();
 			}
 		}

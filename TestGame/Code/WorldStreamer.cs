@@ -46,6 +46,8 @@ public sealed class WorldStreamer : Component
 		public readonly Dictionary<int, SceneObject> Drawn = new();
 		public readonly Dictionary<int, GameObject> Loose = new();
 		public readonly SceneObject[] Ground = new SceneObject[9];
+		/// <summary>When one of its ninths was last drawn anew.</summary>
+		public float GroundChanged = float.MinValue;
 		public readonly bool[] Detailed = new bool[9];
 		public readonly Model[] Detail = new Model[9];
 		public readonly bool[] Asked = new bool[9];
@@ -67,6 +69,8 @@ public sealed class WorldStreamer : Component
 	readonly Dictionary<string, Model> _models = new();
 	/// <summary>The whole map's ground as seen from afar: a zone's is hidden while its own is loaded.</summary>
 	readonly Dictionary<string, SceneObject> _far = new();
+	/// <summary>The zones' landmarks (8, the tallest things seen from afar), shown and hidden with their zone's far ground.</summary>
+	readonly Dictionary<string, SceneObject> _landmarks = new();
 	List<(string Name, Vector3 Corner)> _map;
 	BaseGameMount _mount;
 	int _reading;
@@ -91,6 +95,7 @@ public sealed class WorldStreamer : Component
 
 	protected override void OnUpdate()
 	{
+		Slow.Tell();
 		if ( _map is null ) return;
 		var at = Where;
 		var watch = Stopwatch.StartNew();
@@ -99,18 +104,24 @@ public sealed class WorldStreamer : Component
 		{
 			float away = DistanceTo( corner, at ) / 39.37f;
 			if ( away < LoadWithin && !_zones.ContainsKey( name ) ) _ = Load( _zones[name] = new Zone { Name = name, Loading = true } );
-			else if ( away > KeepWithin && _zones.TryGetValue( name, out var zone ) && !zone.Loading ) Unload( zone );
+			else if ( away > KeepWithin && _zones.TryGetValue( name, out var zone ) && !zone.Loading )
+				using ( Slow.Time( "unloading" ) ) Unload( zone );
 		}
 
 		foreach ( var zone in _zones.Values.Where( x => x.Ready ).OrderBy( x => DistanceTo( x.Data.Corner, at ) ).ToList() )
 		{
-			if ( !DrawGround( zone, at, watch ) ) break;
-			if ( !DrawThings( zone, watch ) ) break;
-			if ( !MakeSolid( zone, at, watch ) ) break;
-			if ( !MakeLoose( zone, at, watch ) ) break;
+			bool on;
+			using ( Slow.Time( "ground" ) ) on = DrawGround( zone, at, watch );
+			if ( !on ) break;
+			using ( Slow.Time( "things" ) ) on = DrawThings( zone, watch );
+			if ( !on ) break;
+			using ( Slow.Time( "solid" ) ) on = MakeSolid( zone, at, watch );
+			if ( !on ) break;
+			using ( Slow.Time( "loose" ) ) on = MakeLoose( zone, at, watch );
+			if ( !on ) break;
 		}
 		UpdateBuildings( at );
-		DrawFar( at, watch );
+		using ( Slow.Time( "far" ) ) DrawFar( at, watch );
 		ThingsDrawn = _zones.Values.Sum( x => x.Drawn.Count );
 	}
 
@@ -129,6 +140,7 @@ public sealed class WorldStreamer : Component
 			await GameTask.MainThread();
 			if ( !this.IsValid() ) return;
 			var at = Where;
+			using var slow = Slow.Time( "zone order" );
 			// The nearest first
 			zone.Order = Enumerable.Range( 0, zone.Data.Things.Count ).OrderBy( x => zone.Data.Things[x].Place.Position.DistanceSquared( at ) ).ToList();
 			zone.Ready = true;
@@ -174,13 +186,16 @@ public sealed class WorldStreamer : Component
 				if ( !zone.Asked[n] ) _ = ReadGround( zone, n );
 				detailed = false;
 			}
-			if ( zone.Ground[n] is null || zone.Detailed[n] != detailed )
+			var farPath = $"mount://{Edition.Ident}/zones/{zone.Name}.vmdl/far_{index}.vmdl";
+			if ( (zone.Ground[n] is null || zone.Detailed[n] != detailed) && (detailed || BuiltAhead( farPath, zone.Name )) )
 				Make( $"{zone.Name} ground {n}", () =>
 				{
-					var model = detailed ? zone.Detail[index] : Model.Load( $"mount://{Edition.Ident}/zones/{zone.Name}.vmdl/far_{index}.vmdl" );
-					zone.Ground[index]?.Delete();
+					var model = detailed ? zone.Detail[index] : Model.Load( farPath );
+					var old = zone.Ground[index];
 					zone.Ground[index] = new SceneObject( Scene.SceneWorld, model, new Transform( zone.Data.Corner ) );
 					zone.Detailed[index] = detailed;
+					zone.GroundChanged = Time.Now;
+					if ( old is not null ) _ = DeleteLater( old );
 				} );
 			if ( zone.Bodies[n] is null && away < SolidWithin && zone.Detail[n]?.Physics is { } physics )
 				Make( $"{zone.Name} ground {n} collision", () =>
@@ -214,6 +229,7 @@ public sealed class WorldStreamer : Component
 		if ( loader is null ) return;
 		var model = await Model.LoadAsync( loader.Path );
 		if ( !this.IsValid() || !_zones.ContainsValue( zone ) || model is null || model.IsError || model.MeshCount == 0 || zone.Growth[number] is not null ) return;
+		using var slow = Slow.Time( "undergrowth" );
 		Make( $"{zone.Name} undergrowth {number}", () =>
 		{
 			zone.Growth[number] = new SceneObject( Scene.SceneWorld, model, new Transform( zone.Data.Corner ) );
@@ -231,22 +247,71 @@ public sealed class WorldStreamer : Component
 		else Failed++;
 	}
 
+	/// <summary>
+	/// How long, in seconds, what a new piece of ground takes the place of stays: a model made at run time draws nothing until
+	/// its mesh is on the GPU, a few frames after something first draws it, and the sky showed through meanwhile.
+	/// </summary>
+	const float ShowFor = 1;
+
+	static async Task DeleteLater( SceneObject old )
+	{
+		await GameTask.DelaySeconds( ShowFor );
+		if ( old.IsValid() ) old.Delete();
+	}
+
+	readonly HashSet<string> _built = new(), _building = new();
+
+	/// <summary>
+	/// Has a far ground's model made on another thread, its material first here (materials can only be made on the main
+	/// thread), so that loading it after takes no time: doing all of it here took 35-75 ms a zone. A few at once. True once
+	/// it is, or once it failed there: it is then made here, as before.
+	/// </summary>
+	bool BuiltAhead( string path, string zone )
+	{
+		if ( _built.Contains( path ) ) return true;
+		if ( _building.Contains( path ) || _building.Count >= 4 ) return false;
+		_building.Add( path );
+		if ( _mount is GeoMod.Guerrilla.GuerrillaMount guerrilla )
+			using ( Slow.Time( "far material" ) ) guerrilla.FarGroundMaterial( zone );
+		_ = BuildAhead( path );
+		return false;
+	}
+
+	async Task BuildAhead( string path )
+	{
+		var loader = _mount.GetByPath( path );
+		try
+		{
+			if ( loader is not null ) await GameTask.RunInThreadAsync( async () => { await loader.GetOrCreate(); } );
+		}
+		catch ( Exception e ) { Log.Warning( $"{path}: {e.Message}" ); }
+		await GameTask.MainThread();
+		_building.Remove( path );
+		_built.Add( path );
+	}
+
+	float _hullsAt = float.MinValue;
+	double _hullsSpent;
+
 	/// <summary>The rest of the map, nearest first.</summary>
 	void DrawFar( Vector3 at, Stopwatch watch )
 	{
 		foreach ( var (name, corner) in _map.OrderBy( x => DistanceTo( x.Corner, at ) ) )
 		{
-			bool hidden = _zones.TryGetValue( name, out var zone ) && zone.Ready && zone.Ground.All( x => x is not null );
+			bool hidden = _zones.TryGetValue( name, out var zone ) && zone.Ready && zone.Ground.All( x => x is not null ) && Time.Now - zone.GroundChanged > ShowFor;
 			if ( _far.TryGetValue( name, out var far ) )
 			{
 				if ( far is not null ) far.RenderingEnabled = !hidden;
+				if ( _landmarks.GetValueOrDefault( name ) is { } landmark ) landmark.RenderingEnabled = !hidden;
 				continue;
 			}
-			if ( hidden || watch.Elapsed.TotalMilliseconds > Budget ) continue;
+			if ( hidden || watch.Elapsed.TotalMilliseconds > Budget || !BuiltAhead( $"mount://{Edition.Ident}/zones/{name}.vmdl", name ) ) continue;
 			Make( name + " far", () =>
 			{
 				var model = Model.Load( $"mount://{Edition.Ident}/zones/{name}.vmdl" );
 				_far[name] = model is null || model.IsError ? null : new SceneObject( Scene.SceneWorld, model, new Transform( corner ) );
+				if ( _mount.GetByPath( $"mount://{Edition.Ident}/landmarks/{name}.vmdl" ) is not null && Model.Load( $"mount://{Edition.Ident}/landmarks/{name}.vmdl" ) is { IsError: false } landmark )
+					_landmarks[name] = new SceneObject( Scene.SceneWorld, landmark, new Transform( corner ) );
 			} );
 		}
 	}
@@ -444,6 +509,7 @@ public sealed class WorldStreamer : Component
 		catch ( Exception e ) { Log.Warning( $"{thing.Name}: {e.Message}" ); }
 		await GameTask.MainThread();
 		if ( !this.IsValid() || !_zones.ContainsValue( zone ) ) return;
+		var slow = Slow.Time( "solidify" );
 		var body = NewBody( thing.Place );
 		if ( !_structures.TryGetValue( (zone.Name, index), out var structure ) ) structure = new Structure( file ?? PieceFile.None, box => OnGround( box.Transform( thing.Place ) ) );
 		var building = new WorldBuilding( Scene, structure, thing.Name, thing.Uid, thing.Place, body, _held )
@@ -457,12 +523,17 @@ public sealed class WorldStreamer : Component
 				if ( zone.Drawn.Remove( index, out var whole ) ) whole.Delete();
 			}
 		};
+		slow.Dispose();
 		// A few hundred hulls a frame
 		for ( int n = 0; file is not null && n < file.Pieces.Count; n++ )
 		{
+			// All buildings becoming solid share the frame's time: each of 100 at once had its own before
+			if ( _hullsAt != Time.Now ) (_hullsAt, _hullsSpent) = (Time.Now, 0);
 			var watch = Stopwatch.StartNew();
-			for ( ; n < file.Pieces.Count && watch.Elapsed.TotalMilliseconds < Budget / 2; n++ )
-				building.AddShapes( n );
+			using ( Slow.Time( "hulls" ) )
+				for ( ; n < file.Pieces.Count && _hullsSpent + watch.Elapsed.TotalMilliseconds < Budget / 2; n++ )
+					building.AddShapes( n );
+			_hullsSpent += watch.Elapsed.TotalMilliseconds;
 			n--;
 			Note( watch.Elapsed.TotalMilliseconds, thing.Name + " hulls" );
 			if ( n + 1 < file.Pieces.Count ) await GameTask.DelaySeconds( 0.005f );
@@ -505,7 +576,6 @@ public sealed class WorldStreamer : Component
 
 	void UpdateBuildings( Vector3 at )
 	{
-		Slow.Tell();
 		using var slow = Slow.Time( "buildings" );
 		GlassShards.Update( Time.Delta );
 		WorldBuilding next = null;
@@ -644,6 +714,7 @@ public sealed class WorldStreamer : Component
 	{
 		foreach ( var zone in _zones.Values.ToList() ) Unload( zone );
 		foreach ( var far in _far.Values ) far?.Delete();
+		foreach ( var landmark in _landmarks.Values ) landmark?.Delete();
 		GlassShards.Clear();
 	}
 }

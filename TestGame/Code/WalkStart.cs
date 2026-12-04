@@ -35,12 +35,8 @@ public static class WalkStart
 			var made = new GameObject( true, "world" );
 			made.Tags.Add( "rfgtest" );
 			world = made.AddComponent<WorldStreamer>();
-			foreach ( var sun in scene.GetAllComponents<DirectionalLight>() )
-			{
-				sun.LightColor = new Color( 1f, 0.9f, 0.78f ) * 4f;
-				sun.SkyColor = new Color( 0.7f, 0.75f, 0.8f );
-				sun.WorldRotation = Rotation.From( 40, 35, 0 );
-			}
+			// The sun, the sky and the haze, from Guerrilla's time of day
+			made.AddComponent<WorldLook>();
 		}
 		var body = new GameObject( true, "player" );
 		body.Tags.Add( "rfgtest" );

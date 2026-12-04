@@ -322,6 +322,7 @@ public partial class GuerrillaMount : CharacterMount
 		material.Set( "g_flKind", (float)(int)kind );
 		material.Set( "g_flExposure", Exposure );
 		material.Set( "g_tBlend", LoadTexture( zone + "_alpha00" ) ?? Texture.Black );
+		material.Set( "g_flBlendSwapped", BlendMapsSwapped ? 1f : 0f );
 		material.Set( "g_tFar", LoadTexture( zone + "comb" ) ?? Texture.White );
 		for ( int k = 0; k < 4; k++ )
 		{
@@ -355,9 +356,18 @@ public partial class GuerrillaMount : CharacterMount
 			var lie = from.Constant( $"Terrain_layer{k}_scale_offset" );
 			material.Set( $"g_vLie{k}", new Vector4( lie.X, lie.Y, lie.Z + x / ZoneGrid.Size, lie.W + z / ZoneGrid.Size ) );
 		}
-		material.Set( "g_vShine", Of( from.Constant( "Terrain_layer_spec_alpha" ) ) );
+		material.Set( "g_vShine", GroundShines ? Of( from.Constant( "Terrain_layer_spec_alpha" ) ) : Vector4.Zero );
 		material.Set( "g_vShinePower", Of( from.Constant( "Terrain_layer_spec_power" ) ) );
 	}
+
+	/// <summary>
+	/// Whether the ground shines as the Steam Edition's rl_terrain_height_mesh_t: each layer's texture alpha × its
+	/// Terrain_layer_spec_alpha, to the power of Terrain_layer_spec_power.
+	/// </summary>
+	protected virtual bool GroundShines => true;
+
+	/// <summary>Whether the zones' blend maps (&lt;zone&gt;_alpha00) keep their red and blue the other way round from the Steam Edition's.</summary>
+	protected virtual bool BlendMapsSwapped => false;
 
 	/// <summary>A cliff's one or two textures, each projected from two sides: where along the texture a place in the world is (rows 0 and 2 of each).</summary>
 	void SetCliff( Material material, string zone, TerrainMaterial cliff )

@@ -31,7 +31,9 @@ public static class Slow
 	{
 		double took = s_frame.Elapsed.TotalMilliseconds;
 		s_frame.Restart();
-		if ( On && took >= From ) Log.Info( $"slow frame: {took:0} ms; {string.Join( ", ", s_spent.Where( x => x.Value.Time >= 0.1 ).Select( x => $"{x.Key} {x.Value.Time:0.0} ({x.Value.Times})" ) )}" );
+		// What none of the timings cover: the engine's own work, garbage collection, and what isn't timed yet
+		double rest = Math.Max( 0, took - s_spent.Values.Sum( x => x.Time ) );
+		if ( On && took >= From ) Log.Info( $"slow frame: {took:0} ms; {string.Join( ", ", s_spent.Where( x => x.Value.Time >= 0.1 ).Select( x => $"{x.Key} {x.Value.Time:0.0} ({x.Value.Times})" ) )}; untimed {rest:0}" );
 		s_spent.Clear();
 	}
 }
