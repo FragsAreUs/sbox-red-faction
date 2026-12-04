@@ -6,19 +6,23 @@ namespace GeoMod.Guerrilla;
 
 /// <summary>
 /// One of Guerrilla's destructible object files (.cchk_pc, version 55, Re-Mars-tered's 56, with its .gchk_pc of vertices and
-/// indices): buildings and props. Positions are Guerrilla's: metres, x right, y up, z forward.
+/// indices): buildings and props; or one of Armageddon's (version 62), whose stitch pieces (.cstch_pc) are the same. Positions are
+/// Guerrilla's: metres, x right, y up, z forward.
 /// </summary>
 /// <remarks>
 /// Header: 0x14 + 0x200 where the general objects end, 0x1C and 0x20 where the collision is and its size, 0x28 where the
 /// destruction data is, 0x158 general objects, 0x180 script points, 0x18C object ids. At 0x200 the mesh block
 /// (version 6); then the texture names and materials; general objects; destruction data; collision; object ids.
 /// Version 56 has room for 8 bytes where 55 has for pointers of 4, so the header and the general objects are longer (<see cref="Layout"/>).
+/// Armageddon's version 62 is laid out as 55, but its mesh block is version 9 (<see cref="ModelMesh"/>), its materials' textures start at +0x24,
+/// its general objects are 100 bytes and its object ids 808. Its stitch pieces are files as a whole, whose second submesh is a copy of the first
+/// for far away.
 /// </remarks>
 public sealed class ChunkFile
 {
 	const uint Magic = 0xB0CEEFA5;
 	const int SubmeshSize = 44, BlockSize = 20, PieceSize = 64, PieceDataSize = 12, LinkSize = 16, GroupSize = 60;
-	const int ScriptPointSize = 116, IdSize = 520;
+	const int ScriptPointSize = 116;
 	const int Unbreakable = 0x20;
 
 	/// <summary>Where things are that aren't at the same place in both versions.</summary>
@@ -26,13 +30,19 @@ public sealed class ChunkFile
 	/// <param name="General">How many general objects there are, then script points, then object ids.</param>
 	/// <param name="GeneralSize">A general object's bytes, and GeneralBox where its box is in it; the rest follows that.</param>
 	/// <param name="Pointer">A pointer's bytes.</param>
-	readonly record struct Layout( int Mesh, int General, int ScriptPoints, int Ids, int GeneralSize, int GeneralBox, int Pointer );
+	/// <param name="IdSize">An object id's bytes.</param>
+	/// <param name="Textures">Where a material's textures start in it.</param>
+	readonly record struct Layout( int Mesh, int General, int ScriptPoints, int Ids, int GeneralSize, int GeneralBox, int Pointer, int IdSize, int Textures );
 
 	static readonly Dictionary<int, Layout> s_layouts = new()
 	{
-		[55] = new( 0x200, 0x158, 0x180, 0x18C, 88, 4, 4 ),
-		[56] = new( 0x2C0, 0x164, 0x1AC, 0x1C0, 96, 8, 8 ),
+		[55] = new( 0x200, 0x158, 0x180, 0x18C, 88, 4, 4, 520, 0x20 ),
+		[56] = new( 0x2C0, 0x164, 0x1AC, 0x1C0, 96, 8, 8, 520, 0x20 ),
+		[62] = new( 0x200, 0x158, 0x180, 0x18C, 100, 4, 4, 808, 0x24 ),
 	};
+
+	/// <summary>Whether it is Armageddon's.</summary>
+	public bool IsArmageddon { get; }
 
 	readonly Layout _layout;
 
@@ -78,7 +88,9 @@ public sealed class ChunkFile
 		_c = file;
 		if ( I( 0 ) != unchecked((int)Magic) || !s_layouts.TryGetValue( I( 4 ), out _layout ) ) throw new InvalidDataException( $"not a destructible object of version {string.Join( " or ", s_layouts.Keys )}" );
 		if ( I( 0x10 ) != _layout.Mesh ) throw new InvalidDataException( $"the mesh block isn't at 0x{_layout.Mesh:X}" );
-		ReadMesh( buffers );
+		IsArmageddon = I( 4 ) == 62;
+		if ( IsArmageddon ) ReadArmageddonMesh( buffers );
+		else ReadMesh( buffers );
 		ReadMaterials();
 		ReadObjects();
 	}
@@ -157,6 +169,19 @@ public sealed class ChunkFile
 		_at = m + I( m + 8 );
 	}
 
+	/// <summary>Armageddon's mesh block, brought to the shape Guerrilla's is read to.</summary>
+	void ReadArmageddonMesh( byte[] g )
+	{
+		var mesh = new ModelMesh( _c, _layout.Mesh, g );
+		Positions = mesh.Positions;
+		Normals = mesh.Normals;
+		Tangents = mesh.Tangents;
+		TangentSigns = mesh.TangentSigns;
+		(Uvs, Uvs2, Uvs3) = (mesh.Uvs[0], mesh.Uvs[1], mesh.Uvs[2]);
+		foreach ( var parts in mesh.Submeshes ) Submeshes.Add( new Submesh( parts.Select( x => new MeshPart( x.Material, x.Triangles ) ).ToList() ) );
+		_at = _layout.Mesh + mesh.Size;
+	}
+
 	void ReadMaterials()
 	{
 		int names = Bytes.Align( _at, 16 ), namesSize = I( names );
@@ -170,12 +195,12 @@ public sealed class ChunkFile
 			var material = new GameMaterial { Shader = Bytes.U32( _c, _at + 0x04 ), Flags = Bytes.U32( _c, _at + 0x0C ) };
 			for ( int t = 0; t < textures; t++ )
 			{
-				int e = _at + 0x20 + t * 12;
+				int e = _at + _layout.Textures + t * 12;
 				var name = Bytes.Name( _c, names + 4 + I( e ) );
 				if ( name.EndsWith( ".tga", StringComparison.OrdinalIgnoreCase ) ) name = name.Substring( 0, name.Length - 4 );
 				if ( !name.Equals( "missing", StringComparison.OrdinalIgnoreCase ) ) material.Textures.TryAdd( Bytes.U32( _c, e + 4 ), name );
 			}
-			int hashes = _at + 0x20 + textures * 12, values = _at + Bytes.Align( 0x20 + textures * 12 + constants * 4, 16 );
+			int hashes = _at + _layout.Textures + textures * 12, values = _at + Bytes.Align( _layout.Textures + textures * 12 + constants * 4, 16 );
 			for ( int n = 0; n < constants; n++ )
 				material.Constants[Bytes.U32( _c, hashes + n * 4 )] = V( values + n * 16 );
 			Materials.Add( material );
@@ -212,12 +237,13 @@ public sealed class ChunkFile
 		int idCount = Count( I( _layout.Ids ), 10_000 );
 		for ( int k = 0; k < idCount; k++ )
 		{
-			int id = ids + k * IdSize, number = I( id + 28 );
+			int id = ids + k * _layout.IdSize, number = I( id + 28 );
 			bool breaks = I( id + 32 ) != 0;
 			if ( number < 0 )
 			{
-				// The file as a whole, as rocks are: all its submeshes (a cap's second one is the rest of it, to the ground's hole)
-				if ( Submeshes.Count > 0 ) Objects.Add( new ChunkObject( Bytes.U32( _c, id ), Bytes.Name( _c, id + 4, 24 ), false, number, Submeshes.Select( ( _, i ) => new PlacedSubmesh( i, Vec3.Zero, Vec3.UnitX, Vec3.UnitY, Vec3.UnitZ ) ).ToList() ) );
+				// The file as a whole, as rocks are: all its submeshes (a cap's second one is the rest of it, to the ground's hole); Armageddon's
+				// first only, its second being the same for far away
+				if ( Submeshes.Count > 0 ) Objects.Add( new ChunkObject( Bytes.U32( _c, id ), Bytes.Name( _c, id + 4, 24 ), false, number, Submeshes.Take( IsArmageddon ? 1 : Submeshes.Count ).Select( ( _, i ) => new PlacedSubmesh( i, Vec3.Zero, Vec3.UnitX, Vec3.UnitY, Vec3.UnitZ ) ).ToList() ) );
 				continue;
 			}
 			var from = breaks ? breakable : general;

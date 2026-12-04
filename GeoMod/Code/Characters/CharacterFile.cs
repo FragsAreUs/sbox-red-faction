@@ -5,14 +5,14 @@ using Vec3 = System.Numerics.Vector3;
 namespace GeoMod.Characters;
 
 /// <summary>
-/// A character's mesh (.ccmesh_pc with its .gcmesh_pc), each vertex moved by up to four of its skeleton's bones. Also one of Guerrilla's meshes that
-/// doesn't bend (.csmesh_pc with its .gsmesh_pc), as the caps and hair its people wear: all of its first bone.
+/// A character's mesh (.ccmesh_pc with its .gcmesh_pc), each vertex moved by up to four of its skeleton's bones. Also a mesh that doesn't bend
+/// (.csmesh_pc with its .gsmesh_pc), as the caps and hair Guerrilla's people wear or Armageddon's ammunition and props: all of its first bone.
 /// </summary>
 /// <remarks>
 /// Header: 0x08 the mesh block, 0x10 a list of materials and 0x14 how many, 0x18 the texture names. A vertex: position, normal (+12), tangent (+16),
 /// weights (+20), bones (+24), UVs last.
 /// Armageddon (mesh block version 9): 0x1C detail levels, 0x20 each's first submesh, 0x24 how many submeshes it has, 0x28 a byte for each submesh: which
-/// part of the character it is. Mesh block: +0x14 submeshes, their table, vertices; +0x20 vertex size, format, UV sets; +0x3C vertices, indices,
+/// part of the character it is; a .csmesh_pc (version 6) has its tags at 0x28 instead, as Guerrilla's. Mesh block: +0x14 submeshes, their table, vertices; +0x20 vertex size, format, UV sets; +0x3C vertices, indices,
 /// where they are; +0x48 index size, topology, blocks; +0x4C the bone palettes' size, +0x54 how many, +0x5C the palettes, then each's size and start.
 /// Guerrilla (4 and 6): 0x1C detail levels, 0x20 each's submesh; 0x24 of a .csmesh_pc: its tags. Mesh block: +0x10 submeshes, their table, vertices;
 /// +0x1C vertex size, format, UV sets; +0x20 vertices, indices, where they are; +0x2C index size, topology, blocks. The vertices' bones are the
@@ -41,7 +41,7 @@ public sealed class CharacterFile
 	/// <summary>Whether a mesh file is Re-Mars-tered's, whose headers are longer: version 5 of a .csmesh_pc, 4 of a .ccmesh_pc. Armageddon's mesh blocks tell theirs.</summary>
 	static bool IsRemastered( byte[] c ) => Bytes.I32( c, Bytes.I32( c, 0x08 ) ) != 9 && Bytes.I32( c, 4 ) == (Bytes.U32( c, 0 ) == RigidMagic ? 5 : 4);
 
-	/// <param name="rig">Its skeleton. Only Armageddon's meshes need one.</param>
+	/// <param name="rig">Its skeleton. Only Armageddon's meshes that bend need one; without it they are as they are at rest, all of their first bone.</param>
 	public CharacterFile( byte[] c, byte[] g, Rig rig )
 	{
 		int m = Bytes.I32( c, 0x08 ), version = Bytes.I32( c, m );
@@ -66,7 +66,7 @@ public sealed class CharacterFile
 		if ( Bytes.I32( c, guerrilla ? blockAt + blocks * 20 : m + Bytes.I32( c, m + 8 ) - 4 ) != Bytes.I32( c, m + 4 ) )
 			throw new InvalidDataException( "the mesh block doesn't end with its checksum" );
 		bool bends = format == 3, tangents = size >= 20 + uvSets * 4;
-		if ( !bends && !(guerrilla && format is 0 or 2) || size < (bends ? 28 : 16) + uvSets * 4 ) throw new InvalidDataException( $"vertex format {format}, {size} bytes: not a character's" );
+		if ( !bends && format is not (0 or 2) || size < (bends ? 28 : 16) + uvSets * 4 ) throw new InvalidDataException( $"vertex format {format}, {size} bytes: not a mesh's" );
 
 		Positions = new Vec3[vertices];
 		Normals = new Vec3[vertices];
@@ -103,7 +103,7 @@ public sealed class CharacterFile
 			}
 		}
 
-		var palettes = guerrilla ? null : ReadPalettes( c, m );
+		var palettes = guerrilla || !bends || rig is null ? null : ReadPalettes( c, m );
 		int next = 0;
 		var done = new bool[vertices];
 		for ( int s = 0; s < submeshes; s++ )
@@ -130,7 +130,7 @@ public sealed class CharacterFile
 					triangles.Add( z );
 				}
 				parts.Add( new Part( Bytes.U16( c, r ), triangles ) );
-				if ( !guerrilla ) UsePalette( triangles.Distinct().ToList(), palettes, numbers, rig, done );
+				if ( palettes is not null ) UsePalette( triangles.Distinct().ToList(), palettes, numbers, rig, done );
 			}
 			Submeshes.Add( parts );
 		}
@@ -162,11 +162,12 @@ public sealed class CharacterFile
 		return new() { all };
 	}
 
-	/// <summary>The places on one of Guerrilla's meshes that doesn't bend, for where it is worn: by their names' hashes.</summary>
+	/// <summary>The places on a mesh that doesn't bend, for where it is worn or something goes on it: by their names' hashes.</summary>
 	public static Dictionary<uint, RigTag> ReadTags( byte[] c )
 	{
 		var tags = new Dictionary<uint, RigTag>();
-		int at = Bytes.I32( c, MeshBuffers.HeaderAt( 5, IsRemastered( c ) ) ), count = Count( Bytes.I32( c, at ), 1024 );
+		bool armageddon = Bytes.I32( c, Bytes.I32( c, 0x08 ) ) == 9;
+		int at = Bytes.I32( c, armageddon ? 0x28 : MeshBuffers.HeaderAt( 5, IsRemastered( c ) ) ), count = Count( Bytes.I32( c, at ), 1024 );
 		Vec3 V( int o ) => new( Bytes.F32( c, o ), Bytes.F32( c, o + 4 ), Bytes.F32( c, o + 8 ) );
 		for ( int i = 0, t = at + 4; i < count; i++, t += 52 )
 			tags.TryAdd( Bytes.U32( c, t ), new RigTag( "", 0, V( t + 4 ), V( t + 16 ), V( t + 28 ), V( t + 40 ) ) );
@@ -188,14 +189,15 @@ public sealed class CharacterFile
 		}
 	}
 
-	/// <summary>The submeshes of the most detailed level in a .ccmesh_pc, and which part of the character each is.</summary>
+	/// <summary>The submeshes of the most detailed level in one of Armageddon's mesh files, and which part of the character each is (0 in a .csmesh_pc).</summary>
 	public static List<(int Submesh, int Part)> ReadParts( byte[] c )
 	{
 		int submeshes = Bytes.I32( c, Bytes.I32( c, 0x08 ) + 0x14 );
 		if ( Bytes.I32( c, 0x1C ) < 1 ) throw new InvalidDataException( "no detail levels" );
 		int first = Bytes.I32( c, Bytes.I32( c, 0x20 ) ), count = Bytes.I32( c, Bytes.I32( c, 0x24 ) ), ids = Bytes.I32( c, 0x28 );
 		if ( first < 0 || count < 0 || first + count > submeshes ) throw new InvalidDataException( $"submeshes {first} and {count} more, of {submeshes}" );
-		return Enumerable.Range( first, count ).Select( s => (s, (int)Bytes.U8( c, ids + s )) ).ToList();
+		bool rigid = Bytes.U32( c, 0 ) == RigidMagic;
+		return Enumerable.Range( first, count ).Select( s => (s, rigid ? 0 : (int)Bytes.U8( c, ids + s )) ).ToList();
 	}
 
 	/// <summary>

@@ -42,7 +42,7 @@ public sealed record VehiclePart( string Name, VehiclePartType Type, int Parent,
 public enum VehiclePartType
 {
 	Other, Misc, FrontWheel, RearWheel, AxleWheel3, AxleWheel4, TreadWheelGround, TreadWheelIdler, TreadSegment, TrackSpline, Door, SteeringWheel, ExhaustPipe, Spotlight,
-	DownThruster, Turret, SwingArm, SteeringJoint, WheelHub, WheelCollision, WheelBumpers, ChassisCollision, Wing, Light
+	DownThruster, Turret, SwingArm, SteeringJoint, WheelHub, WheelCollision, WheelBumpers, ChassisCollision, Wing, Light, Piston
 }
 
 /// <summary>
@@ -55,6 +55,10 @@ public enum VehiclePartType
 /// the width of one of their links, 0x9C; 0xF8, 0xFC, 0x100), how many parts (0xA4; 0x10C), which follow (0xA8; 0x110), 240 bytes each (296): type,
 /// flags (0x0C), parent (0x10), rotation (0x1C; 0x20), position (0x40; 0x44), name (0x4C; 0x50), submesh (0x74; 0x78), tags (0x78; 0x80), lights
 /// (0x80; 0x98), hinge (0x88; 0xA8), collision shape (0xB4; 0xE0).
+/// Armageddon's version 30: the mesh block (0x24, version 9: <see cref="ModelMesh"/>), the list of materials (0x2C), how many (0x30), the texture names
+/// (0x34), the chassis' submesh (0x40), how many parts (0x144), which follow, 264 bytes each: type (as Guerrilla's), parent (0x10), rotation (0x1C),
+/// position (0x40), name (0x4C, cut off by a control letter), submesh (0xCC).
+/// Its lights, tracks, tags and collision aren't read.
 /// </remarks>
 public sealed class VehicleFile
 {
@@ -81,6 +85,11 @@ public sealed class VehicleFile
 	/// <summary>The chassis' collision shape.</summary>
 	public int Shape { get; }
 
+	/// <summary>Whether it is Armageddon's.</summary>
+	public bool IsArmageddon { get; }
+
+	const int ArmageddonVersion = 30, ArmageddonParts = 0x148, ArmageddonPartSize = 0x108;
+
 	readonly byte[] _c;
 	readonly bool _remastered;
 
@@ -91,6 +100,20 @@ public sealed class VehicleFile
 	public VehicleFile( byte[] c, byte[] g )
 	{
 		_c = c;
+		if ( I( 0 ) == ArmageddonVersion )
+		{
+			IsArmageddon = true;
+			var mesh = new ModelMesh( c, I( 0x24 ), g );
+			(Positions, Normals, Tangents, TangentSigns, Uvs) = (mesh.Positions, mesh.Normals, mesh.Tangents, mesh.TangentSigns, mesh.Uvs);
+			foreach ( var parts in mesh.Submeshes ) Submeshes.Add( parts.Select( x => new MeshPart( x.Material, x.Triangles ) ).ToList() );
+			Materials = GameMaterial.Read( c, I( 0x2C ), I( 0x30 ), I( 0x34 ), 0x24 );
+			Chassis = Checked( I( 0x40 ) );
+			Tags = new();
+			Lights = new();
+			Shape = -1;
+			ReadArmageddonParts( I( 0x144 ) );
+			return;
+		}
 		if ( I( 0 ) is not (27 or 28) ) throw new InvalidDataException( $"vehicle version {I( 0 )}" );
 		_remastered = I( 0 ) == 28;
 		ReadMesh( Field( 0x24, 0x48 ), g );
@@ -107,8 +130,8 @@ public sealed class VehicleFile
 		ReadTracks( Field( 0x94, 0xF8 ), Field( 0x9C, 0x100 ) );
 	}
 
-	/// <summary>Its collision shapes' hulls.</summary>
-	public List<List<Vec3[]>> ReadShapes() => CollisionShapes.Read( _c, Field( 0x10, 0x20 ) );
+	/// <summary>Its collision shapes' hulls; none of Armageddon's.</summary>
+	public List<List<Vec3[]>> ReadShapes() => IsArmageddon ? new() : CollisionShapes.Read( _c, Field( 0x10, 0x20 ) );
 
 	void ReadMesh( int m, byte[] g )
 	{
@@ -206,6 +229,26 @@ public sealed class VehicleFile
 				hinge > 0 ? new VehicleHinge( V( hinge ), V( hinge + 12 ), Bytes.F32( _c, hinge + 24 ) ) : null,
 				ReadTags( F( 0x78, 0x80 ) ), ReadLights( F( 0x80, 0x98 ), F( 0x84, 0xA0 ) ) ) );
 		}
+		PlaceParts();
+	}
+
+	void ReadArmageddonParts( int count )
+	{
+		for ( int k = 0; k < Count( count, 255 ); k++ )
+		{
+			int at = ArmageddonParts + ArmageddonPartSize * k, parent = I( at + 0x10 );
+			if ( parent < -1 || parent >= count || parent == k ) throw new InvalidDataException( $"part {k} is on part {parent}" );
+			var name = Bytes.Name( _c, at + 0x4C, 0x80 );
+			int end = Array.FindIndex( name.ToCharArray(), x => x < ' ' );
+			Parts.Add( new VehiclePart( (end < 0 ? name : name.Substring( 0, end )).ToLowerInvariant(), TypeOf( Bytes.U32( _c, at ) ), parent,
+				new PartPlace( V( at + 0x1C ), V( at + 0x28 ), V( at + 0x34 ), V( at + 0x40 ) ), Checked( I( at + 0xCC ) ), -1, null, new(), new() ) );
+		}
+		PlaceParts();
+	}
+
+	/// <summary>Where each part is on the vehicle: on its parent, on its parent's and so on.</summary>
+	void PlaceParts()
+	{
 		for ( int k = 0; k < Parts.Count; k++ )
 		{
 			var place = Parts[k].Place;
@@ -260,7 +303,7 @@ public sealed class VehicleFile
 			("Tread Segment", VehiclePartType.TreadSegment), ("Track Spline", VehiclePartType.TrackSpline), ("Door", VehiclePartType.Door), ("Steering Wheel", VehiclePartType.SteeringWheel),
 			("Exhaust Pipe", VehiclePartType.ExhaustPipe), ("Spotlight", VehiclePartType.Spotlight), ("Down Thruster", VehiclePartType.DownThruster), ("Turret Component", VehiclePartType.Turret),
 			("Swing Arm", VehiclePartType.SwingArm), ("Steering Joint", VehiclePartType.SteeringJoint), ("Wheel Hub", VehiclePartType.WheelHub), ("Wheel Collision", VehiclePartType.WheelCollision),
-			("Wheel_Bumpers", VehiclePartType.WheelBumpers), ("Chassis_Collision", VehiclePartType.ChassisCollision), ("Wing", VehiclePartType.Wing),
+			("Wheel_Bumpers", VehiclePartType.WheelBumpers), ("Chassis_Collision", VehiclePartType.ChassisCollision), ("Wing", VehiclePartType.Wing), ("Piston", VehiclePartType.Piston),
 			("Headlight_Mesh", VehiclePartType.Light), ("Foglight_Mesh", VehiclePartType.Light), ("Taillight_Mesh", VehiclePartType.Light), ("Brakelight_Mesh", VehiclePartType.Light),
 			("Reverselight_Mesh", VehiclePartType.Light), ("Emergencylight_Mesh", VehiclePartType.Light), ("Strobelight_Mesh", VehiclePartType.Light),
 			("Taillight_Glare", VehiclePartType.Light), ("Brakelight_Glare", VehiclePartType.Light), ("Emergencylight_Glare", VehiclePartType.Light), ("Reverselight_Glare", VehiclePartType.Light),

@@ -96,6 +96,13 @@ public class CharacterLoader : ResourceLoader<CharacterMount>
 
 	public virtual string ReadTags() => TagsLoader.Write( new Rig( Host.ReadFile( _character.Rig + ".rig_pc" ) ), _character.Scale );
 
+	/// <summary>On the main thread, as its materials can only be made there: the editor makes its thumbnails on other threads.</summary>
+	protected override async Task<object> LoadAsync()
+	{
+		await GameTask.MainThread();
+		return Load();
+	}
+
 	protected override object Load()
 	{
 		var rig = new Rig( Host.ReadFile( _character.Rig + ".rig_pc" ) );

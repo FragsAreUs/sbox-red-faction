@@ -6,9 +6,10 @@ namespace GeoMod.Armageddon;
 
 /// <summary>
 /// Red Faction: Armageddon: its characters and their variants, with their skeletons and the commonest of their animations (mount://rfa/characters/...), the
-/// textures that lie directly in its archives (mount://rfa/textures/...), and as text its texts, fonts, screens, effects and material files (as Guerrilla's).
+/// textures that lie directly in its archives (mount://rfa/textures/...), its models (see ArmageddonModels.cs: meshes, buildings, rocks, foliage and
+/// vehicles), and as text its texts, fonts, screens, effects and material files (as Guerrilla's).
 /// </summary>
-public class ArmageddonMount : CharacterMount
+public partial class ArmageddonMount : CharacterMount
 {
 	public override string Ident => "rfa";
 	public override string Title => "Red Faction: Armageddon";
@@ -39,12 +40,14 @@ public class ArmageddonMount : CharacterMount
 	{
 		if ( name.EndsWith( ".ccmesh_pc" ) ) _characters.Add( name );
 		else if ( name.EndsWith( ".cvbm_pc" ) ) _textureFiles.Add( name );
+		else FoundModel( name );
 	}
 
 	protected override Task Mount( MountContext context )
 	{
 		_characters.Clear();
 		_textureFiles.Clear();
+		ClearModels();
 		var (read, failed) = ReadArchives();
 		ReadCharacters();
 		Characters = new CharacterTable( ReadTable );
@@ -72,7 +75,8 @@ public class ArmageddonMount : CharacterMount
 		var (tables, data) = DataFiles.Add( this, context );
 		var (texts, fonts, screens) = Guerrilla.InterfaceFiles.Add( this, context );
 		var (effects, materials) = Guerrilla.EffectFiles.Add( this, context );
-		Log.Info( $"{shown} characters ({models} with their variants), {tables} tables, {data} data files, {texts} files of texts, {fonts} fonts, {screens} screens, {effects} effects, {materials} material files, {_textureFiles.Count + SharedTextures.Count()} textures in {read} archives; {failed} archives couldn't be read" );
+		var (meshes, buildings, rocks, foliage, vehicles) = AddModels( context );
+		Log.Info( $"{shown} characters ({models} with their variants), {meshes} meshes, {buildings} buildings, {rocks} rocks, {foliage} foliage meshes, {vehicles} vehicles, {tables} tables, {data} data files, {texts} files of texts, {fonts} fonts, {screens} screens, {effects} effects, {materials} material files, {_textureFiles.Count + SharedTextures.Count()} textures in {read} archives; {failed} archives couldn't be read" );
 
 		IsMounted = true;
 		return Task.CompletedTask;

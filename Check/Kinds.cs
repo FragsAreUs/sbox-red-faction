@@ -24,7 +24,7 @@ sealed class GameFiles
 				var archive = new Archive( () => File.OpenRead( path ) );
 				Add( archive );
 				string name = Path.GetFileName( path ).ToLowerInvariant();
-				if ( !name.StartsWith( "terr01_l" ) && name is not ("humans.vpp_pc" or "items.vpp_pc" or "items_mp.vpp_pc" or "cloth_sim.vpp_pc" or "activities.vpp_pc" or "missions.vpp_pc" or "effects.vpp_pc" or "decals.vpp_pc" or "vehicles_r.vpp_pc" or "interface.vpp_pc" or "skybox.vpp_pc" or "chunks.vpp_pc") ) continue;
+				if ( !name.StartsWith( "terr01_l" ) && name is not ("humans.vpp_pc" or "items.vpp_pc" or "items_mp.vpp_pc" or "cloth_sim.vpp_pc" or "activities.vpp_pc" or "missions.vpp_pc" or "effects.vpp_pc" or "decals.vpp_pc" or "vehicles_r.vpp_pc" or "vehicles.vpp_pc" or "interface.vpp_pc" or "skybox.vpp_pc" or "chunks.vpp_pc") ) continue;
 				foreach ( var container in archive.Files.Where( f => f.Name.EndsWith( ".str2_pc", StringComparison.OrdinalIgnoreCase ) ) ) Add( archive.Container( container ) );
 			}
 			catch ( Exception e ) { Failed.Add( $"{Path.GetFileName( path )}: {e.Message}" ); }
@@ -67,6 +67,8 @@ static class Kinds
 			Console.WriteLine( $"{kind}: {done} read, {failed.Count} not ({string.Join( "; ", failed.Take( 3 ) )}){counts?.Invoke()}" );
 		}
 
+		// Armageddon's (whose sounds aren't Guerrilla's) are told of with more
+		bool armageddon = !game.Has( "foley.aud_pc" );
 		long vertices = 0, triangles = 0, rocks = 0, far = 0, heights = 0, layers = 0, patches = 0, maps = 0, roads = 0, things = 0, drawn = 0, lost = 0, effects = 0;
 		double height = 0;
 		var ground = new SortedSet<string>();
@@ -84,7 +86,13 @@ static class Kinds
 		Each( ".layer_pc", () => $": {places2} things, {nameless} names not known", k => Objects( k, true ) );
 		places2 = nameless = 0;
 		Each( ".rfgzone_pc", () => $": {places2} things, {nameless} names not known: {string.Join( " ", hashes.OrderByDescending( x => x.Value ).Take( 12 ).Select( x => x.Key.Trim() + "x" + x.Value ) )}", k => Objects( k, false ) );
-		Each( ".cstch_pc", () => $": {vertices} vertices", k => vertices += new ChunkFile( Get( k ), Get( k.Replace( ".cstch", ".gstch" ) ) ).Positions.Length );
+		Each( ".cstch_pc", () => $": {vertices} vertices" + (armageddon ? $", {triangles} triangles drawn" : ""), k =>
+		{
+			var stitch = new ChunkFile( Get( k ), Get( k.Replace( ".cstch", ".gstch" ) ) );
+			vertices += stitch.Positions.Length;
+			triangles += stitch.ObjectOf( 0 )?.Whole.Sum( x => stitch.Submeshes[x.Submesh].Parts.Sum( p => p.Triangles.Count / 3 ) ) ?? 0;
+		} );
+		triangles = 0;
 		Each( ".cterrain_pc", () => $": {rocks} rocks, {far} triangles far off, {heights} with heights (middle {height / Math.Max( heights, 1 ):F3} m), {layers} layers of undergrowth in {patches} patches, {maps} with what they are made of ({string.Join( ", ", ground )})", k =>
 		{
 			var t = Get( k );
@@ -104,7 +112,14 @@ static class Kinds
 			triangles += part.Triangles.Values.Sum( x => x.Count / 3 ) + part.SkirtTriangles.Count / 3;
 			roads += part.Roads.Count;
 		} );
-		Each( ".cfmesh_pc", null, k => _ = new FoliageMesh( Get( k ) ) );
+		vertices = 0;
+		Each( ".cfmesh_pc", armageddon ? () => $": {vertices} vertices, {triangles} triangles" : null, k =>
+		{
+			var foliage = new FoliageMesh( Get( k ) );
+			vertices += foliage.Positions.Length;
+			triangles += foliage.Parts.Sum( x => x.Triangles.Count / 3 );
+		} );
+		triangles = 0;
 		Each( ".rfgzone_pc", () => $": {things} things, of which {drawn} in buildings' files there are and {lost} not, {effects} effects", k =>
 		{
 			effects += ZoneFile.Effects( Get( k ) ).Count;
@@ -118,7 +133,10 @@ static class Kinds
 		vertices = triangles = 0;
 		void Character( string k )
 		{
-			var file = new CharacterFile( Get( k ), Get( k.Replace( ".cc", ".gc" ).Replace( ".cs", ".gs" ) ), null! );
+			// Armageddon's characters with the skeleton of their name, to place their bones by their palettes
+			var c = Get( k );
+			bool bends = armageddon && k.EndsWith( ".ccmesh_pc" ) && game.Has( Base( k ) + ".rig_pc" );
+			var file = new CharacterFile( c, Get( k.Replace( ".cc", ".gc" ).Replace( ".cs", ".gs" ) ), bends ? new Rig( Get( Base( k ) + ".rig_pc" ) ) : null! );
 			vertices += file.Positions.Length;
 			triangles += file.Submeshes.Sum( s => s.Sum( p => p.Triangles.Count / 3 ) );
 			if ( file.Positions.Aggregate( System.Numerics.Vector3.Max ) is var most && !float.IsFinite( most.X + most.Y + most.Z ) ) throw new InvalidDataException( "places that are no numbers" );
@@ -170,6 +188,7 @@ static class Kinds
 			hulls += file.ReadShapes().Sum( x => x.Count );
 			if ( 1 + file.Parts.Count + 2 * (file.Lights.Count + file.Parts.Sum( x => x.Lights.Count )) > 255 ) throw new InvalidDataException( "too many bones" );
 			if ( file.Parts.Find( x => x.Type == VehiclePartType.Other ) is { } other ) throw new InvalidDataException( $"{other.Name}, whatever that is" );
+			if ( file.Positions.Any( x => !float.IsFinite( x.X + x.Y + x.Z ) ) || file.Places.Any( x => !float.IsFinite( x.Position.X + x.Position.Y + x.Position.Z ) ) ) throw new InvalidDataException( "places that are no numbers" );
 		} );
 		var vehicles = VehicleTable.Read( n => game.Text( n )! );
 		var without = vehicles.Where( x => !models.Contains( x.Mesh ) ).Select( x => x.Name ).ToList();

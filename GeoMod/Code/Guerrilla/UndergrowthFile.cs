@@ -183,7 +183,10 @@ public sealed class UndergrowthFile
 	}
 }
 
-/// <summary>A mesh of Guerrilla's undergrowth (.cfmesh_pc version 4, Re-Mars-tered's 5, whose vertices have no tangent): a few parts, each drawn up to a distance of its own.</summary>
+/// <summary>
+/// A mesh of Guerrilla's undergrowth (.cfmesh_pc version 4, Re-Mars-tered's 5, whose vertices have no tangent): a few parts, each drawn up to a distance
+/// of its own. Armageddon's rubble and litter are version 5 too, with a mesh block of version 9 (<see cref="ModelMesh"/>), whose buffers are in it.
+/// </summary>
 public sealed class FoliageMesh
 {
 	/// <summary>A part, and where it starts fading out and is gone, in metres.</summary>
@@ -199,6 +202,19 @@ public sealed class FoliageMesh
 
 	public FoliageMesh( byte[] c )
 	{
+		if ( Bytes.I32( c, 4 ) == 5 && Bytes.I32( c, 0x08 ) == Block && ModelMesh.Is( c, Block ) )
+		{
+			var mesh = new ModelMesh( c, Block, c, Block );
+			(Positions, Normals, Uvs) = (mesh.Positions, mesh.Normals, mesh.Uvs[0]);
+			Materials = GameMaterial.ReadMesh( c, 0x24, false );
+			for ( int k = 0, at = Bytes.I32( c, MeshBuffers.HeaderAt( 4, false ) ); k < Bytes.I32( c, MeshBuffers.HeaderAt( 3, false ) ); k++, at += 24 )
+			{
+				int submesh = Bytes.I32( c, at + 16 );
+				if ( submesh >= 0 && submesh < mesh.Submeshes.Count )
+					foreach ( var (material, triangles) in mesh.Submeshes[submesh] ) Parts.Add( new Part( material, triangles, Bytes.F32( c, at + 8 ), Bytes.F32( c, at + 12 ) ) );
+			}
+			return;
+		}
 		if ( Bytes.I32( c, 4 ) is not (4 or 5) || Bytes.I32( c, Block ) != 5 ) throw new InvalidDataException( "not a foliage mesh (version 4 or 5)" );
 		bool remastered = Bytes.I32( c, 4 ) == 5;
 		int submeshes = Bytes.I32( c, Block + 8 ), table = MeshBuffers.TableAt( Block ), vertices = Bytes.I32( c, Block + 0x10 ), indices = Bytes.I32( c, Block + 0x1C );

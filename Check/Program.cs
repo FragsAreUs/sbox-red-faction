@@ -32,6 +32,7 @@ var table = System.Text.Encoding.UTF8.GetString( Get( "rfg_materials.xtbl" )! );
 var materialNames = System.Text.RegularExpressions.Regex.Matches( table, "<Name>(.*?)</Name>" ).Select( m => GeoMod.Formats.Bytes.Hash( m.Groups[1].Value.Trim() ) ).ToHashSet();
 var missing = new SortedSet<string>();
 var formats = new SortedDictionary<int, int>();
+long chunkVertices = 0, chunkTriangles = 0, wholeTriangles = 0, brokenTriangles = 0;
 foreach ( string name in game.Named( ".cchk_pc" ) )
 {
 	try
@@ -40,6 +41,11 @@ foreach ( string name in game.Named( ".cchk_pc" ) )
 		read++;
 		groups += chunk.Objects.Sum( o => o.Whole.Count );
 		if ( chunk.Objects.All( o => o.Whole.Count == 0 ) ) { odd++; Console.WriteLine( $"  {name}: nothing to draw" ); }
+		chunkVertices += chunk.Positions.Length;
+		chunkTriangles += chunk.Submeshes.Sum( x => x.Parts.Sum( p => p.Triangles.Count / 3 ) );
+		int Triangles( IEnumerable<int> submeshes ) => submeshes.Sum( s => chunk.Submeshes[s].Parts.Sum( p => p.Triangles.Count / 3 ) );
+		wholeTriangles += Triangles( chunk.Objects.SelectMany( o => o.Whole ).Select( w => w.Submesh ) );
+		brokenTriangles += Triangles( chunk.Breakables.SelectMany( b => b.Pieces ).Where( p => p.Submesh >= 0 ).Select( p => p.Submesh ) );
 		foreach ( var m in chunk.Materials )
 		{
 			var surface = GeoMod.Guerrilla.Surface.Of( m );
@@ -63,8 +69,8 @@ foreach ( string name in game.Named( ".cchk_pc" ) )
 			}
 		for ( int v = 0; v < chunk.Positions.Length; v++ )
 			if ( chunk.Tangents[v].Length() > 0.5f && MathF.Abs( System.Numerics.Vector3.Dot( chunk.Tangents[v], chunk.Normals[v] ) ) < 0.2f ) orthogonal++; else skewed++;
-		// The pieces: their hulls, placed as their group, lie in their box; their materials are in the table
-		var shapes = GeoMod.Guerrilla.CollisionShapes.Read( Get( name )! );
+		// The pieces: their hulls, placed as their group, lie in their box; their materials are in the table. Armageddon's collision isn't read
+		var shapes = chunk.IsArmageddon ? new() : GeoMod.Guerrilla.CollisionShapes.Read( Get( name )! );
 		foreach ( var b in chunk.Breakables )
 		{
 			pieceCount += b.Pieces.Count; linkCount += b.Links.Count;
@@ -110,6 +116,7 @@ foreach ( string name in game.Named( ".cchk_pc" ) )
 	catch ( Exception e ) { problems++; Console.WriteLine( $"  {name}: {e.Message}" ); }
 }
 Console.WriteLine( $"{read} buildings read, {groups} groups, {odd} with nothing to draw" );
+if ( !game.Has( "foley.aud_pc" ) ) Console.WriteLine( $"  their {chunkVertices} vertices, {chunkTriangles} triangles; whole objects {wholeTriangles} triangles, their pieces {brokenTriangles}" );
 Console.WriteLine( $"{materials} materials, {withTexture} with their colour texture found; not found: {missing.Count} ({string.Join( ", ", missing.Take( 12 ) )})" );
 Console.WriteLine( $"{pieceCount} pieces, {linkCount} links, {hullCount} hulls; hulls in their piece's box {inBox}, without {noHull}; material known {knownMaterial}, not drawn {undrawn}; most {most}" );
 Console.WriteLine( $"surfaces: {string.Join( ", ", kinds.Select( k => $"{k.Key} {k.Value}" ) )}; {keys.Count} different; shaders without a rule: {string.Join( ", ", unknown.Select( u => $"{u.Key:X8} x{u.Value}" ) )}; textures not found: {string.Join( ", ", missingAny.Take( 12 ) )}" );
