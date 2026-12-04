@@ -8,10 +8,10 @@ namespace GeoMod.Guerrilla;
 
 /// <summary>
 /// Red Faction: Guerrilla (Steam Edition): the buildings that lie in its archives and the campaign map's containers, as models
-/// (mount://rfg/buildings/..., mount://rfg/rocks/...), its people (mount://rfg/characters/...), their textures (mount://rfg/textures/...) and the map's zones
-/// (mount://rfg/zones/...), ground with its grass and small rocks (mount://rfg/ground/..., mount://rfg/foliage/...), its sounds (mount://rfg/sounds/...). mount://rfg/buildings.txt, zones.txt and sounds.txt list them.
+/// (mount://rfg/buildings/..., mount://rfg/rocks/...), its people (mount://rfg/characters/...) and vehicles (mount://rfg/vehicles/...), their textures (mount://rfg/textures/...) and the map's zones
+/// (mount://rfg/zones/...), ground with its grass and small rocks (mount://rfg/ground/..., mount://rfg/foliage/...), its sounds (mount://rfg/sounds/...). mount://rfg/buildings.txt, zones.txt, vehicles.txt and sounds.txt list them.
 /// </summary>
-public class GuerrillaMount : CharacterMount
+public partial class GuerrillaMount : CharacterMount
 {
 	public override string Ident => "rfg";
 	public override string Title => "Red Faction: Guerrilla";
@@ -25,10 +25,10 @@ public class GuerrillaMount : CharacterMount
 	readonly List<string> _textureFiles = new();
 
 	/// <summary>
-	/// The campaign map's files are in containers inside its two level archives, and so are people's, what they wear and how that swings.
+	/// The campaign map's files are in containers inside its two level archives, and so are people's, what they wear and how that swings, and vehicles'.
 	/// </summary>
 	protected override bool HasContainers( string archive ) =>
-		archive.StartsWith( "terr01_l" ) || archive is "humans.vpp_pc" or "items.vpp_pc" or "items_mp.vpp_pc" or "cloth_sim.vpp_pc";
+		archive.StartsWith( "terr01_l" ) || archive is "humans.vpp_pc" or "items.vpp_pc" or "items_mp.vpp_pc" or "cloth_sim.vpp_pc" or "vehicles_r.vpp_pc";
 
 	public override bool IsGuerrilla => true;
 
@@ -95,9 +95,10 @@ public class GuerrillaMount : CharacterMount
 			context.Add( ResourceType.Model, $"characters/{name}", new CharacterLoader( character ) );
 			people++;
 		}
+		int vehicles = AddVehicles( context );
 		context.Add( ResourceType.Text, "zones.txt", new TextLoader( string.Join( '\n', _zones.OrderBy( x => x ) ) ) );
 
-		var counts = $"{_buildings.Count} buildings, {_rocks.Count} rocks, {_zones.Count} zones, {_subZones.Count} pieces of ground, {people} characters, {Sounds.Count} sounds, {_textureFiles.Count} textures in {read} archives; {failed} archives couldn't be read";
+		var counts = $"{_buildings.Count} buildings, {_rocks.Count} rocks, {_zones.Count} zones, {_subZones.Count} pieces of ground, {people} characters, {vehicles} vehicles, {Sounds.Count} sounds, {_textureFiles.Count} textures in {read} archives; {failed} archives couldn't be read";
 		context.Add( ResourceType.Text, "buildings.txt", new TextLoader( string.Join( '\n', _buildings.OrderBy( x => x ).Prepend( counts ) ) ) );
 		Log.Info( counts );
 
@@ -407,8 +408,9 @@ public class GuerrillaMount : CharacterMount
 
 	public override Material CharacterMaterial( string file, GameMaterial material ) => MaterialFor( Surface.Of( material ), file );
 
-	/// <param name="file">The file whose container has its textures, if it is a character's.</param>
-	Material MaterialFor( Surface surface, string file = null )
+	/// <param name="file">The file whose container has its textures, if it is a character's or a vehicle's.</param>
+	/// <param name="exposure">By how much it comes out brighter, if not as buildings or people do.</param>
+	Material MaterialFor( Surface surface, string file = null, float exposure = 0 )
 	{
 		var key = file is null ? surface.Key : $"{surface.Key}|{file}";
 		Texture Load( string name ) => file is null ? LoadTexture( name ) : CharacterTexture( file, name );
@@ -435,7 +437,7 @@ public class GuerrillaMount : CharacterMount
 		material.Set( "g_vSpecularTiling", new Vector4( surface.SpecularTiling.X, surface.SpecularTiling.Y, surface.SpecularFromAlpha ? 1 : 0, 0 ) );
 		material.Set( "g_vLayers", new Vector4( surface.Layer1Amount, surface.Layer2Amount, surface.DecalTiling.X, surface.DecalTiling.Y ) );
 		material.Set( "g_vShape", new Vector4( surface.NormalHeight, surface.Overlay, surface.Metalness, surface.SelfIllumination ) );
-		material.Set( "g_flExposure", file is null ? Exposure : PeopleExposure );
+		material.Set( "g_flExposure", exposure > 0 ? exposure : file is null ? Exposure : PeopleExposure );
 		material.Set( "g_vMaskSub", Of( surface.MaskSub ) );
 		material.Set( "g_vMaskTop", Of( surface.MaskTop ) );
 		material.Set( "g_vMaskShift", new Vector2( surface.MaskShift.X, surface.MaskShift.Y ) );

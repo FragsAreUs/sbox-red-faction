@@ -1,0 +1,465 @@
+using System.Threading.Tasks;
+
+namespace RfgMountTest;
+
+/// <summary>
+/// The player's getting into vehicles, driving and getting out again (E), by Guerrilla's own ways in and out: places beside the vehicle, the animations
+/// between them and the doors that are opened on the way.
+/// </summary>
+public sealed class VehicleDriver : Component
+{
+	const float M = VehicleShape.M;
+	/// <summary>How near the player has to be, in metres.</summary>
+	const float Near = 2;
+	/// <summary>Above this, in metres a second (28 miles an hour), he leaves it as one that moves.</summary>
+	const float Fast = 12.517119f;
+
+	enum Steps { None, Walk, In, Drive, Out }
+
+	/// <summary>One thing he does on the way.</summary>
+	/// <param name="To">The place he comes to; that he is at if he stays there.</param>
+	sealed record Step( string Kind, Place From, Place To, string Action, string State, VehicleShape.Part Door, string Open, string Close );
+
+	/// <summary>A place to stand or sit, as the vehicle has it.</summary>
+	sealed class Place
+	{
+		public string Name, Seat;
+		public Vector3 At;
+		public Rotation Turn;
+		public List<string> Kinds;
+		public VehicleShape.Part On;
+	}
+
+	GuerrillaPlayer _player;
+	GuerrillaCamera _walking;
+	VehicleCamera _camera;
+	MixedAnimation _mixed;
+	readonly Dictionary<string, Place> _places = new();
+	readonly Queue<Step> _ahead = new();
+	Steps _doing;
+	Step _step;
+	Place _at;
+	string _seated;
+	float _time, _length, _steer;
+	bool _switched;
+	Transform _from;
+
+	public GuerrillaVehicle Vehicle { get; private set; }
+	/// <summary>Whether he sits at the wheel.</summary>
+	public bool Drives => _doing == Steps.Drive;
+
+	protected override void OnStart() => _player = GetComponent<GuerrillaPlayer>();
+
+	protected override void OnUpdate()
+	{
+		if ( !_player.IsValid() ) return;
+		if ( _doing != Steps.None && !Vehicle.IsValid() )
+		{
+			Leave();
+			return;
+		}
+		float delta = MathF.Min( Time.Delta, 0.05f );
+		bool use = Input.Pressed( "use" );
+		switch ( _doing )
+		{
+			case Steps.None:
+				if ( use && _player.Enabled && !_player.Flying && !_player.Waiting && _player.State == GuerrillaPlayer.States.Standard ) Ask();
+				break;
+			case Steps.Walk: Walk( use, delta ); break;
+			case Steps.Drive:
+				if ( use ) GetOut();
+				else Control( delta );
+				break;
+			default: Do( delta ); break;
+		}
+		if ( _doing is Steps.In or Steps.Drive or Steps.Out ) Show( delta );
+	}
+
+	protected override void OnFixedUpdate()
+	{
+		if ( Drives && Vehicle.IsValid() ) Steer( Time.Delta );
+	}
+
+	protected override void OnDestroy()
+	{
+		if ( Vehicle.IsValid() && Vehicle.Driver == this ) Vehicle.Driver = null;
+	}
+
+	/// <summary>Goes to the nearest vehicle's nearest way in.</summary>
+	void Ask()
+	{
+		GuerrillaVehicle nearest = null;
+		float least = Near;
+		foreach ( var vehicle in Scene.GetAllComponents<GuerrillaVehicle>() )
+			if ( vehicle.Dynamics is not null && !vehicle.Driver.IsValid() && vehicle.Distance( WorldPosition ) is var away && away < least ) (nearest, least) = (vehicle, away);
+		if ( nearest is null || nearest.Data.Values.Text( "vehicle_interaction" ) is not { } name || !nearest.Data.Of.Interactions.TryGetValue( name.ToLowerInvariant(), out var row ) ) return;
+
+		Vehicle = nearest;
+		ReadPlaces( row );
+		_mixed = AddComponent<MixedAnimation>();
+		if ( row.Text( "anim_set" ) is { } set && GetComponent<SkinnedModelRenderer>() is { } body )
+			_ = _mixed.Load( body, $"mount://{Edition.Ident}/characters/{_player.Character}.vmdl", $"{set}.default" );
+		var ways = new List<(Place Place, List<Step> Steps, float Away)>();
+		foreach ( var place in _places.Values )
+			if ( place.Kinds.Contains( "enter node" ) && Way( row, place, x => x.Seat == "driver" ) is { } way ) ways.Add( (place, way, WorldOf( place ).Position.Distance( WorldPosition )) );
+		if ( ways.Count == 0 )
+		{
+			Leave();
+			return;
+		}
+		var best = ways.MinBy( x => x.Away );
+		Vehicle.Driver = this;
+		_at = best.Place;
+		_ahead.Clear();
+		foreach ( var step in best.Steps ) _ahead.Enqueue( step );
+		_doing = Steps.Walk;
+		_time = 0;
+		LoadAnimations();
+	}
+
+	/// <summary>Walks to where he gets in from.</summary>
+	void Walk( bool stop, float delta )
+	{
+		_time += delta;
+		var to = WorldOf( _at ).Position - WorldPosition;
+		var flat = to.WithZ( 0 );
+		if ( stop || _time > 6 )
+		{
+			_player.Stick = null;
+			Leave();
+			return;
+		}
+		// He goes round nothing: what is in his way for long he is taken past
+		if ( (flat.Length > 0.3f * M && _time < 3) || !LoadAnimations() && _time < 4 )
+		{
+			_walking ??= GetComponent<GuerrillaCamera>();
+			var way = Rotation.FromYaw( -(_walking.IsValid() ? _walking.Heading : 0) ) * flat.Normal;
+			_player.Stick = flat.Length > 0.3f * M ? new Vector2( way.x, way.y ) * (flat.Length / M).Clamp( 0.4f, 1 ) : Vector2.Zero;
+			return;
+		}
+		_player.Stick = null;
+		_player.Enabled = false;
+		foreach ( var mixed in GetComponents<MixedAnimation>() ) mixed.Enabled = mixed == _mixed;
+		_walking ??= GetComponent<GuerrillaCamera>();
+		_switched = false;
+		_camera = new VehicleCamera( Vehicle, false, _walking.IsValid() ? _walking.Heading : 0 );
+		_from = WorldTransform;
+		_doing = Steps.In;
+		_step = null;
+		Next();
+	}
+
+	/// <summary>Whether what he needs for the way ahead is loaded; asked for until it is.</summary>
+	bool LoadAnimations()
+	{
+		if ( _mixed is null || !_mixed.IsValid() || _mixed.Mixer is null ) return false;
+		return _mixed.Mixer.Load( _ahead.Select( x => x.State ).Where( x => x is not null ), _ahead.Select( x => x.Action ).Where( x => x is not null ) );
+	}
+
+	/// <summary>Begins the next step, if there is one.</summary>
+	void Next()
+	{
+		if ( !_ahead.TryDequeue( out _step ) )
+		{
+			if ( _doing == Steps.In )
+			{
+				_doing = Steps.Drive;
+				_switched = true;
+			}
+			else Leave();
+			return;
+		}
+		_time = 0;
+		_from = WorldTransform;
+		_seated = _step.State;
+		_length = _mixed.Mixer?.Act( _step.Action ) ?? 0;
+		if ( _step.State is not null ) _mixed.Mixer?.Play( _step.State, 0.6f );
+		// Without its animation he is simply put there
+		if ( _length <= 0 ) _length = _step.Kind == "skip" ? 0.01f : 0.33f;
+		if ( _step.Kind == "open door" && _step.Open is not null ) _ = GuerrillaSounds.Play( _step.Open, WorldPosition, Vehicle.GameObject );
+		if ( _step.Kind == "close door" && _step.Close is not null ) _ = GuerrillaSounds.Play( _step.Close, WorldPosition, Vehicle.GameObject );
+	}
+
+	/// <summary>When something happens in an animation, in seconds.</summary>
+	float? When( string what ) => Vehicle.Data.Of.Interactions.GetValueOrDefault( Interaction )?.Number( $"frames/{_step.Action}/{what}", -1 ) is { } frame && frame >= 0 ? frame / 30 : null;
+
+	string Interaction => Vehicle.Data.Values.Text( "vehicle_interaction" )?.ToLowerInvariant() ?? "";
+
+	void Do( float delta )
+	{
+		if ( _step is null ) return;
+		_time += delta;
+		if ( _step.Door is { } door )
+		{
+			bool opens = _step.Kind == "open door" || _step.Kind == "transition" && When( "door start" ) is not null;
+			float? from = opens ? When( "door start" ) : _step.Kind == "close door" ? When( "door close start" ) : null;
+			float? to = opens ? When( "door end" ) : When( "door close end" );
+			if ( from is { } start )
+			{
+				float part = ((_time - start) / MathF.Max( (to ?? start + 0.33f) - start, 0.03f )).Clamp( 0, 1 );
+				Vehicle.Bones.Doors[door.Bone] = opens ? MathF.Max( Vehicle.Bones.Doors.GetValueOrDefault( door.Bone ), part ) : MathF.Min( Vehicle.Bones.Doors.GetValueOrDefault( door.Bone ), 1 - part );
+			}
+			else if ( _step.Kind is "open door" or "close door" ) Vehicle.Bones.Doors[door.Bone] = _step.Kind == "open door" ? (_time / 0.33f).Clamp( 0, 1 ) : 1 - (_time / 0.33f).Clamp( 0, 1 );
+		}
+		if ( When( "camera" ) is { } camera && _time >= camera ) _switched = _doing == Steps.In;
+		if ( _time >= _length )
+		{
+			_at = _step.To;
+			Next();
+		}
+	}
+
+	/// <summary>Where he is, how he moves and what is seen of it.</summary>
+	void Show( float delta )
+	{
+		if ( _doing == Steps.Drive )
+		{
+			CloseDoors( delta );
+			if ( _seated is not null ) _mixed.Mixer?.Play( _seated, 0.3f );
+		}
+		var place = WorldOf( _at );
+		if ( _doing != Steps.Drive && _step is not null )
+		{
+			// What he corrects first is what he is off the place he starts from
+			var from = WorldOf( _step.From );
+			float first = (_time / MathF.Max( 0.1f, (When( "relative space" ) ?? 0.33f) - 0.1f )).Clamp( 0, 1 );
+			if ( _doing == Steps.In && first < 1 ) from = new Transform( Vector3.Lerp( _from.Position, from.Position, first ), Rotation.Slerp( _from.Rotation, from.Rotation, first ) );
+			var to = WorldOf( _step.To );
+			float part = (_time / _length).Clamp( 0, 1 );
+			place = new Transform( Vector3.Lerp( from.Position, to.Position, part ), Rotation.Slerp( from.Rotation, to.Rotation, part ) );
+		}
+		WorldPosition = place.Position;
+		WorldRotation = place.Rotation;
+		_mixed.Mixer?.Update( delta );
+		if ( _switched || _doing == Steps.Drive ) _camera.Follow( Scene.Camera, delta );
+		else if ( _walking.IsValid() ) _walking.Follow( _player, delta );
+	}
+
+	void CloseDoors( float delta )
+	{
+		foreach ( var (bone, open) in Vehicle.Bones.Doors.ToList() )
+			if ( open > 0 )
+			{
+				Vehicle.Bones.Doors[bone] = MathF.Max( 0, open - delta / 0.33f );
+				if ( Vehicle.Bones.Doors[bone] == 0 && Vehicle.Data.Values.Text( "foley/door_close" ) is { } sound ) _ = GuerrillaSounds.Play( sound, WorldPosition, Vehicle.GameObject );
+			}
+	}
+
+	/// <summary>What isn't steering: the view, the guns, the horn.</summary>
+	void Control( float delta )
+	{
+		if ( Input.Pressed( "view" ) ) VehicleCamera.Far = !VehicleCamera.Far;
+		var camera = Scene.Camera;
+		var from = camera.WorldPosition;
+		var hit = Scene.Trace.Ray( from, from + _camera.Turned.Forward * 300 * M ).IgnoreGameObjectHierarchy( Vehicle.GameObject ).WithoutTags( "player" ).Run();
+		foreach ( var turret in Vehicle.Turrets )
+		{
+			bool his = turret.Seat == "driver" || GuerrillaVehicle.Gunner;
+			turret.Aim = his ? hit.EndPosition : null;
+			if ( his ) turret.Pull( Input.Down( "attack1" ), Input.Pressed( "attack1" ), Input.Down( "attack2" ), Input.Pressed( "attack2" ) );
+		}
+		Vehicle.GetComponent<VehicleSounds>()?.Horn( Input.Down( "run" ) );
+	}
+
+	void Steer( float delta )
+	{
+		var dynamics = Vehicle.Dynamics;
+		var move = Input.AnalogMove;
+		float ahead = move.x.Clamp( -1, 1 ), side = (-move.y).Clamp( -1, 1 );
+		if ( Vehicle.Data.IsTank )
+		{
+			TankSteer( dynamics, ahead, side, delta );
+			return;
+		}
+		// Half of what it was stays each frame after the stick is let go
+		if ( MathF.Abs( side ) < 0.1f )
+		{
+			_steer *= MathF.Pow( 0.5f, delta * 30 );
+			if ( MathF.Abs( _steer ) < 0.1f ) _steer = 0;
+		}
+		else _steer = side;
+		bool both = Input.Down( "forward" ) && Input.Down( "backward" );
+		dynamics.Control( both ? 1 : ahead, both, _steer, ahead, Input.Down( "jump" ), delta );
+	}
+
+	/// <summary>A tank goes the way that is pushed, seen from the camera: it turns there first.</summary>
+	void TankSteer( VehicleDynamics dynamics, float ahead, float side, float delta )
+	{
+		float size = MathF.Min( 1, MathF.Sqrt( ahead * ahead + side * side ) );
+		float drive = 0, turn = 0;
+		if ( size > 0.1f )
+		{
+			var way = Rotation.FromYaw( _camera.Turned.Yaw() ) * new Vector3( ahead, -side, 0 ).Normal;
+			var forward = Vehicle.WorldRotation.Forward.WithZ( 0 ).Normal;
+			float z = way.Dot( forward ), x = way.Dot( Vehicle.WorldRotation.Right.WithZ( 0 ).Normal );
+			float travel = dynamics.ForwardSpeed < 0 ? -1 : 1;
+			float Tweak( string name, float without ) => Vehicle.Data.Of.Tweaks.Number( name, without );
+			float sides = Tweak( "control_tread_side_zone_dot", 0.95f ), noDrive = Tweak( "control_tread_accl_dead_zone_dot", 0.8f );
+			float noTurn = Tweak( "control_tread_steer_dead_zone_dot", 0.3f ), most = Tweak( "control_tread_dead_zone_turn_mag", 0.6f );
+			float away = MathF.Abs( x ), sign = MathF.Sign( x );
+			drive = away > sides ? travel * size : z < 0 ? -size : size;
+			if ( away > sides ) turn = sign;
+			else if ( travel * drive <= 0 )
+			{
+				// The other way than it goes
+				if ( away <= noTurn ) turn = 0;
+				else if ( away <= noDrive ) turn = sign * (away - noTurn) / (noDrive - noTurn) * most;
+				else
+				{
+					turn = sign * (most + (away - noDrive) / (sides - noDrive) * (1 - most));
+					drive = 0;
+				}
+			}
+			else turn = (x / sides).Clamp( -1, 1 );
+			float Past( float value, float none ) => MathF.Abs( value ) < 0.1f ? 0 : (value - MathF.Sign( value ) * none) / (1 - none);
+			drive = Past( drive, Tweak( "driving_deadzone", 0.2f ) );
+		}
+		dynamics.Control( drive, false, turn, 0, false, delta );
+	}
+
+	/// <summary>Leaves it by the way that fits how it lies and how fast it is.</summary>
+	void GetOut()
+	{
+		if ( !Vehicle.Data.Of.Interactions.TryGetValue( Interaction, out var row ) )
+		{
+			Leave();
+			return;
+		}
+		float up = Vehicle.WorldRotation.Up.z, right = Vehicle.WorldRotation.Right.z;
+		var velocity = Vehicle.Velocity / M;
+		float ahead = velocity.Dot( Vehicle.WorldRotation.Forward );
+		string[] kinds;
+		if ( up > 0.25881904f )
+		{
+			var moving = ahead < -0.70710677f ? new[] { "exit moving reverse", "exit moving" } : new[] { "exit moving", "exit moving reverse" };
+			kinds = velocity.Length >= Fast ? new[] { moving[0], moving[1], "exit node", "exit dive" } : new[] { "exit node", moving[0], moving[1], "exit dive" };
+		}
+		else if ( up < -0.70710677f && velocity.Length <= 1 ) kinds = new[] { "exit upside down", "exit dive" };
+		else if ( right > 0.70710677f ) kinds = new[] { "exit onside left", "exit dive" };
+		else if ( right < -0.70710677f ) kinds = new[] { "exit onside right", "exit dive" };
+		else kinds = new[] { "exit dive" };
+
+		foreach ( var turret in Vehicle.Turrets ) turret.Aim = null;
+		Vehicle.GetComponent<VehicleSounds>()?.Horn( false );
+		_ahead.Clear();
+		foreach ( var kind in kinds )
+			if ( Way( row, _at, x => x.Kinds.Contains( kind ) ) is { Count: > 0 } way )
+			{
+				foreach ( var step in way ) _ahead.Enqueue( step );
+				break;
+			}
+		LoadAnimations();
+		if ( _walking.IsValid() ) _walking.Heading = _camera.Turned.Yaw();
+		_doing = Steps.Out;
+		_switched = true;
+		Next();
+	}
+
+	/// <summary>He is on his feet again.</summary>
+	void Leave()
+	{
+		if ( _mixed.IsValid() ) _mixed.Destroy();
+		_mixed = null;
+		foreach ( var mixed in GetComponents<MixedAnimation>( true ) ) mixed.Enabled = true;
+		if ( Vehicle.IsValid() && Vehicle.Driver == this ) Vehicle.Driver = null;
+		if ( _doing is Steps.In or Steps.Drive or Steps.Out )
+		{
+			// Without a way out he is put on top
+			if ( _doing == Steps.Drive && Vehicle.IsValid() ) WorldPosition += Vector3.Up * 2 * M;
+			WorldRotation = Rotation.FromYaw( WorldRotation.Yaw() );
+			_player.Enabled = true;
+		}
+		_player.Stick = null;
+		_doing = Steps.None;
+		_step = null;
+		_seated = null;
+		Vehicle = null;
+	}
+
+	void ReadPlaces( VehicleData.Row row )
+	{
+		_places.Clear();
+		for ( int k = 0; row.Any( $"waypoints/{k}/" ); k++ )
+		{
+			if ( row.Text( $"waypoints/{k}/name" ) is not { } name ) continue;
+			var on = row.Text( $"waypoints/{k}/parent_component" );
+			_places[name.ToLowerInvariant()] = new Place
+			{
+				Name = name.ToLowerInvariant(),
+				Seat = row.Text( $"waypoints/{k}/seat" ),
+				At = VehicleShape.FromGame( row.Vector( $"waypoints/{k}/pos" ) ),
+				Turn = Rotation.FromYaw( -row.Number( $"waypoints/{k}/heading" ) ),
+				Kinds = row.All( $"waypoints/{k}/node_type/flag" ).Select( x => x.ToLowerInvariant() ).ToList(),
+				On = on is null ? null : Vehicle.Shape.Parts.Find( x => string.Equals( x.Name, on, StringComparison.OrdinalIgnoreCase ) ),
+			};
+		}
+	}
+
+	/// <summary>Where a place is in the world: one on a part moves with it.</summary>
+	Transform WorldOf( Place place )
+	{
+		var on = place.On is not null ? Vehicle.WorldTransform.ToWorld( Vehicle.Bones.Place( place.On ) ) : Vehicle.WorldTransform;
+		return on.ToWorld( new Transform( place.At, place.Turn ) ).WithScale( 1 );
+	}
+
+	/// <summary>What is done from one place to the first that will do, by the fewest ways between.</summary>
+	List<Step> Way( VehicleData.Row row, Place from, Func<Place, bool> to )
+	{
+		var came = new Dictionary<string, (string From, int Way)> { [from.Name] = (null, -1) };
+		var open = new Queue<string>();
+		open.Enqueue( from.Name );
+		while ( open.TryDequeue( out var name ) )
+		{
+			if ( name != from.Name && to( _places[name] ) )
+			{
+				var ways = new List<int>();
+				for ( var at = name; came[at].From is not null; at = came[at].From ) ways.Insert( 0, came[at].Way );
+				var steps = new List<Step>();
+				foreach ( int way in ways ) AddSteps( row, way, steps );
+				return steps;
+			}
+			for ( int k = 0; row.Any( $"transitions/{k}/" ); k++ )
+			{
+				if ( row.Text( $"transitions/{k}/name" )?.ToLowerInvariant() != name || row.Text( $"transitions/{k}/destination" )?.ToLowerInvariant() is not { } next ) continue;
+				// Not through another's seat
+				if ( !_places.TryGetValue( next, out var place ) || came.ContainsKey( next ) || place.Seat is not null && !to( place ) ) continue;
+				came[next] = (name, k);
+				open.Enqueue( next );
+			}
+		}
+		return null;
+	}
+
+	void AddSteps( VehicleData.Row row, int way, List<Step> steps )
+	{
+		var path = $"transitions/{way}";
+		var from = _places[row.Text( $"{path}/name" ).ToLowerInvariant()];
+		var to = _places[row.Text( $"{path}/destination" ).ToLowerInvariant()];
+		var name = row.Text( $"{path}/door" );
+		var door = name is null ? null : Vehicle.Shape.Parts.Find( x => string.Equals( x.Name, name, StringComparison.OrdinalIgnoreCase ) );
+		var opens = row.Text( $"{path}/door_open" ) ?? Vehicle.Data.Values.Text( "foley/door_open" );
+		var closes = row.Text( $"{path}/door_close" ) ?? Vehicle.Data.Values.Text( "foley/door_close" );
+		Step closing = null;
+		bool moved = false;
+		for ( int k = 0; row.Any( $"{path}/interactions/interaction/{k}/" ); k++ )
+		{
+			string Text( string what ) => row.Text( $"{path}/interactions/interaction/{k}/{what}" )?.ToLowerInvariant();
+			var (kind, action, state) = (Text( "action" ), Text( "anim_action" ), Text( "anim_state" ));
+			if ( kind == "open door" )
+			{
+				if ( door is not null ) steps.Add( new Step( kind, from, from, action, state, door, opens, closes ) );
+			}
+			else if ( kind == "close door" )
+			{
+				// Where there is something to sit on
+				if ( door is not null && to.Seat is not null ) closing = new Step( kind, to, to, action, state, door, opens, closes );
+			}
+			else if ( kind is "transition" or "skip to next node" && !moved )
+			{
+				moved = true;
+				steps.Add( new Step( kind == "transition" ? kind : "skip", from, to, action, state, door, opens, closes ) );
+			}
+		}
+		if ( closing is not null ) steps.Add( closing );
+	}
+}

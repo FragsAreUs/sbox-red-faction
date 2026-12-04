@@ -24,7 +24,7 @@ sealed class GameFiles
 				var archive = new Archive( () => File.OpenRead( path ) );
 				Add( archive );
 				string name = Path.GetFileName( path ).ToLowerInvariant();
-				if ( !name.StartsWith( "terr01_l" ) && name is not ("humans.vpp_pc" or "items.vpp_pc" or "items_mp.vpp_pc" or "cloth_sim.vpp_pc") && !(Remastered && name == "chunks.vpp_pc") ) continue;
+				if ( !name.StartsWith( "terr01_l" ) && name is not ("humans.vpp_pc" or "items.vpp_pc" or "items_mp.vpp_pc" or "cloth_sim.vpp_pc" or "vehicles_r.vpp_pc") && !(Remastered && name == "chunks.vpp_pc") ) continue;
 				foreach ( var container in archive.Files.Where( f => f.Name.EndsWith( ".str2_pc", StringComparison.OrdinalIgnoreCase ) ) ) Add( archive.Container( container ) );
 			}
 			catch ( Exception e ) { Failed.Add( $"{Path.GetFileName( path )}: {e.Message}" ); }
@@ -114,6 +114,26 @@ static class Kinds
 		Each( ".rig_pc", null, k => _ = new Rig( Get( k ) ) );
 		Each( ".anim_pc", null, k => _ = new Animation( Get( k ), true ) );
 		Each( ".sim_pc", null, k => _ = new ClothFile( Get( k ), true ) );
+		vertices = triangles = 0;
+		int parts = 0, hulls = 0, lights = 0, tracks = 0;
+		var models = new HashSet<string>();
+		Each( ".ccar_pc", () => $": {vertices} vertices, {triangles} triangles, {parts} parts, {lights} lights, {tracks} tracks, {hulls} hulls", k =>
+		{
+			models.Add( Base( k ) );
+			var file = new VehicleFile( Get( k ), Get( k.Replace( ".ccar", ".gcar" ) ) );
+			vertices += file.Positions.Length;
+			triangles += file.Submeshes.Sum( s => s.Sum( p => p.Triangles.Count / 3 ) );
+			parts += file.Parts.Count;
+			lights += file.Lights.Count + file.Parts.Sum( x => x.Lights.Count );
+			tracks += file.Tracks.Count;
+			hulls += file.ReadShapes().Sum( x => x.Count );
+			if ( 1 + file.Parts.Count + 2 * (file.Lights.Count + file.Parts.Sum( x => x.Lights.Count )) > 255 ) throw new InvalidDataException( "too many bones" );
+			if ( file.Parts.Find( x => x.Type == VehiclePartType.Other ) is { } other ) throw new InvalidDataException( $"{other.Name}, whatever that is" );
+		} );
+		var vehicles = VehicleTable.Read( n => game.Text( n )! );
+		var without = vehicles.Where( x => !models.Contains( x.Mesh ) ).Select( x => x.Name ).ToList();
+		Console.WriteLine( $"vehicles: {vehicles.Count}, {without.Count} without a model ({string.Join( "; ", without.Take( 3 ) )}), {vehicles.Select( x => x.Mesh ).Distinct().Count()} of the {models.Count} models used; their list is {VehicleTable.Listing( n => game.Text( n )!, vehicles ).Length} letters" );
+
 		var formats = new SortedDictionary<int, int>();
 		Each( ".cpeg_pc", () => $": {string.Join( ", ", formats.Select( x => $"{x.Key}: {x.Value}" ) )}", k =>
 		{

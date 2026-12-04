@@ -50,7 +50,8 @@ public sealed record Character( string Mesh, string Rig, List<string> Sets )
 
 /// <summary>
 /// A character as a model with its skeleton, and animations made for it. For game code that blends them itself there are below it what its animations
-/// are (&lt;kind of weapon&gt;.set, see AnimationSets.Listing) and each clip's data (&lt;clip&gt;.clip, or &lt;clip&gt;.mirror.clip, see ClipData).
+/// are (&lt;kind of weapon&gt;.set, or &lt;set&gt;.&lt;kind of weapon&gt;.set for another set than its own such as a vehicle's, see AnimationSets.Listing)
+/// and each clip's data (&lt;clip&gt;.clip, or &lt;clip&gt;.mirror.clip, see ClipData).
 /// </summary>
 public class CharacterLoader : ResourceLoader<CharacterMount>
 {
@@ -68,6 +69,7 @@ public class CharacterLoader : ResourceLoader<CharacterMount>
 		type = ResourceType.Text;
 		var parts = name.Split( '.' );
 		if ( parts.Length == 2 && parts[1] == "set" ) return new SetLoader( _character.Sets, parts[0] );
+		if ( parts.Length == 3 && parts[2] == "set" ) return new SetLoader( new() { parts[0] + ".xtbl" }, parts[1] );
 		type = ResourceType.Binary;
 		bool mirrored = parts.Length == 3 && parts[1] == "mirror";
 		return parts[^1] == "clip" && (parts.Length == 2 || mirrored) ? new ClipLoader( this, parts[0], mirrored ) : null;

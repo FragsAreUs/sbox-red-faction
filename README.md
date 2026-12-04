@@ -19,7 +19,8 @@ s&box's [contribution guidelines](https://github.com/Facepunch/sbox-public/blob/
 
 - **Guerrilla:** 146 characters with their skeletons, heads, clothes and the commonest of their animations, and how the clothes swing. 614 buildings with their pieces, hulls and links, 123 rocks, 102 zones: what stands in them, their ground near by in 918 pieces (its
   layers, cliffs and roads, solid), the grass and small rocks on it, and all of it from afar. And
-  2,380 textures, and 1,902 sounds with the lists they are played by (how loud, how far, how often, what steps sound like). The test game turns zones into a world and breaks buildings, its loose props fall and are pushed; the mount has no scenes of its own yet.
+  2,380 textures, and 1,902 sounds with the lists they are played by (how loud, how far, how often, what steps sound like). 74 vehicles in parts, with the list of the 130 that use them and all
+  their numbers. The test game turns zones into a world and breaks buildings, its loose props fall and are pushed; the mount has no scenes of its own yet.
 - **Guerrilla Re-Mars-tered:** the same of its own files, at `mount://rfgr/`: 146 characters, 582 buildings (the other 32 are multiplayer's, in containers the mount doesn't
   look into), 122 rocks, 102 zones, 918 pieces of ground, 2,395 textures and 1,902 sounds. The test game uses either edition's.
 - **Armageddon:** 55 characters with their skeletons and clothes (82 models with their variants), and how the clothes swing, the commonest animations of 43 of them, and 1,189 textures besides
@@ -33,7 +34,7 @@ s&box's [contribution guidelines](https://github.com/Facepunch/sbox-public/blob/
   - `Code/Guerrilla/`, `Code/Armageddon/`: each game's mount, file formats and loaders.
 - `TestGame/`: buildings that break (`BreakableBuilding`, `Structure`), a world that streams (`WorldStreamer`), a walking alien
   (`AlienWalker`), Guerrilla's player on foot with its camera (`GuerrillaPlayer`, `GuerrillaCamera`), its loose
-  props (`PushedProp`), its animations (`AnimationMixer`), its
+  props (`PushedProp`), its vehicles (`GuerrillaVehicle` and `Vehicle...`), its animations (`AnimationMixer`), its
   sounds (`GuerrillaSounds`, `PersonSounds`, `Surroundings`, `Wind`) and a camera to fly round with (`FlyCamera`).
 - `Check/`: compiles both projects against your installed s&box, runs s&box's code rules over them and reads all the kinds of
   Guerrilla's files the mounts use. s&box isn't started. `Check/Editor/` has scripts for an open editor.
@@ -48,6 +49,8 @@ You need s&box and at least one of the games, installed through Steam.
    mouse button to aim and C to change shoulder. 1 and 2 start in Parker and in Dust, R goes back to the start and F flies: then Shift is faster,
    and Space and Ctrl go up and down. In the console, `rfg_sound <name>` plays a sound (the names are in `mount://rfg/sounds.txt`), `rfg_fov` sets how
    wide the camera sees (45 to 85) and `rfg_edition rfgr` changes to Re-Mars-tered (`rfg` changes back).
+   `rfg_vehicle <name>` puts a vehicle before you (without a name it lists them): E gets in and out, then the move keys drive, Space is the handbrake,
+   C changes how far off the camera is and Shift is the horn.
 
 To work on the mounts alone, open `GeoMod/.sbproj`.
 

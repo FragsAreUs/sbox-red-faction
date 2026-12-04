@@ -13,9 +13,12 @@ namespace GeoMod.Guerrilla;
 /// </remarks>
 public static class CollisionShapes
 {
-	public static List<List<Vec3[]>> Read( byte[] c )
+	public static List<List<Vec3[]>> Read( byte[] c ) => Read( c, Bytes.I32( c, 0x1C ) );
+
+	/// <param name="section">Where it is in the file.</param>
+	public static List<List<Vec3[]>> Read( byte[] c, int section )
 	{
-		int section = Bytes.I32( c, 0x1C ), at = section + 16;
+		int at = section + 16;
 		if ( Bytes.Name( c, section, 4 ) == "MCKH" && HavokFile.Is( c, at ) ) return Read( new HavokFile( c, at ) );
 		if ( Bytes.Name( c, section, 4 ) != "MCKH" || Bytes.U32( c, at ) != 0x57E0E057 || Bytes.U32( c, at + 4 ) != 0x10C0C010 )
 			throw new InvalidDataException( "no Havok collision where the header says" );
