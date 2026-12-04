@@ -6,7 +6,7 @@ namespace GeoMod.Guerrilla;
 /// <summary>
 /// A building or rock as a model: its first object, whole. Below it, its groups (group_n.vmdl, at the building's origin) and
 /// its pieces (piece_n.vmdl, centred on the piece); and for the object of a uid, object_uid.vmdl, group_uid_n.vmdl,
-/// piece_uid_n.vmdl and object_uid.pieces. Its named places are points.txt.
+/// piece_uid_n.vmdl, object_uid.pieces and object_uid.meshes. Its named places are points.txt.
 /// </summary>
 public class BuildingLoader : ResourceLoader<GuerrillaMount>
 {
@@ -40,6 +40,11 @@ public class BuildingLoader : ResourceLoader<GuerrillaMount>
 		uint uid = 0;
 		if ( parts[0] == "object" && parts.Length == 2 && uint.TryParse( parts[1], out uid ) )
 		{
+			if ( name.EndsWith( ".meshes" ) )
+			{
+				type = ResourceType.Binary;
+				return new PieceMeshesLoader( _file, uid );
+			}
 			if ( !name.EndsWith( ".pieces" ) ) return new PartLoader( _file, uid, PartKind.Object, 0 );
 			type = ResourceType.Binary;
 			return new PiecesLoader( _file, uid );
@@ -55,21 +60,9 @@ public class BuildingLoader : ResourceLoader<GuerrillaMount>
 	/// <param name="hulls">Or its collision's hulls.</param>
 	public static Model Build( GuerrillaMount mount, string path, ChunkFile chunk, IEnumerable<PlacedSubmesh> submeshes, Vector3 centre, bool solid = false, List<List<Vector3>> hulls = null )
 	{
-		var meshes = new Dictionary<int, (List<SurfaceVertex> Vertices, List<int> Indices)>();
-		foreach ( var placed in submeshes )
-		{
-			foreach ( var part in chunk.Submeshes[placed.Submesh].Parts )
-			{
-				if ( !meshes.TryGetValue( part.Material, out var mesh ) )
-					meshes[part.Material] = mesh = (new(), new());
-				Add( chunk, placed, part, centre, mesh.Vertices, mesh.Indices );
-			}
-		}
-
 		var builder = Model.Builder.WithName( path );
-		foreach ( var (material, (vertices, indices)) in meshes )
+		foreach ( var (material, vertices, indices) in Meshes( chunk, submeshes, centre ) )
 		{
-			if ( indices.Count == 0 ) continue;
 			var mesh = new Mesh( mount.MaterialFor( chunk, material ) );
 			mesh.CreateVertexBuffer<SurfaceVertex>( vertices.Count, vertices );
 			mesh.CreateIndexBuffer( indices.Count, indices );
@@ -80,6 +73,22 @@ public class BuildingLoader : ResourceLoader<GuerrillaMount>
 		if ( hulls is not null )
 			foreach ( var hull in hulls ) builder.AddCollisionHull( hull );
 		return builder.Create();
+	}
+
+	/// <summary>Some of a building's submeshes as meshes, one for each material, in the order a model of them has them; none empty.</summary>
+	public static List<(int Material, List<SurfaceVertex> Vertices, List<int> Indices)> Meshes( ChunkFile chunk, IEnumerable<PlacedSubmesh> submeshes, Vector3 centre )
+	{
+		var meshes = new Dictionary<int, (List<SurfaceVertex> Vertices, List<int> Indices)>();
+		foreach ( var placed in submeshes )
+		{
+			foreach ( var part in chunk.Submeshes[placed.Submesh].Parts )
+			{
+				if ( !meshes.TryGetValue( part.Material, out var mesh ) )
+					meshes[part.Material] = mesh = (new(), new());
+				Add( chunk, placed, part, centre, mesh.Vertices, mesh.Indices );
+			}
+		}
+		return meshes.Where( x => x.Value.Indices.Count > 0 ).Select( x => (x.Key, x.Value.Vertices, x.Value.Indices) ).ToList();
 	}
 
 	static void Add( ChunkFile chunk, PlacedSubmesh placed, MeshPart part, Vector3 centre, List<SurfaceVertex> vertices, List<int> indices )
@@ -163,10 +172,16 @@ public class PartLoader : ResourceLoader<GuerrillaMount>
 		if ( _kind == PartKind.Group )
 			return _number >= 0 && _number < breakable.Groups.Count ? BuildingLoader.Build( Host, Path, chunk, new[] { breakable.Groups[_number].Whole }, Vector3.Zero ) : null;
 
-		var group = breakable.Groups.FirstOrDefault( x => _number >= x.First && _number < x.First + x.Count );
-		if ( group is null || breakable.Pieces[_number].Submesh < 0 ) return null;
-		var box = BBox.FromPoints( new[] { Units.Point( breakable.Pieces[_number].BoxMin ), Units.Point( breakable.Pieces[_number].BoxMax ) } );
-		return BuildingLoader.Build( Host, Path, chunk, new[] { group.Whole with { Submesh = breakable.Pieces[_number].Submesh } }, box.Center );
+		return PieceOf( breakable, _number ) is { } piece ? BuildingLoader.Build( Host, Path, chunk, new[] { piece.Placed }, piece.Centre ) : null;
+	}
+
+	/// <summary>Where a piece's submesh is, and its centre, the origin of its model. Null if it isn't drawn.</summary>
+	public static (PlacedSubmesh Placed, Vector3 Centre)? PieceOf( Breakable breakable, int number )
+	{
+		var group = breakable.Groups.FirstOrDefault( x => number >= x.First && number < x.First + x.Count );
+		if ( group is null || breakable.Pieces[number].Submesh < 0 ) return null;
+		var box = BBox.FromPoints( new[] { Units.Point( breakable.Pieces[number].BoxMin ), Units.Point( breakable.Pieces[number].BoxMax ) } );
+		return (group.Whole with { Submesh = breakable.Pieces[number].Submesh }, box.Center);
 	}
 
 	/// <summary>A loose prop's collision, null for anything else: it can be a physics object as it is.</summary>
@@ -176,5 +191,77 @@ public class PartLoader : ResourceLoader<GuerrillaMount>
 		var shapes = CollisionShapes.Read( mount.ReadFile( file ) );
 		int shape = chunk.Loose[prop.Number].Pieces[0].Shape;
 		return shape < shapes.Count ? shapes[shape].Where( x => x.Length >= 4 ).Select( x => x.Select( Units.Point ).ToList() ).ToList() : null;
+	}
+}
+
+/// <summary>
+/// A building's pieces' meshes, for game code to draw many of them as one: object_uid.meshes. Little-endian int32 and float32:
+///   "RFGM", version 1, pieces; for each piece its meshes (0 if it isn't drawn); for each mesh its vertices and indices,
+///   each vertex position (3), normal (3), tangent (4) and its three UVs (2 each), then the indices.
+/// A piece's meshes are those of piece_uid_n.vmdl, in its order (its materials' order) and round the same centre.
+/// </summary>
+public class PieceMeshesLoader : ResourceLoader<GuerrillaMount>
+{
+	readonly string _file;
+	readonly uint _uid;
+
+	public PieceMeshesLoader( string file, uint uid )
+	{
+		_file = file;
+		_uid = uid;
+	}
+
+	protected override object Load()
+	{
+		var chunk = Host.ReadChunk( _file );
+		var building = chunk.ObjectOf( _uid );
+		if ( building is null || chunk.PartsOf( building ) is not { } breakable ) return null;
+		var ints = new List<int> { 0x4D474652, 1, breakable.Pieces.Count };
+		var floats = new List<float>();
+		var blocks = new List<(int Ints, int Floats)>();
+		for ( int n = 0; n < breakable.Pieces.Count; n++ )
+		{
+			var meshes = PartLoader.PieceOf( breakable, n ) is { } piece ? BuildingLoader.Meshes( chunk, new[] { piece.Placed }, piece.Centre ) : new();
+			ints.Add( meshes.Count );
+			foreach ( var (_, vertices, indices) in meshes )
+			{
+				ints.Add( vertices.Count );
+				ints.Add( indices.Count );
+				blocks.Add( (ints.Count, floats.Count) );
+				foreach ( var v in vertices )
+				{
+					floats.Add( v.Position.x ); floats.Add( v.Position.y ); floats.Add( v.Position.z );
+					floats.Add( v.Normal.x ); floats.Add( v.Normal.y ); floats.Add( v.Normal.z );
+					floats.Add( v.Tangent.x ); floats.Add( v.Tangent.y ); floats.Add( v.Tangent.z ); floats.Add( v.Tangent.w );
+					floats.Add( v.Uv0.x ); floats.Add( v.Uv0.y ); floats.Add( v.Uv1.x ); floats.Add( v.Uv1.y ); floats.Add( v.Uv2.x ); floats.Add( v.Uv2.y );
+				}
+				ints.AddRange( indices );
+				blocks.Add( (ints.Count, floats.Count) );
+			}
+		}
+		// The ints and floats in the order they come: a mesh's vertices sit between its counts and its indices
+		var bytes = new byte[(ints.Count + floats.Count) * 4];
+		var intArray = ints.ToArray();
+		var floatArray = floats.ToArray();
+		int at = 0, fromInt = 0, fromFloat = 0;
+		void Ints( int to )
+		{
+			Buffer.BlockCopy( intArray, fromInt * 4, bytes, at, (to - fromInt) * 4 );
+			at += (to - fromInt) * 4;
+			fromInt = to;
+		}
+		void Floats( int to )
+		{
+			Buffer.BlockCopy( floatArray, fromFloat * 4, bytes, at, (to - fromFloat) * 4 );
+			at += (to - fromFloat) * 4;
+			fromFloat = to;
+		}
+		for ( int k = 0; k < blocks.Count; k += 2 )
+		{
+			Ints( blocks[k].Ints );
+			Floats( blocks[k + 1].Floats );
+		}
+		Ints( ints.Count );
+		return bytes;
 	}
 }

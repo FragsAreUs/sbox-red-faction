@@ -546,6 +546,7 @@ public sealed partial class WorldBuilding
 		if ( Structure.Touched )
 			using ( Slow.Time( "carrying" ) ) Test();
 		Settle();
+		UpdateHeaps( delta );
 	}
 
 	/// <summary>Slower than this, in metres a second, for so long and a part in a heap is held back until it rests.</summary>
@@ -664,6 +665,7 @@ public sealed partial class WorldBuilding
 		foreach ( var ahead in _ahead.Values ) ahead.Delete();
 		_ahead.Clear();
 		foreach ( var drawn in _groups.Values ) drawn.Delete();
+		RemoveHeaps();
 		foreach ( var drawn in _pieces.Values ) drawn.Delete();
 		if ( _body.IsValid() ) _body.Remove();
 	}
