@@ -16,6 +16,7 @@ public sealed class HeldWeapon
 		public Transform[] Rest;
 		public int[] Parents;
 		public Transform[] Bones;
+		public bool Bends;
 		/// <summary>Whether it is at a place on the weapon, or in the other hand.</summary>
 		public string Tag;
 		public bool InHand;
@@ -82,6 +83,9 @@ public sealed class HeldWeapon
 		var bones = model.Bones.AllBones;
 		made.Rest = bones.Select( x => x.LocalTransform ).ToArray();
 		made.Parents = bones.Select( x => x.Parent?.Index ?? -1 ).ToArray();
+		made.Bends = made.Rest.Length > 0;
+		// What doesn't bend has its places on the whole of it
+		if ( !made.Bends ) (made.Rest, made.Parents) = (new[] { Transform.Zero }, new[] { -1 });
 		made.Bones = new Transform[made.Rest.Length];
 		made.Object.Enabled = true;
 		made.Renderer.Enabled = false;
@@ -141,7 +145,7 @@ public sealed class HeldWeapon
 		}
 		if ( !visible || one.Renderer.SceneModel is not { } model || !model.IsValid() ) return;
 		model.Transform = at;
-		for ( int b = 0; b < one.Bones.Length; b++ ) model.SetBoneWorldTransform( b, one.Bones[b] );
+		for ( int b = 0; b < one.Bones.Length && one.Bends; b++ ) model.SetBoneWorldTransform( b, one.Bones[b] );
 	}
 
 	/// <summary>Where a place is on the model as it is made.</summary>

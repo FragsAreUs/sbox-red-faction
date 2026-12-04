@@ -21,12 +21,15 @@ public sealed class GuerrillaEffect
 	public float Away => Place.Position.Distance( SoundSystem.Ear ) / M;
 
 	GuerrillaLoop _loop;
+	readonly float _volume;
 	bool _starting, _heard;
 
 	/// <summary>Starts one.</summary>
 	/// <param name="goes">Whether it goes on until it is stopped.</param>
-	public GuerrillaEffect( EffectLists.Kind kind, Transform place, bool goes )
+	/// <param name="volume">How loud, times what its sound says.</param>
+	public GuerrillaEffect( EffectLists.Kind kind, Transform place, bool goes, float volume = 1 )
 	{
+		_volume = volume;
 		Kind = kind;
 		Place = place;
 		Goes = goes;
@@ -38,7 +41,7 @@ public sealed class GuerrillaEffect
 		if ( Kind.Sound != "" && (await GuerrillaSounds.Cues()).TryGetValue( Kind.Sound, out var cue ) )
 		{
 			if ( cue.Loops ) Cue = cue;
-			else if ( !Over ) Sound = await GuerrillaSounds.Play( Kind.Sound, Place.Position );
+			else if ( !Over ) Sound = await GuerrillaSounds.Play( Kind.Sound, Place.Position, volume: _volume );
 			if ( Over && Kind.SoundEnds ) Sound?.Stop( Fade );
 		}
 		if ( Kind.Loop != "" && !Over )
@@ -72,7 +75,7 @@ public sealed class GuerrillaEffect
 	async Task StartSound()
 	{
 		_starting = true;
-		Sound = await GuerrillaSounds.Play( Kind.Sound, Place.Position );
+		Sound = await GuerrillaSounds.Play( Kind.Sound, Place.Position, volume: _volume );
 		_starting = false;
 		if ( !Over && _heard ) return;
 		Sound?.Stop( Fade );

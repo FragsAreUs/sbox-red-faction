@@ -36,6 +36,11 @@ public sealed class EffectHost
 	public Transform Place { get; private set; }
 
 	readonly EffectLists _lists;
+	/// <summary>How much of it must be gone for it to count as destroyed.</summary>
+	const float MostGone = 0.5f;
+
+	public bool Destroyed { get; private set; }
+
 	bool _moved;
 	float _tipped;
 
@@ -119,6 +124,32 @@ public sealed class EffectHost
 			slot.Dead = true;
 			Run( slot, null );
 		}
+	}
+
+	/// <summary>What it stands on broke: what is at a piece that came off goes with it, the rest once most of it is gone.</summary>
+	public void Check( Structure structure, EffectSystem effects )
+	{
+		if ( structure is not { Touched: true } || structure.File.Pieces.Count == 0 ) return;
+		Destroyed = structure.LostShare >= MostGone;
+		foreach ( var slot in Slots )
+		{
+			if ( slot.Dead ) continue;
+			bool dies = Destroyed;
+			if ( slot.On.IsPoint ) dies = structure.PartOf( structure.PieceAt( slot.Local.Position ) ) != 0;
+			if ( !dies ) continue;
+			slot.Dead = true;
+			Run( slot, null );
+			if ( slot.On.IsPoint ) _ = Die( slot, effects );
+		}
+	}
+
+	/// <summary>What dies may first burn, and then end with an effect.</summary>
+	async Task Die( Slot slot, EffectSystem effects )
+	{
+		var before = slot.On.Prefix != "" ? effects.Run( slot.On.Prefix, PlaceOf( slot ), goes: (slot.On.Flags & EffectLists.PointFlags.PrefixOnce) != 0 ) : null;
+		if ( slot.On.Most > 0 || slot.On.Least > 0 ) await GameTask.DelaySeconds( Game.Random.Float( slot.On.Least, MathF.Max( slot.On.Least, slot.On.Most ) ) );
+		before?.Stop();
+		if ( slot.On.Death != "" ) effects.Run( slot.On.Death, PlaceOf( slot ) );
 	}
 
 	public void Stop()

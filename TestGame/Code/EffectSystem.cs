@@ -59,12 +59,23 @@ public sealed class EffectSystem : GameObjectSystem<EffectSystem>
 				else host.Stop();
 			}
 		var kiosks = new List<EffectHost>();
-		foreach ( var zone in _zones.Values ) kiosks.AddRange( zone.Hosts.Where( x => x.Thing.Kiosk && x.Ready ) );
+		foreach ( var zone in _zones.Values ) kiosks.AddRange( zone.Hosts.Where( x => x.Thing.Kiosk && x.Ready && !x.Destroyed ) );
 		_kiosks.Update( _lists, kiosks, Scene );
+
+		foreach ( var (effect, until) in _once.ToList() )
+		{
+			effect.Update();
+			if ( !effect.Over && Time.Now < until ) continue;
+			effect.Stop();
+			_once.Remove( (effect, until) );
+		}
 
 		_since += Time.Delta;
 		if ( _since < Each ) return;
 		_since = 0;
+		foreach ( var zone in _zones.Values )
+			foreach ( var host in zone.Hosts )
+				if ( host.Ready && host.Thing.Prop is null ) host.Check( world.StructureOf( host.Zone, host.Number ), this );
 		Hear();
 	}
 
@@ -99,8 +110,26 @@ public sealed class EffectSystem : GameObjectSystem<EffectSystem>
 		foreach ( var effect in zone.Placed ) effect.Stop();
 	}
 
+	/// <summary>How long one that just happens is kept, in seconds.</summary>
+	const float Once = 15;
+
+	readonly List<(GuerrillaEffect Effect, float Until)> _once = new();
+
+	/// <summary>Runs one that just happens.</summary>
+	/// <param name="volume">How loud, times what it says.</param>
+	/// <param name="goes">Whether it goes on until it is stopped.</param>
+	public GuerrillaEffect Run( string name, Transform place, float volume = 1, bool goes = false )
+	{
+		if ( _lists is null || !_lists.Kinds.TryGetValue( name.ToLowerInvariant(), out var kind ) ) return null;
+		var effect = new GuerrillaEffect( kind, place, goes, volume );
+		_once.Add( (effect, Time.Now + Once) );
+		return effect;
+	}
+
 	IEnumerable<GuerrillaEffect> Running()
 	{
+		foreach ( var (effect, _) in _once )
+			if ( !effect.Over ) yield return effect;
 		foreach ( var zone in _zones.Values )
 		{
 			foreach ( var effect in zone.Placed )

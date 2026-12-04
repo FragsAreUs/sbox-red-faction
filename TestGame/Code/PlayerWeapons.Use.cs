@@ -19,12 +19,15 @@ public sealed partial class PlayerWeapons
 	WeaponData.Blow _blow;
 	Vector3 _blockedWay;
 	Vector3[] _lastPoints;
-	readonly HashSet<GameObject> _struck = new();
+	AnimationMixer.Acting _recoil;
+	int _hits;
+	float _sweepIn;
+	readonly HashSet<object> _struck = new();
 	readonly List<WeaponProjectile> _thrown = new();
 	readonly Random _random = new();
 	Task<GuerrillaLoop> _loop;
 	float _refire;
-	bool _delayed, _quickTurn, _released, _blocked, _airBlow, _secondDone, _askedBlow, _placing, _atWall;
+	bool _delayed, _quickTurn, _released, _blocked, _airBlow, _stopped, _secondDone, _askedBlow, _placing, _atWall, _marked;
 
 	void Keys( WeaponData data )
 	{
@@ -60,7 +63,7 @@ public sealed partial class PlayerWeapons
 
 	static async Task Stop( Task<GuerrillaLoop> loop )
 	{
-		if ( await loop is { } sound ) sound.Stop();
+		if ( await loop is { } sound ) sound.Stop( 0.1f );
 	}
 
 	/// <summary>The trigger is pulled, or still held, or it is from before and he has only now turned.</summary>
@@ -152,7 +155,10 @@ public sealed partial class PlayerWeapons
 			{
 				Fired?.Invoke( data, muzzle.Position, way );
 				var hit = Scene.Trace.Ray( from, from + way * reach * M ).IgnoreGameObjectHierarchy( GameObject ).UseHitboxes().Run();
-				if ( hit.Hit ) ShotHit?.Invoke( new WeaponHit( data, null, hit.HitPosition, hit.Normal, way, hit.GameObject ) );
+				if ( !hit.Hit ) continue;
+				var shot = new WeaponHit( data, null, hit.HitPosition, hit.Normal, way, hit.GameObject, hit.Shape );
+				Scene.GetSystem<HitEffects>()?.Shot( shot, OnTo( hit ) );
+				ShotHit?.Invoke( shot );
 			}
 		Spread.Shot( data );
 	}
@@ -168,6 +174,7 @@ public sealed partial class PlayerWeapons
 		{
 			_thrown.Remove( one );
 			ProjectileEnded?.Invoke( one, hit );
+			Explode( one, hit );
 			if ( hit is { } at ) ProjectileHit( one, at );
 		};
 		projectile.Touched = ProjectileHit;
@@ -175,7 +182,24 @@ public sealed partial class PlayerWeapons
 		Launched?.Invoke( projectile );
 	}
 
-	void ProjectileHit( WeaponProjectile one, SceneTraceResult hit ) => ShotHit?.Invoke( new WeaponHit( one.Weapon, null, hit.HitPosition, hit.Normal, one.Velocity.Normal, hit.GameObject ) );
+	/// <summary>What ends with an explosion does.</summary>
+	void Explode( WeaponProjectile one, SceneTraceResult? hit )
+	{
+		var normal = hit?.Normal ?? (one.Stuck ? one.WorldRotation.Up : Vector3.Up);
+		var place = new Transform( one.WorldPosition, Rotation.LookAt( normal ) );
+		var on = hit is { } at ? World?.SurfaceOf( at ).Material : one.On;
+		_ = Scene.GetSystem<Explosions>()?.Explode( one.Weapon.Explosion, place, GameObject, on );
+	}
+
+	WorldStreamer World => Scene.GetAllComponents<WorldStreamer>().FirstOrDefault();
+
+	void ProjectileHit( WeaponProjectile one, SceneTraceResult hit )
+	{
+		var shot = new WeaponHit( one.Weapon, null, hit.HitPosition, hit.Normal, one.Velocity.Normal, hit.GameObject, hit.Shape );
+		// What only bounces or sticks makes none
+		if ( one.Weapon.Values.Text( "bullet_group" ) is not null ) Scene.GetSystem<HitEffects>()?.Shot( shot, OnTo( hit ) );
+		ShotHit?.Invoke( shot );
+	}
 
 	static async Task Show( ModelRenderer body, string path )
 	{
@@ -284,8 +308,11 @@ public sealed partial class PlayerWeapons
 		StopLoop();
 		(_swing, _blow, _airBlow) = (swing, blow, air);
 		_struck.Clear();
+		_marked = false;
 		_lastPoints = null;
-		_secondDone = _askedBlow = _delayed = _quickTurn = false;
+		_hits = 0;
+		_sweepIn = 0;
+		_stopped = _secondDone = _askedBlow = _delayed = _quickTurn = false;
 		if ( data.IsMelee ) _ready = 0;
 		else SetReady( 5 );
 		_blocked = true;
@@ -300,6 +327,7 @@ public sealed partial class PlayerWeapons
 		{
 			if ( _throw is not null && _blocked && _placing ) return Vector3.Zero;
 			if ( !_blocked || _airBlow || !Striking ) return null;
+			if ( _stopped ) return Vector3.Zero;
 			// The clip's whole way is spread over it evenly: Guerrilla goes by each of its frames
 			return WorldRotation.Forward * (_swing.Clip.Movement.x / M / _swing.Clip.Length);
 		}
@@ -316,11 +344,19 @@ public sealed partial class PlayerWeapons
 			if ( _askedBlow ) Blow( "primary" );
 			return;
 		}
+		if ( _stopped )
+		{
+			// Once he has recoiled, the rest of the swing fades
+			if ( Current.Data.Class != "melee_sledgehammer" || !_mixed.Mixer.IsDoing( _recoil ) ) _mixed.Mixer.LetGo( _swing, 12 / 30f );
+			if ( _swing.Out > 0 && _swing.OutFor > _swing.Out / 2 ) _blocked = false;
+			return;
+		}
 		if ( _blocked && !_blow.KeepsFacing ) _blockedWay = Rotation.FromYaw( _camera.Heading ).Forward;
 		float time = _swing.Time, start = _swing.Notes.TimeOf( "impact start" ), end = _swing.Notes.TimeOf( "impact end" ), second = _swing.Notes.TimeOf( "secondary impact" );
-		if ( start >= 0 && time >= start && time <= end ) Sweep();
-		else _lastPoints = null;
-		if ( second < 0 || time < second || _secondDone ) return;
+		_sweepIn -= Time.Delta;
+		if ( start < 0 || time < start || time > end ) _lastPoints = null;
+		else if ( _sweepIn <= 0 ) Sweep();
+		if ( _stopped || second < 0 || time < second || _secondDone ) return;
 		_secondDone = true;
 		SecondPart();
 	}
@@ -336,8 +372,10 @@ public sealed partial class PlayerWeapons
 		return points.ToArray();
 	}
 
+	/// <summary>What is between here and where it was: each of the world's pieces is struck again, as Guerrilla does at its thirty frames a second.</summary>
 	void Sweep()
 	{
+		_sweepIn = 1 / 30f;
 		var points = Points();
 		if ( _lastPoints is not null && _lastPoints.Length == points.Length )
 			for ( int n = 0; n < points.Length; n++ )
@@ -359,8 +397,36 @@ public sealed partial class PlayerWeapons
 
 	void Struck( SceneTraceResult hit, Vector3 way, bool second )
 	{
-		if ( !hit.GameObject.IsValid() || !_struck.Add( hit.GameObject ) ) return;
-		SwingHit?.Invoke( new WeaponHit( Current.Data, _blow, hit.HitPosition, hit.Normal, way, hit.GameObject, second ) );
+		// The world's buildings have a body and no object
+		object thing = hit.GameObject.IsValid() ? hit.GameObject : hit.Body;
+		bool held = World?.PieceOf( hit.Shape ) is not null;
+		if ( thing is null || !_struck.Add( thing ) && !held ) return;
+		// The more it has hit the less it does, down to a fifth
+		float times = MathX.Lerp( 1, 0.2f, (_hits++ / 100f).Clamp( 0, 1 ) );
+		var blow = new WeaponHit( Current.Data, _blow, hit.HitPosition, hit.Normal, way, hit.GameObject, hit.Shape, second, times );
+		var on = OnTo( hit );
+		bool through = held ? WorldDamage.Blow( World, blow ) : GoesThrough( hit );
+		SwingHit?.Invoke( blow );
+		// One effect a blow, and one of what stops it
+		if ( !_marked || !through ) Scene.GetSystem<HitEffects>()?.Blow( blow, on );
+		_marked = true;
+		if ( !through ) StopSwing();
+	}
+
+	/// <summary>What it hit counts as.</summary>
+	(string Material, string Shape) OnTo( SceneTraceResult hit ) => hit.GameObject.IsValid() && hit.GameObject.GetComponentInParent<SkinnedModelRenderer>() is not null ? ("flesh", "solid") : World?.SurfaceOf( hit ) ?? ("terrain", "solid");
+
+	/// <summary>People and what moves let a blow through, the ground and what never breaks don't.</summary>
+	static bool GoesThrough( SceneTraceResult hit ) => hit.GameObject.IsValid() && (hit.GameObject.GetComponentInParent<Rigidbody>() is not null || hit.GameObject.GetComponentInParent<SkinnedModelRenderer>() is not null);
+
+	/// <summary>The swing stops where it is, and he recoils from what he struck.</summary>
+	void StopSwing()
+	{
+		if ( _stopped || !Striking ) return;
+		_stopped = true;
+		_askedBlow = false;
+		_mixed.Mixer.Hold( _swing );
+		_recoil = _mixed.Mixer.Do( "impact from front", AnimationMixer.HighestLevel );
 	}
 
 	/// <summary>Says what weapons do as it happens, for testing.</summary>
@@ -369,6 +435,7 @@ public sealed partial class PlayerWeapons
 
 	protected override void OnStart()
 	{
+		ShotHit += hit => { if ( World is { } world ) WorldDamage.Shot( world, hit ); };
 		Fired += ( weapon, from, way ) => Say( $"{weapon.Name} fired, spread {Spread.Now:0.00}" );
 		ShotHit += hit => Say( $"{hit.Weapon.Name} hit {hit.Object?.Name} at {hit.Place}" );
 		DryFired += weapon => Say( $"{weapon.Name} is empty" );

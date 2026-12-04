@@ -32,13 +32,16 @@ public sealed class AnimationMixer
 		/// <summary>Whether what it changes from its start is added to the rest, instead of going over it.</summary>
 		public bool Adds { get; init; }
 		/// <summary>How fast it is played.</summary>
-		public float Rate { get; init; } = 1;
+		public float Rate { get; set; } = 1;
 		public float Time { get; set; }
 		/// <summary>Set once it is to end: from then it fades out.</summary>
 		public float Until { get; set; }
 		/// <summary>Up to where its marks were passed.</summary>
 		public float Passed { get; set; } = -1;
-		public bool Fading => Time > Until - Clip.BlendOut;
+		/// <summary>How long one that stands still takes to fade out, and how long it has.</summary>
+		public float Out { get; set; }
+		public float OutFor { get; set; }
+		public bool Fading => Out > 0 || Time > Until - Clip.BlendOut;
 	}
 
 	AnimationSet _set;
@@ -173,6 +176,15 @@ public sealed class AnimationMixer
 		if ( action is not null ) action.Until = MathF.Min( action.Until, action.Time + action.Clip.BlendOut );
 	}
 
+	/// <summary>Has something stand still at where it is.</summary>
+	public void Hold( Acting action ) => action.Rate = 0;
+
+	/// <summary>Fades out one that stands still.</summary>
+	public void LetGo( Acting action, float seconds )
+	{
+		if ( action.Out <= 0 ) action.Out = seconds;
+	}
+
 	/// <summary>Whether it is still being done.</summary>
 	public bool IsDoing( Acting action ) => action is not null && _actions.Contains( action );
 
@@ -216,6 +228,7 @@ public sealed class AnimationMixer
 		float share = 1;
 		if ( action.Clip.BlendIn > 0 ) share = MathF.Min( share, action.Time / action.Clip.BlendIn );
 		if ( action.Clip.BlendOut > 0 ) share = MathF.Min( share, (action.Until - action.Time) / action.Clip.BlendOut );
+		if ( action.Out > 0 ) share *= 1 - action.OutFor / action.Out;
 		return share.Clamp( 0, 1 );
 	}
 
@@ -257,7 +270,11 @@ public sealed class AnimationMixer
 			foreach ( var state in _states ) state.Phase = state.Once ? MathF.Min( 1, state.Phase + by ) : Wrap( state.Phase + by );
 		}
 
-		foreach ( var action in _actions ) action.Time += delta * action.Rate;
+		foreach ( var action in _actions )
+		{
+			action.Time += delta * action.Rate;
+			if ( action.Out > 0 ) action.OutFor += delta;
+		}
 		if ( Passed is not null )
 			foreach ( var action in _actions.ToArray() )
 			{
@@ -266,7 +283,7 @@ public sealed class AnimationMixer
 				foreach ( var mark in action.Notes.Marks )
 					if ( mark.Time > from && mark.Time <= to ) Passed( action, mark );
 			}
-		_actions.RemoveAll( x => x.Time >= x.Until );
+		_actions.RemoveAll( x => x.Time >= x.Until || x.Out > 0 && x.OutFor >= x.Out );
 	}
 
 	/// <summary>The clips' rate goes to what makes them as fast as the character, not at once: slower down than up.</summary>

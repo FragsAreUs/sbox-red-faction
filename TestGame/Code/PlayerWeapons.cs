@@ -5,8 +5,10 @@ namespace RfgMountTest;
 /// <summary>Something a weapon hit: a shot, a blow or what it threw.</summary>
 /// <param name="Blow">The blow, if it was one.</param>
 /// <param name="Way">The way it came.</param>
+/// <param name="Shape">What shape of it, as the world's buildings have no object.</param>
 /// <param name="Second">Whether it is a blow's second part, that reaches ahead of the weapon.</param>
-public sealed record WeaponHit( WeaponData Weapon, WeaponData.Blow Blow, Vector3 Place, Vector3 Normal, Vector3 Way, GameObject Object, bool Second = false );
+/// <param name="Times">How much of its damage it does.</param>
+public sealed record WeaponHit( WeaponData Weapon, WeaponData.Blow Blow, Vector3 Place, Vector3 Normal, Vector3 Way, GameObject Object, PhysicsShape Shape, bool Second = false, float Times = 1 );
 
 /// <summary>
 /// The player's weapons: what is in the hand and in the slots, how they come to hand and are reloaded, and how the body is held for them, by Guerrilla's
@@ -29,6 +31,9 @@ public sealed partial class PlayerWeapons : Component
 
 	/// <summary>What a walk starts with: this game's choice, for testing.</summary>
 	static readonly string[] s_first = { "sledgehammer", "m16", "edf_pistol", "charge_placer" };
+
+	/// <summary>How many he carries.</summary>
+	const int Most = 4;
 
 	public List<Slot> Slots { get; } = new();
 	public Slot Current { get; private set; }
@@ -73,7 +78,8 @@ public sealed partial class PlayerWeapons : Component
 	}
 
 	/// <summary>Gives him weapons by their names; the first of them comes to hand if he has none.</summary>
-	public async Task Give( IEnumerable<string> names )
+	/// <param name="limit">Whether he carries no more than he can.</param>
+	public async Task Give( IEnumerable<string> names, bool limit = true )
 	{
 		if ( await WeaponData.Load() is not { } list || !this.IsValid() ) return;
 		foreach ( var name in names )
@@ -85,6 +91,8 @@ public sealed partial class PlayerWeapons : Component
 			}
 			if ( Slots.FirstOrDefault( x => x.Data.Name == name ) is not { } slot )
 			{
+				// He carries four: the new one is for the one in the hand, and the hammer stays
+				if ( limit && Slots.Count >= Most ) Drop( Current is { Data.IsMelee: false } ? Current : Slots[^1] );
 				slot = new Slot { Data = data, Model = new HeldWeapon( GameObject, data ) };
 				Slots.Add( slot );
 			}
@@ -99,6 +107,21 @@ public sealed partial class PlayerWeapons : Component
 	{
 		await Give( new[] { name } );
 		if ( this.IsValid() && Slots.FirstOrDefault( x => x.Data.Name == name ) is { } slot ) Equip( slot );
+	}
+
+	void Drop( Slot slot )
+	{
+		if ( slot == Current )
+		{
+			EndReload( false );
+			StopLoop();
+			_mixed.Mixer.Stop( _equip );
+			_equip = null;
+			_pending = false;
+			Current = null;
+		}
+		slot.Model.Destroy();
+		Slots.Remove( slot );
 	}
 
 	/// <summary>Takes a weapon in the hand: the one before is away at once, this one comes with its animation.</summary>
@@ -494,6 +517,6 @@ public sealed partial class PlayerWeapons : Component
 	static async Task GiveThem( string name )
 	{
 		if ( Any is not { } weapons || await WeaponData.Load() is not { } list ) return;
-		await weapons.Give( name == "all" ? list.Weapons.Keys : name == "" ? weapons.Slots.Select( x => x.Data.Name ).ToArray() : new[] { name } );
+		await weapons.Give( name == "all" ? list.Weapons.Keys : name == "" ? weapons.Slots.Select( x => x.Data.Name ).ToArray() : new[] { name }, name != "all" );
 	}
 }

@@ -60,8 +60,7 @@ public class GuerrillaMount : CharacterMount
 		_growths.Clear();
 		_foliageMeshes.Clear();
 		_materials.Clear();
-		_strengths = null;
-		_effectMaterials = null;
+		_solids = null;
 		_props = null;
 		var (read, failed) = ReadArchives();
 
@@ -90,6 +89,8 @@ public class GuerrillaMount : CharacterMount
 		context.Add( ResourceType.Text, "sounds.txt", new SoundListLoader() );
 		context.Add( ResourceType.Text, "footsteps.txt", new FootstepLoader() );
 		context.Add( ResourceType.Text, "effects.txt", new EffectListLoader() );
+		context.Add( ResourceType.Text, "explosions.txt", new ExplosionLoader() );
+		context.Add( ResourceType.Text, "hit_effects.txt", new HitEffectLoader() );
 		int people = 0;
 		foreach ( var (name, character) in PeopleTable.Read( ReadTable ) )
 		{
@@ -413,23 +414,10 @@ public class GuerrillaMount : CharacterMount
 
 	readonly List<(string File, ChunkFile Chunk)> _chunks = new();
 
-	/// <summary>A physical material's strength a square metre of link, by its name hash.</summary>
-	public float LinkStrength( uint material )
-	{
-		_strengths ??= Materials.Strengths( Encoding.UTF8.GetString( ReadFile( "rfg_materials.xtbl" ) ?? Array.Empty<byte>() ) );
-		return _strengths.GetValueOrDefault( material, Materials.Default );
-	}
+	/// <summary>A physical material by its name hash.</summary>
+	public SolidMaterial Solid( uint material ) => (_solids ??= SolidMaterial.Read( ReadTable( "rfg_materials.xtbl" ) )).GetValueOrDefault( material, SolidMaterial.Default );
 
-	Dictionary<uint, float> _strengths;
-
-	/// <summary>What a physical material counts as for sounds and effects ("steel", "concrete"), by its name hash.</summary>
-	public string EffectMaterial( uint material )
-	{
-		_effectMaterials ??= Materials.Effects( ReadTable( "rfg_materials.xtbl" ) );
-		return _effectMaterials.GetValueOrDefault( material, "terrain" );
-	}
-
-	Dictionary<uint, string> _effectMaterials;
+	Dictionary<uint, SolidMaterial> _solids;
 
 	public PropTable Props => _props ??= new PropTable( ReadTable );
 	PropTable _props;

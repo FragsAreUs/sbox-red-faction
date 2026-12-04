@@ -34,15 +34,17 @@ public sealed class GuerrillaLoop
 
 	async Task GoOn( float after, float from )
 	{
-		foreach ( var sound in await Both( _loop.Goes, _loop.FarGoes, after, from ) )
+		if ( after > 0 ) await GameTask.DelaySeconds( after );
+		if ( _over ) return;
+		foreach ( var sound in await Both( _loop.Goes, _loop.FarGoes, from ) )
 		{
-			if ( _over ) sound.Stop();
+			if ( _over ) sound.Stop( 0 );
 			else _going.Add( sound );
 		}
 	}
 
 	/// <summary>The near one as far as that is heard, and the far one from where its loop is.</summary>
-	async Task<List<GuerrillaSound>> Both( string near, string far, float after = 0, float from = 0 )
+	async Task<List<GuerrillaSound>> Both( string near, string far, float from = 0 )
 	{
 		var sounds = new List<GuerrillaSound>();
 		void Add( GuerrillaSound sound ) { if ( sound is not null ) sounds.Add( sound ); }
@@ -50,22 +52,23 @@ public sealed class GuerrillaLoop
 		var cues = await GuerrillaSounds.Cues();
 		float away = place is { } at ? at.Distance( SoundSystem.Ear ) / M : 0;
 		float least = cues.GetValueOrDefault( _loop.FarGoes )?.Min ?? 1e6f, most = cues.GetValueOrDefault( _loop.Goes )?.Max ?? 1;
-		var first = near != "" ? GuerrillaSounds.Play( near, place, _follow, _own, after: after, from: from ) : null;
-		var second = far != "" && place is not null && away >= least ? GuerrillaSounds.Play( far, place, _follow, _own, after: after, from: from, rises: away <= most ? most : 0 ) : null;
+		var first = near != "" ? GuerrillaSounds.Play( near, place, _follow, _own, from: from ) : null;
+		var second = far != "" && place is not null && away >= least ? GuerrillaSounds.Play( far, place, _follow, _own, from: from, rises: away <= most ? most : 0 ) : null;
 		if ( first is not null ) Add( await first );
 		if ( second is not null ) Add( await second );
 		return sounds;
 	}
 
 	/// <summary>Ends it.</summary>
-	public void Stop()
+	/// <param name="seconds">How long what goes on takes to fade out.</param>
+	public void Stop( float seconds = 0.5f )
 	{
 		if ( _over ) return;
 		_over = true;
 		foreach ( var sound in _going )
 		{
 			if ( sound.Place is { } place ) _place = place;
-			sound.Stop();
+			sound.Stop( seconds );
 		}
 		_going.Clear();
 		_ = Both( _loop.Release, _loop.FarRelease );

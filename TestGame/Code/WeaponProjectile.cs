@@ -11,6 +11,8 @@ public sealed class WeaponProjectile : Component
 	public Vector3 Velocity { get; set; }
 	/// <summary>It sticks to something.</summary>
 	public bool Stuck { get; private set; }
+	/// <summary>What it sticks to counts as, for effects.</summary>
+	public string On { get; private set; }
 	/// <summary>It has ended: it hit something and goes off there, or its time is up (then it hit nothing).</summary>
 	public Action<WeaponProjectile, SceneTraceResult?> Ended { get; set; }
 	/// <summary>It hit something and goes on, or sticks to it.</summary>
@@ -19,6 +21,8 @@ public sealed class WeaponProjectile : Component
 	float _time;
 	Vector3 _spin;
 	GameObject _on;
+	/// <summary>What it sticks to, where that is part of the world.</summary>
+	PhysicsShape _shape;
 	Transform _from;
 
 	float Number( string path, float without = 0 ) => Weapon.Values.Number( $"projectile_info/{path}", without );
@@ -30,8 +34,10 @@ public sealed class WeaponProjectile : Component
 	}
 
 	/// <summary>Holds it to what it is at.</summary>
-	public void StickTo( GameObject thing, Vector3 place, Vector3 normal )
+	/// <param name="shape">The part of that.</param>
+	public void StickTo( GameObject thing, PhysicsShape shape, Vector3 place, Vector3 normal )
 	{
+		_shape = thing.IsValid() ? null : shape;
 		Stuck = true;
 		Velocity = Vector3.Zero;
 		WorldPosition = place;
@@ -39,6 +45,7 @@ public sealed class WeaponProjectile : Component
 		WorldRotation = Rotation.LookAt( MathF.Abs( normal.z ) > 0.99f ? Vector3.Forward : Vector3.Cross( normal, Vector3.Up ).Normal, normal );
 		_on = thing;
 		if ( thing.IsValid() ) _from = thing.WorldTransform.ToLocal( WorldTransform );
+		else if ( _shape.IsValid() ) _from = _shape.Body.Transform.ToLocal( WorldTransform );
 	}
 
 	protected override void OnUpdate()
@@ -48,14 +55,16 @@ public sealed class WeaponProjectile : Component
 		if ( Stuck )
 		{
 			// What it was on is gone: it falls
-			if ( _on is not null && !_on.IsValid() )
+			if ( _on is not null && !_on.IsValid() || _shape is not null && !_shape.IsValid() )
 			{
 				Stuck = false;
 				_on = null;
+				_shape = null;
 			}
 			else
 			{
 				if ( _on.IsValid() ) WorldTransform = _on.WorldTransform.ToWorld( _from ).WithScale( WorldScale );
+				else if ( _shape is not null ) WorldTransform = _shape.Body.Transform.ToWorld( _from ).WithScale( WorldScale );
 				return;
 			}
 		}
@@ -107,7 +116,8 @@ public sealed class WeaponProjectile : Component
 		}
 		if ( Weapon.ProjectileFlag( "attach on impact" ) || Weapon.ProjectileFlag( "attach to ground" ) )
 		{
-			StickTo( hit.GameObject, hit.EndPosition, hit.Normal );
+			StickTo( hit.GameObject, hit.Shape, hit.EndPosition, hit.Normal );
+			On = Scene.GetAllComponents<WorldStreamer>().FirstOrDefault()?.SurfaceOf( hit ).Material;
 			Touched?.Invoke( this, hit );
 			return;
 		}

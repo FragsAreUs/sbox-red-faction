@@ -25,7 +25,7 @@ public class WeaponLoader : CharacterLoader
 		if ( Bends ) return base.Load();
 		var file = new CharacterFile( Host.ReadFile( _thing.Mesh + ".csmesh_pc" ), Host.ReadFile( _thing.Mesh + ".gsmesh_pc" ), null );
 		var builder = Model.Builder.WithName( Path );
-		builder.AddBone( "root", Vector3.Zero, Rotation.Identity, null );
+		// No bones: s&box draws nothing of a model whose only bone never moves
 		foreach ( var shown in file.Parts )
 			foreach ( var part in file.Submeshes[shown.Submesh] )
 				AddPart( builder, _thing.Mesh + ".csmesh_pc", file, part );

@@ -326,7 +326,7 @@ public sealed record Breakable( List<Group> Groups, List<Piece> Pieces, List<Lin
 /// <param name="First">Its first piece; it has Count pieces from there.</param>
 public sealed record Group( PlacedSubmesh Whole, int First, int Count );
 
-/// <param name="Mass">In tonnes, as the file has it.</param>
+/// <param name="Mass">As the file has it: cubic metres, which Guerrilla makes kilograms with the material's density.</param>
 /// <param name="Submesh">What it is drawn with, or -1.</param>
 /// <param name="Shape">Its collision: a number in the file's list of shapes.</param>
 /// <param name="Material">Its physical material's name hash.</param>

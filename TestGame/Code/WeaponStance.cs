@@ -119,7 +119,7 @@ public readonly record struct WeaponStance( string Group, bool Crouching, bool M
 			foreach ( var side in new[] { " left", " right" } )
 				foreach ( var name in new[] { "stand", "stand ready", "crouch", "crouch ready" } ) yield return name + " shuffle" + side;
 			foreach ( var side in new[] { " forward", " left", " right", " back" } ) yield return "move throw" + side;
-			foreach ( var name in new[] { "crouch fire", "stand fire", "reload", "walk reload", "run reload", "crouch reload", "crouch walk reload", "throw item", "crouch throw", "place item", "melee", "melee2", "equip", "move equip" } )
+			foreach ( var name in new[] { "crouch fire", "stand fire", "reload", "walk reload", "run reload", "crouch reload", "crouch walk reload", "throw item", "crouch throw", "place item", "melee", "melee2", "equip", "move equip", "impact from front" } )
 				yield return name;
 		}
 	}

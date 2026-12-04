@@ -10,8 +10,10 @@ public sealed class PieceFile
 		public int Group;
 		public Vector3 Centre;
 		public BBox Box;
-		public float Mass, Strength;
+		public float Mass, Strength, Density;
 		public int Flags;
+		/// <summary>Whether shots and blows damage its material.</summary>
+		public bool ByShots, ByBlows;
 		/// <summary>What it counts as for sounds and effects ("steel"), and its shape by its box's sides ("solid", "sheet", "pole").</summary>
 		public string Material, Shape;
 		public bool Drawn;
@@ -34,13 +36,18 @@ public sealed class PieceFile
 		return loader is null ? null : (await loader.GetOrCreate()) is byte[] bytes ? new PieceFile( bytes ) : null;
 	}
 
+	/// <summary>One without pieces.</summary>
+	public static PieceFile None { get; } = new();
+
+	PieceFile() { }
+
 	readonly byte[] _bytes;
 	int _at;
 
 	public PieceFile( byte[] bytes )
 	{
 		_bytes = bytes;
-		if ( I() != 0x50474652 || I() != 2 ) throw new Exception( "not a version 2 piece file" );
+		if ( I() != 0x50474652 || I() != 3 ) throw new Exception( "not a version 3 piece file" );
 		int groups = I(), pieces = I(), links = I();
 		var materials = new string[I()];
 		for ( int n = 0; n < materials.Length; n++ )
@@ -58,6 +65,9 @@ public sealed class PieceFile
 			piece.Strength = F();
 			piece.Flags = I();
 			piece.Material = materials[I()];
+			piece.Density = F();
+			int material = I();
+			(piece.ByShots, piece.ByBlows) = ((material & 1) != 0, (material & 2) != 0);
 			piece.Shape = ShapeOf( piece.Box.Size );
 			piece.Drawn = I() != 0;
 			int hulls = I();
@@ -81,7 +91,7 @@ public sealed class PieceFile
 	}
 
 	/// <summary>A pole is over five times as long as it is wide, a sheet less than a tenth as thick.</summary>
-	static string ShapeOf( Vector3 size )
+	public static string ShapeOf( Vector3 size )
 	{
 		float most = MathF.Max( size.x, MathF.Max( size.y, size.z ) ), least = MathF.Min( size.x, MathF.Min( size.y, size.z ) );
 		float middle = size.x + size.y + size.z - most - least;

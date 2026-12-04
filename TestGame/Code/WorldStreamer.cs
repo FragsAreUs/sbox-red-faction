@@ -55,6 +55,7 @@ public sealed class WorldStreamer : Component
 		public List<int> Order = new();
 		public int Next;
 		public readonly Dictionary<int, PhysicsBody> Solid = new();
+		public readonly Dictionary<int, WorldBuilding> Buildings = new();
 		public readonly HashSet<int> Reading = new();
 		/// <summary>The loose props that aren't where the file has them, and where they are.</summary>
 		public readonly Dictionary<int, Transform> Moved = new();
@@ -108,6 +109,7 @@ public sealed class WorldStreamer : Component
 			if ( !MakeSolid( zone, at, watch ) ) break;
 			if ( !MakeLoose( zone, at, watch ) ) break;
 		}
+		UpdateBuildings( at );
 		DrawFar( at, watch );
 		ThingsDrawn = _zones.Values.Sum( x => x.Drawn.Count );
 	}
@@ -149,7 +151,9 @@ public sealed class WorldStreamer : Component
 		foreach ( var ground in zone.Ground ) ground?.Delete();
 		foreach ( var growth in zone.Growth ) growth?.Delete();
 		foreach ( var body in zone.Bodies ) body?.Remove();
-		foreach ( var solid in zone.Solid.Values ) Remove( solid );
+		foreach ( var building in zone.Buildings.Values ) building.Remove();
+		foreach ( var solid in zone.Solid.Values )
+			if ( solid.IsValid() ) solid.Remove();
 		_zones.Remove( zone.Name );
 	}
 
@@ -255,6 +259,12 @@ public sealed class WorldStreamer : Component
 			var thing = zone.Data.Things[index];
 			var path = thing.Rock ? $"mount://{Edition.Ident}/rocks/{thing.Name}.vmdl" : $"mount://{Edition.Ident}/buildings/{thing.Name}.vmdl/object_{thing.Uid}.vmdl";
 			if ( !_models.ContainsKey( path ) && !Read( thing, path ) ) return true;  // being read on another thread: the rest waits
+			if ( zone.Buildings.ContainsKey( index ) && zone.Buildings[index].Broken || IsBroken( zone, index ) )
+			{
+				if ( !zone.Solid.ContainsKey( index ) && zone.Reading.Add( index ) ) _ = Solidify( zone, index, thing );
+				zone.Next++;
+				continue;
+			}
 
 			Make( thing.Name, () =>
 			{
@@ -305,7 +315,12 @@ public sealed class WorldStreamer : Component
 		foreach ( var (index, body) in zone.Solid.ToList() )
 		{
 			if ( zone.Data.Things[index].Place.Position.Distance( at ) < far ) continue;
-			Remove( body );
+			zone.Buildings.TryGetValue( index, out var building );
+			// What is in parts stays as it is while its zone does
+			if ( building is { Structure.Touched: true } ) continue;
+			zone.Buildings.Remove( index );
+			building?.Remove();
+			if ( body.IsValid() ) body.Remove();
 			zone.Solid.Remove( index );
 		}
 		for ( int n = 0; n < zone.Data.Things.Count; n++ )
@@ -401,6 +416,7 @@ public sealed class WorldStreamer : Component
 		collider.Elasticity = thing.Prop.Bounce;
 		var pushed = made.AddComponent<PushedProp>();
 		pushed.Prop = thing.Prop;
+		pushed.Kind = thing.Kind;
 		_ = FindSurface( pushed, thing );
 		var body = made.AddComponent<Rigidbody>();
 		body.MassOverride = thing.Prop.Mass;
@@ -411,6 +427,8 @@ public sealed class WorldStreamer : Component
 
 	async Task FindSurface( PushedProp prop, ZoneData.Thing thing )
 	{
+		// Its pieces tell what it is of; one without any, its kind does
+		if ( (await HitEffectLists.Read()).ThingOf( thing.Kind )?.Material is { } material && prop.IsValid() ) prop.Surface = (material, null);
 		var loader = _mount.GetByPath( $"mount://{Edition.Ident}/buildings/{thing.Name}.vmdl/object_{thing.Uid}.pieces" );
 		if ( loader is null ) return;
 		var file = await GameTask.RunInThreadAsync( async () => await loader.GetOrCreate() is byte[] bytes ? new PieceFile( bytes ) : null );
@@ -427,21 +445,131 @@ public sealed class WorldStreamer : Component
 		await GameTask.MainThread();
 		if ( !this.IsValid() || !_zones.ContainsValue( zone ) ) return;
 		var body = NewBody( thing.Place );
+		if ( !_structures.TryGetValue( (zone.Name, index), out var structure ) ) structure = new Structure( file ?? PieceFile.None, box => OnGround( box.Transform( thing.Place ) ) );
+		var building = new WorldBuilding( Scene, structure, thing.Name, thing.Uid, thing.Place, body, _held )
+		{
+			Crowded = () => Crowded,
+			Lying = LooseIn,
+			Kind = thing.Kind,
+			Breaks = () =>
+			{
+				_structures[(zone.Name, index)] = structure;
+				if ( zone.Drawn.Remove( index, out var whole ) ) whole.Delete();
+			}
+		};
 		// A few hundred hulls a frame
 		for ( int n = 0; file is not null && n < file.Pieces.Count; n++ )
 		{
 			var watch = Stopwatch.StartNew();
 			for ( ; n < file.Pieces.Count && watch.Elapsed.TotalMilliseconds < Budget / 2; n++ )
-				foreach ( var hull in file.Pieces[n].Hulls )
-					if ( body.AddHullShape( file.Pieces[n].Centre, Rotation.Identity, hull, false ) is { } shape ) _surfaces[shape] = (file.Pieces[n].Material, file.Pieces[n].Shape);
+				building.AddShapes( n );
 			n--;
 			Note( watch.Elapsed.TotalMilliseconds, thing.Name + " hulls" );
 			if ( n + 1 < file.Pieces.Count ) await GameTask.DelaySeconds( 0.005f );
-			if ( !this.IsValid() || !_zones.ContainsValue( zone ) ) { Remove( body ); return; }
+			if ( !this.IsValid() || !_zones.ContainsValue( zone ) ) { building.Remove(); return; }
 		}
 		zone.Solid[index] = body;
+		zone.Buildings[index] = building;
 		zone.Reading.Remove( index );
+		if ( IsBroken( zone, index ) ) _ = building.Restore();
 	}
+
+	/// <summary>What was broken, by its zone and number: it stays so.</summary>
+	readonly Dictionary<(string, int), Structure> _structures = new();
+
+	bool IsBroken( Zone zone, int index ) => _structures.ContainsKey( (zone.Name, index) );
+
+	/// <summary>Whether a box in the world reaches the ground.</summary>
+	bool OnGround( BBox box )
+	{
+		const float reach = 4;
+		foreach ( var at in new[] { box.Center, box.Mins, box.Maxs, new Vector3( box.Mins.x, box.Maxs.y ), new Vector3( box.Maxs.x, box.Mins.y ) } )
+			if ( HeightAt( at ) is { } height && box.Mins.z < height + reach ) return true;
+		return false;
+	}
+
+	/// <summary>How near a building is for what its parts are drawn with to be read ahead, in metres.</summary>
+	const float PrepareWithin = 15;
+	/// <summary>So many loose parts stay; over that the oldest that lie still go, but none so near, in metres.</summary>
+	[ConVar( "rfg_debris", ConVarFlags.Saved, Min = 100, Max = 20000 )]
+	public static int MostLoose { get; set; } = 5000;
+	const float KeptWithin = 15;
+	/// <summary>So many of them go in a second.</summary>
+	const int MostGoing = 30;
+	Task _preparing;
+	int _loose;
+	float _tidyAt;
+
+	/// <summary>Whether there are so many that small parts that come loose are gone at once.</summary>
+	bool Crowded => _loose >= MostLoose * 2;
+
+	void UpdateBuildings( Vector3 at )
+	{
+		GlassShards.Update( Time.Delta );
+		WorldBuilding next = null;
+		float nearest = PrepareWithin * 39.37f, hold = SolidWithin * 1.3f * 39.37f, free = SolidWithin * 0.7f * 39.37f;
+		int loose = 0;
+		foreach ( var building in Buildings.ToList() )
+		{
+			building.Update( this, Time.Delta );
+			foreach ( var chunk in building.Chunks )
+			{
+				// Further away there is no ground it could lie on
+				if ( chunk.Going > 0 ) continue;
+				float off = chunk.Middle.Distance( at );
+				if ( off > hold ) chunk.Hold( true );
+				else if ( off < free ) chunk.Hold( false );
+				loose++;
+			}
+			float away = building.Prepared ? float.MaxValue : building.Box.ClosestPoint( at ).Distance( at );
+			if ( away < nearest ) (next, nearest) = (building, away);
+		}
+		foreach ( var building in Buildings.ToList() ) building.GoOn();
+		_loose = loose;
+		if ( next is not null && _preparing is not { IsCompleted: false } ) _preparing = next.Prepare();
+		if ( loose > MostLoose && Time.Now >= _tidyAt ) Tidy( loose - MostLoose );
+	}
+
+	IEnumerable<(BBox Box, float Mass)> LooseIn( BBox box )
+	{
+		foreach ( var building in Buildings )
+			foreach ( var chunk in building.Chunks )
+				if ( chunk.Body.IsValid() && chunk.Body.GetBounds() is var its && its.Overlaps( box ) ) yield return (its, chunk.Mass);
+	}
+
+	/// <summary>Has the oldest loose parts go.</summary>
+	void Tidy( int count )
+	{
+		_tidyAt = Time.Now + 1;
+		var eye = Scene.Camera.WorldPosition;
+		var still = new List<(WorldBuilding Building, WorldBuilding.Chunk Chunk)>();
+		foreach ( var building in Buildings )
+			foreach ( var chunk in building.Chunks )
+				if ( chunk.Going <= 0 && (chunk.Held || chunk.Body.Sleeping) && chunk.Middle.Distance( eye ) > KeptWithin * 39.37f ) still.Add( (building, chunk) );
+		foreach ( var (building, chunk) in still.OrderByDescending( x => x.Chunk.Age ).Take( Math.Min( count, MostGoing ) ) ) building.LetGo( chunk );
+	}
+
+	internal IEnumerable<WorldBuilding> Buildings
+	{
+		get
+		{
+			foreach ( var zone in _zones.Values )
+				foreach ( var building in zone.Buildings.Values ) yield return building;
+		}
+	}
+
+	/// <summary>The buildings with something within reach of a place.</summary>
+	public List<(WorldBuilding Building, List<int> Parts)> BuildingsNear( Vector3 at, float radius )
+	{
+		var found = new List<(WorldBuilding, List<int>)>();
+		foreach ( var zone in _zones.Values )
+			foreach ( var building in zone.Buildings.Values )
+				if ( building.PartsNear( at, radius ).ToList() is { Count: > 0 } parts ) found.Add( (building, parts) );
+		return found;
+	}
+
+	/// <summary>The building's piece a shape is of.</summary>
+	public WorldBuilding.Held? PieceOf( PhysicsShape shape ) => shape is not null && _held.TryGetValue( shape, out var held ) ? held : null;
 
 	PhysicsBody NewBody( Transform place ) => new( Scene.PhysicsWorld ) { BodyType = PhysicsBodyType.Static, Transform = place };
 
@@ -465,14 +593,21 @@ public sealed class WorldStreamer : Component
 	}
 
 	/// <summary>The same of what a trace hit.</summary>
-	public (string Material, string Shape) SurfaceOf( SceneTraceResult hit )
+	public (string Material, string Shape) SurfaceOf( SceneTraceResult hit ) => SurfaceOf( hit.Shape, hit.GameObject, hit.EndPosition );
+
+	/// <summary>The same of a shape, at a place.</summary>
+	public (string Material, string Shape) SurfaceOf( PhysicsShape shape, GameObject thing, Vector3 place )
 	{
-		if ( hit.Shape is not null && _surfaces.TryGetValue( hit.Shape, out var surface ) ) return surface;
-		if ( hit.GameObject.IsValid() && hit.GameObject.GetComponentInParent<PushedProp>() is { Surface: not null } prop ) return prop.Surface.Value;
-		return (GroundAt( hit.EndPosition ), "solid");
+		if ( PieceOf( shape ) is { } held )
+		{
+			var piece = held.Building.Structure.File.Pieces[held.Piece];
+			return (piece.Material, piece.Shape);
+		}
+		if ( thing.IsValid() && thing.GetComponentInParent<PushedProp>() is { Surface: not null } prop ) return prop.Surface.Value;
+		return (GroundAt( place ), "solid");
 	}
 
-	readonly Dictionary<PhysicsShape, (string, string)> _surfaces = new();
+	readonly Dictionary<PhysicsShape, WorldBuilding.Held> _held = new();
 
 	string GroundAt( Vector3 at ) => ZoneAt( at )?.Data.MaterialAt( at ) ?? "terrain";
 
@@ -480,13 +615,6 @@ public sealed class WorldStreamer : Component
 
 	/// <summary>The least and most the wind blows at a place, in miles an hour, if its zone is loaded.</summary>
 	public (float Least, float Most)? WindAt( Vector3 at ) => ZoneAt( at ) is { } zone ? (zone.Data.LeastWind, zone.Data.MostWind) : null;
-
-	/// <summary>Removes a thing's collision.</summary>
-	void Remove( PhysicsBody body )
-	{
-		foreach ( var shape in body.Shapes ) _surfaces.Remove( shape );
-		body.Remove();
-	}
 
 	/// <summary>The zones there are by now.</summary>
 	public IEnumerable<(string Name, ZoneData Data)> Zones => _zones.Values.Where( x => x.Ready ).Select( x => (x.Name, x.Data) );
@@ -498,6 +626,9 @@ public sealed class WorldStreamer : Component
 		if ( !its.Loose.TryGetValue( thing, out var loose ) ) return (its.PlaceOf( thing ), null);
 		return loose.IsValid() ? (loose.WorldTransform, loose) : null;
 	}
+
+	/// <summary>What is left of a building, if that is known: it is if it was broken.</summary>
+	public Structure StructureOf( string zone, int thing ) => _structures.GetValueOrDefault( (zone, thing) ) ?? (_zones.TryGetValue( zone, out var its ) && its.Buildings.TryGetValue( thing, out var building ) ? building.Structure : null);
 
 	/// <summary>The ground's height at a place, if its zone is loaded.</summary>
 	public float? HeightAt( Vector3 at )

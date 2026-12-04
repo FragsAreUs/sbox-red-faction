@@ -255,7 +255,9 @@ public sealed class GuerrillaPlayer : Component
 		}
 
 		var desired = Supported ? _moving : _moving * (MathF.Abs( _stick.x ) + MathF.Abs( _stick.y )).Clamp( 0, 1 );
+		WorldPosition = GetOut( WorldPosition, delta );
 		var velocity = NextVelocity( desired, jump, delta );
+		if ( _isIn ) velocity.z = MathF.Max( 0, velocity.z );
 		var place = WorldPosition;
 		Velocity = Slide( ref place, velocity, delta );
 		if ( Supported && !Stepping && Velocity.z <= 1.5f ) place = KeepOffGround( place );
@@ -411,8 +413,48 @@ public sealed class GuerrillaPlayer : Component
 	{
 		var trace = Scene.Trace.Capsule( new Capsule( Vector3.Up * (Radius + Lift) * M, Vector3.Up * (Height - Radius) * M, Radius * M ), from, to );
 		var hit = trace.Run();
-		// A loose prop he is in doesn't hold him: it is pushed out of his way
-		return hit.StartedSolid ? trace.IgnoreDynamic().Run() : hit;
+		if ( !hit.StartedSolid ) return hit;
+		// He doesn't fall through what came down on him
+		if ( _isIn && to.z < from.z && (to - from).WithZ( 0 ).Length < 0.01f ) return hit;
+		// What is loose and what he is in don't hold him, the rest does
+		var best = trace.IgnoreDynamic().Run();
+		if ( best.StartedSolid ) return best;
+		var all = trace.RunAll().ToList();
+		var isIn = all.Where( x => x.StartedSolid ).Select( x => x.Body ).ToHashSet();
+		foreach ( var one in all )
+			if ( one.Hit && !one.StartedSolid && one.Body.IsValid() && one.Body.BodyType == PhysicsBodyType.Dynamic && !isIn.Contains( one.Body ) && one.Fraction < best.Fraction ) best = one;
+		return best;
+	}
+
+	/// <summary>Lighter parts of buildings (in kilograms) give way to him; how fast he gets out of them, in metres a second.</summary>
+	const float GivesWay = 500, OutSpeed = 2.5f;
+	/// <summary>Whether a loose part of a building is where he is.</summary>
+	bool _isIn;
+
+	/// <summary>Out of the loose parts of buildings that came down on him, as far as there is room.</summary>
+	Vector3 GetOut( Vector3 place, float delta )
+	{
+		var from = place + Vector3.Up * (Radius + Lift) * M;
+		var middle = place + Vector3.Up * Height / 2 * M;
+		var away = Vector3.Zero;
+		var seen = new HashSet<PhysicsBody>();
+		foreach ( var hit in Scene.Trace.Capsule( new Capsule( Vector3.Zero, Vector3.Up * (Height - 2 * Radius - Lift) * M, Radius * M ), from, from + Vector3.Up * 0.01f ).RunAll() )
+		{
+			var body = hit.Body;
+			if ( !hit.StartedSolid || !body.IsValid() || body.BodyType != PhysicsBodyType.Dynamic || !seen.Add( body ) ) continue;
+			if ( hit.GameObject.IsValid() && hit.GameObject.GetComponent<PushedProp>().IsValid() ) continue;
+			var near = body.FindClosestPoint( middle );
+			var way = middle - near;
+			way = way.Length < 1 ? Vector3.Up : way.Normal;
+			float into = body.GetVelocityAtPoint( near ).Dot( way );
+			if ( body.Mass < GivesWay && into > -M ) body.ApplyImpulseAt( near, -way * (into + M) * body.Mass );
+			away += way;
+		}
+		_isIn = seen.Count > 0;
+		if ( !_isIn ) return place;
+		away.z = MathF.Max( 0, away.z );
+		away = away.Length < 0.1f ? Vector3.Up : away.Normal;
+		return Body( place, place + away * OutSpeed * M * delta ).EndPosition;
 	}
 
 	/// <summary>Pushes the loose props he is in or that he walks into.</summary>
