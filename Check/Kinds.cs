@@ -181,6 +181,51 @@ static class Kinds
 			foreach ( var t in TextureFile.Read( Get( k ) ) ) formats[t.Format] = formats.GetValueOrDefault( t.Format ) + 1;
 		} );
 
+		int texts = 0, missing = 0, named = 0, glyphs = 0, elements = 0, properties = 0, unnamed = 0;
+		var tagNames = new Dictionary<int, Dictionary<uint, string>> { [2] = new(), [3] = new() };
+		foreach ( var end in new[] { ".xtbl", ".lua", ".vint_proj", ".scriptx", ".vint_doc" } )
+			foreach ( var k in game.Named( end ) )
+			{
+				var bytes = Get( k );
+				if ( GeoMod.Formats.InterfaceDocument.IsBinary( bytes ) ) continue;
+				foreach ( var word in GameText.Words( Encoding.Latin1.GetString( bytes ) ).Concat( GeoMod.Formats.InterfaceDocument.PropertyNames ) )
+					foreach ( var (version, byHash) in tagNames ) byHash.TryAdd( GameText.HashOf( word, version ), word );
+			}
+		void Texts( string k )
+		{
+			if ( k.StartsWith( '.' ) ) return;
+			var file = GameText.Read( Get( k ) );
+			texts += file.Entries.Count;
+			missing += file.Missing;
+			named += file.Entries.Count( x => tagNames[file.Version == 3 ? 3 : 2].ContainsKey( x.Hash ) );
+			var (_, language) = GameText.Split( k );
+			if ( file.Version == 2 && !game.Remastered && language is "us" or "de" or "es" or "fr" or "it" or "pl" or "cz" or "ru" )
+				foreach ( var (_, said) in file.Entries )
+					if ( GameText.Readable( said, language ).FirstOrDefault( c => c >= 0x80 && c < 0x100 && c != 0xA0 && !char.IsLetter( c ) && c != '¡' && c != '¿' && c != '®' ) is var odd && odd != 0 )
+						throw new InvalidDataException( $"a letter not known: 0x{(int)odd:X}" );
+		}
+		Each( ".le_strings", () => $": {texts} texts, {named} tags named, {missing} counted but not there", Texts );
+		texts = missing = named = 0;
+		Each( ".rfglocatext", () => $": {texts} texts, {named} tags named", Texts );
+		Each( ".vf3_pc", () => $": {glyphs} letters", k =>
+		{
+			var font = GeoMod.Formats.GameFont.Read( Get( k ) );
+			glyphs += font.Glyphs.Count;
+			if ( !game.Has( System.IO.Path.GetFileNameWithoutExtension( font.Texture ) + ".cvbm_pc" ) ) throw new InvalidDataException( $"no texture {font.Texture}" );
+		} );
+		Each( ".vint_doc", () => $": {elements} elements, {properties} properties, {unnamed} without a name", k =>
+		{
+			var bytes = Get( k );
+			if ( !GeoMod.Formats.InterfaceDocument.IsBinary( bytes ) ) { System.Xml.Linq.XDocument.Parse( Encoding.UTF8.GetString( bytes ).TrimStart( (char)0xFEFF ) ); return; }
+			var document = GeoMod.Formats.InterfaceDocument.Read( bytes );
+			foreach ( var element in document.Elements() )
+			{
+				elements++;
+				properties += element.Properties.Count;
+				unnamed += element.Properties.Count( x => !tagNames[2].ContainsKey( x.Hash ) );
+			}
+		} );
+
 		var banks = new Dictionary<string, SoundBank>();
 		var waveBanks = new Dictionary<string, WaveBank>();
 		var cues = SoundCues.Read( Get( "foley.aud_pc" ), n => game.Text( n )!, game.Named( ".xsb_pc" ).Select( Base ), game.Named( ".xwb_pc" ).Select( Base ) );
