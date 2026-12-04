@@ -262,5 +262,69 @@ static class Kinds
 			catch ( Exception e ) { bad.Add( $"{cue.Name}: {e.Message}" ); }
 		}
 		Console.WriteLine( $"sounds: {cues.Count}, {sounds} read with {waves} waves; not: {bad.Count} ({string.Join( "; ", bad.Take( 3 ) )})" );
+
+		// M4: every persona's lines, as the mount reads them
+		var watch = System.Diagnostics.Stopwatch.StartNew();
+		var lineNames = VoiceCues.LineNames( n => game.Text( n ) );
+		var sb = VoiceCues.Banks( game.Named( ".xsb_pc" ).Select( Base ) );
+		var wb = VoiceCues.Banks( game.Named( ".xwb_pc" ).Select( Base ) );
+		var distances = SoundCues.Distances( game.Text( "foley_settings.xtbl" )! );
+		var groupOf = SoundCues.GroupNumbers( Get( "foley.aud_pc" ) );
+		int personas = 0, voiceless = 0, lines = 0, namedLines = 0, voiceSounds = 0, voiceWaves = 0;
+		var voiceBad = new List<string>();
+		foreach ( var persona in VoiceCues.Personas( n => game.Text( n ) ) )
+		{
+			if ( VoiceCues.FilesOf( persona ).FirstOrDefault( game.Has ) is not { } file ) { voiceless++; continue; }
+			var (archive, at) = game.At( file );
+			var container = archive.Container( at );
+			var rfgvp = container.Files.FirstOrDefault( x => x.Name.EndsWith( ".rfgvp_pc", StringComparison.OrdinalIgnoreCase ) );
+			var vfdvp = container.Files.FirstOrDefault( x => x.Name.EndsWith( ".vfdvp_pc", StringComparison.OrdinalIgnoreCase ) );
+			if ( rfgvp.Name is null || vfdvp.Name is null ) { voiceless++; continue; }
+			try
+			{
+				var said = VoiceCues.ReadAll( container.Read( rfgvp ), container.Read( vfdvp ), lineNames, sb, wb, distances, groupOf );
+				personas++;
+				lines += said.Count;
+				namedLines += said.Count( x => !x.Name.StartsWith( "line_" ) );
+				// every line's sound, and the first few lines' waves
+				foreach ( var cue in said )
+				{
+					if ( !banks.TryGetValue( cue.Bank, out var bank ) ) banks[cue.Bank] = bank = new SoundBank( Get( cue.Bank + ".xsb_pc" ) );
+					if ( bank.SoundOf( cue ) is not { } sound ) { voiceBad.Add( $"{persona}/{cue.Name}: no sound" ); continue; }
+					voiceSounds++;
+					if ( voiceSounds % 50 != 1 ) continue;
+					foreach ( var (waveBank, wave) in sound.Waves )
+					{
+						if ( !waveBanks.TryGetValue( waveBank, out var from ) )
+						{
+							var (wa, wf) = game.At( waveBank + ".xwb_pc" );
+							waveBanks[waveBank] = from = new WaveBank( wa, wf );
+						}
+						if ( from.Read( wave ).Samples.Length == 0 ) throw new InvalidDataException( "an empty wave" );
+						voiceWaves++;
+					}
+				}
+			}
+			catch ( Exception e ) { voiceBad.Add( $"{persona}: {e.Message}" ); }
+		}
+		Console.WriteLine( $"voices: {personas} personas ({voiceless} without), {lines} lines ({namedLines} named), {voiceSounds} sounds, {voiceWaves} waves sampled, in {watch.ElapsedMilliseconds} ms; not: {voiceBad.Count} ({string.Join( "; ", voiceBad.Take( 4 ) )})" );
+
+		// M4: the scores
+		var soundNames = cues.Select( x => x.Name ).ToHashSet();
+		var scores = new List<MusicScore>();
+		foreach ( var file in game.Named( ".mtbl" ) ) scores.AddRange( MusicScore.Read( game.Text( file )!, file ) );
+		var clips = scores.SelectMany( x => x.Clips ).ToList();
+		var clipNames = scores.SelectMany( x => x.Clips.Select( c => (x.Name, c.Name) ) ).ToHashSet();
+		int missingRefs = 0;
+		foreach ( var score in scores )
+		{
+			bool Has( string clip ) => clipNames.Contains( (score.Name, clip.Contains( ':' ) ? clip[(clip.IndexOf( ':' ) + 1)..] : clip) );
+			missingRefs += score.States.Sum( x => x.FirstClips.Count( c => !Has( c ) ) + x.Transitions.Sum( t => t.Clips.Count( c => !Has( c ) ) ) );
+			missingRefs += score.Clips.Sum( x => x.Next.Count( c => !Has( c ) ) + x.Lulls.Count( c => !Has( c ) ) );
+		}
+		var listing = MusicScore.Listing( scores, soundNames.Contains );
+		Console.WriteLine( $"music: {game.Named( ".mtbl" ).Count()} tables, {scores.Count} scores, {scores.Sum( x => x.States.Count )} states, {clips.Count} clips, {clips.Count( x => soundNames.Contains( x.Cue.ToLowerInvariant() ) )} with sounds, {clips.Count( x => x.Cue.Length == 0 )} without cue, {missingRefs} references to no clip, other tags: {string.Join( ", ", clips.SelectMany( x => x.Other ).Concat( scores.SelectMany( x => x.States ).SelectMany( x => x.Other ) ).Select( x => x.Split( '=' )[0] ).Distinct().Take( 8 ) )}; listing {listing.Length} chars" );
+		Console.WriteLine( string.Join( "\n", listing.Split( '\n' ).Where( x => x.StartsWith( "state" ) ).Take( 2 ) ) );
+		Console.WriteLine( string.Join( "\n", listing.Split( '\n' ).Where( x => x.StartsWith( "clip" ) ).Take( 2 ) ) );
 	}
 }

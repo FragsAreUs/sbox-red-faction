@@ -89,6 +89,10 @@ public partial class GuerrillaMount : CharacterMount
 		foreach ( var cue in Sounds )
 			context.Add( ResourceType.Sound, $"sounds/{cue.Name}", new SoundLoader( cue ) );
 		context.Add( ResourceType.Text, "sounds.txt", new SoundListLoader() );
+		foreach ( var (persona, cue) in Voices )
+			context.Add( ResourceType.Sound, $"voices/{persona}/{cue.Name}", new SoundLoader( cue ) );
+		context.Add( ResourceType.Text, "voices.txt", new TextLoader( string.Join( '\n', Voices.Select( x => $"{x.Persona}\t{x.Cue.Name}" ) ) ) );
+		context.Add( ResourceType.Text, "music.txt", new MusicListLoader() );
 		context.Add( ResourceType.Text, "footsteps.txt", new FootstepLoader() );
 		context.Add( ResourceType.Text, "effects.txt", new EffectListLoader() );
 		context.Add( ResourceType.Text, "explosions.txt", new ExplosionLoader() );
@@ -111,7 +115,7 @@ public partial class GuerrillaMount : CharacterMount
 		foreach ( var file in FilesNamed( "", ".layer_pc" ) ) context.Add( ResourceType.Text, $"layers/{BaseName( file )}.objects", new ZoneObjectsLoader( file ) );
 		context.Add( ResourceType.Text, "zones.txt", new TextLoader( string.Join( '\n', _zones.OrderBy( x => x ) ) ) );
 
-		var counts = $"{_buildings.Count} buildings, {_rocks.Count} rocks, {_zones.Count} zones, {_subZones.Count} pieces of ground, {people} characters, {weapons} weapons, {vehicles} vehicles, {models} other models, {skeletons} skeletons, {tables} tables, {data} data files, {texts} files of texts, {fonts} fonts, {screens} screens, {Sounds.Count} sounds, {_textureFiles.Count} + {packed} textures in {read} archives; {failed} archives couldn't be read";
+		var counts = $"{_buildings.Count} buildings, {_rocks.Count} rocks, {_zones.Count} zones, {_subZones.Count} pieces of ground, {people} characters, {weapons} weapons, {vehicles} vehicles, {models} other models, {skeletons} skeletons, {tables} tables, {data} data files, {texts} files of texts, {fonts} fonts, {screens} screens, {Sounds.Count} sounds, {Voices.Count} voice lines of {Voices.Select( x => x.Persona ).Distinct().Count()} personas, {_textureFiles.Count} + {packed} textures in {read} archives; {failed} archives couldn't be read";
 		context.Add( ResourceType.Text, "buildings.txt", new TextLoader( string.Join( '\n', _buildings.OrderBy( x => x ).Prepend( counts ) ) ) );
 		Log.Info( counts );
 
@@ -149,6 +153,9 @@ public partial class GuerrillaMount : CharacterMount
 	public List<SoundCue> Sounds { get; } = new();
 	public List<SoundGroup> SoundGroups { get; } = new();
 
+	/// <summary>Every persona's lines (voices/&lt;persona&gt;/&lt;line&gt;), each way a line is said its own sound.</summary>
+	public List<(string Persona, SoundCue Cue)> Voices { get; } = new();
+
 	Dictionary<uint, string> _zoneNames;
 
 	/// <summary>The names of what is in zones.</summary>
@@ -163,6 +170,7 @@ public partial class GuerrillaMount : CharacterMount
 	{
 		Sounds.Clear();
 		SoundGroups.Clear();
+		Voices.Clear();
 		_soundBanks.Clear();
 		_waveBanks.Clear();
 		try
@@ -174,6 +182,21 @@ public partial class GuerrillaMount : CharacterMount
 			SoundGroups.AddRange( SoundCues.Groups( foley ) );
 			foreach ( var cue in ReadVoice( VoiceCues.Kiosk, VoiceCues.KioskLines( ReadTable ), foley ) )
 				if ( names.Add( cue.Name ) ) Sounds.Add( cue );
+			var lines = VoiceCues.LineNames( ReadTable );
+			foreach ( var persona in VoiceCues.Personas( ReadTable ) )
+			{
+				try
+				{
+					if ( VoiceFiles( persona ) is not { } files ) continue;
+					var said = new HashSet<string>();
+					foreach ( var cue in VoiceCues.ReadAll( files.Lines, files.Cues, lines, VoiceBanks( ".xsb_pc" ), VoiceBanks( ".xwb_pc" ), Distances(), SoundCues.GroupNumbers( foley ) ) )
+						if ( said.Add( cue.Name ) ) Voices.Add( (persona, cue) );
+				}
+				catch ( Exception e )
+				{
+					Log.Warning( $"{persona}'s voice: {e.Message}" );
+				}
+			}
 		}
 		catch ( Exception e )
 		{
@@ -182,14 +205,24 @@ public partial class GuerrillaMount : CharacterMount
 	}
 
 	/// <summary>The sounds of some of someone's lines.</summary>
-	List<SoundCue> ReadVoice( string name, IEnumerable<string> lines, byte[] foley )
+	List<SoundCue> ReadVoice( string name, IEnumerable<string> lines, byte[] foley ) =>
+		VoiceFiles( name ) is { } files
+			? VoiceCues.Read( files.Lines, files.Cues, lines, VoiceBanks( ".xsb_pc" ), VoiceBanks( ".xwb_pc" ), Distances(), SoundCues.GroupNumbers( foley ) )
+			: new();
+
+	/// <summary>Someone's lines and cues (.rfgvp_pc, .vfdvp_pc), null if they have no voice or it has no cues (admiral, officer and comlink have none).</summary>
+	(byte[] Lines, byte[] Cues)? VoiceFiles( string name )
 	{
-		if ( VoiceCues.FilesOf( name ).FirstOrDefault( HasFile ) is not { } its || !Find( its, out var archive, out var file ) ) return new();
+		if ( VoiceCues.FilesOf( name ).FirstOrDefault( HasFile ) is not { } its || !Find( its, out var archive, out var file ) ) return null;
 		var container = archive.Container( file );
-		byte[] Read( string ending ) => container.Read( container.Files.First( x => x.Name.EndsWith( ending, StringComparison.OrdinalIgnoreCase ) ) );
-		return VoiceCues.Read( Read( ".rfgvp_pc" ), Read( ".vfdvp_pc" ), lines, VoiceCues.Banks( FilesNamed( "", ".xsb_pc" ).Select( BaseName ) ), VoiceCues.Banks( FilesNamed( "", ".xwb_pc" ).Select( BaseName ) ),
-			SoundCues.Distances( ReadTable( "foley_settings.xtbl" ) ?? "" ), SoundCues.GroupNumbers( foley ) );
+		var lines = container.Files.FirstOrDefault( x => x.Name.EndsWith( ".rfgvp_pc", StringComparison.OrdinalIgnoreCase ) );
+		var cues = container.Files.FirstOrDefault( x => x.Name.EndsWith( ".vfdvp_pc", StringComparison.OrdinalIgnoreCase ) );
+		return lines.Name is null || cues.Name is null ? null : (container.Read( lines ), container.Read( cues ));
 	}
+
+	Dictionary<uint, string> VoiceBanks( string ending ) => VoiceCues.Banks( FilesNamed( "", ending ).Select( BaseName ) );
+
+	List<(float Min, float Max)> Distances() => SoundCues.Distances( ReadTable( "foley_settings.xtbl" ) ?? "" );
 
 	/// <summary>What a sound plays, null if it can't be read.</summary>
 	public BankSound SoundOf( SoundCue cue )
