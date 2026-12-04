@@ -110,12 +110,13 @@ public partial class GuerrillaMount : CharacterMount
 		int skeletons = AddAnimations( context );
 		var (tables, data) = DataFiles.Add( this, context );
 		var (texts, fonts, screens) = InterfaceFiles.Add( this, context );
+		var (effects, materials) = EffectFiles.Add( this, context );
 		_zoneNames = null;
 		foreach ( var file in FilesNamed( "", ".rfgzone_pc" ) ) context.Add( ResourceType.Text, $"zones/{BaseName( file )}.objects", new ZoneObjectsLoader( file ) );
 		foreach ( var file in FilesNamed( "", ".layer_pc" ) ) context.Add( ResourceType.Text, $"layers/{BaseName( file )}.objects", new ZoneObjectsLoader( file ) );
 		context.Add( ResourceType.Text, "zones.txt", new TextLoader( string.Join( '\n', _zones.OrderBy( x => x ) ) ) );
 
-		var counts = $"{_buildings.Count} buildings, {_rocks.Count} rocks, {_zones.Count} zones, {_subZones.Count} pieces of ground, {people} characters, {weapons} weapons, {vehicles} vehicles, {models} other models, {skeletons} skeletons, {tables} tables, {data} data files, {texts} files of texts, {fonts} fonts, {screens} screens, {Sounds.Count} sounds, {Voices.Count} voice lines of {Voices.Select( x => x.Persona ).Distinct().Count()} personas, {_textureFiles.Count} + {packed} textures in {read} archives; {failed} archives couldn't be read";
+		var counts = $"{_buildings.Count} buildings, {_rocks.Count} rocks, {_zones.Count} zones, {_subZones.Count} pieces of ground, {people} characters, {weapons} weapons, {vehicles} vehicles, {models} other models, {skeletons} skeletons, {tables} tables, {data} data files, {texts} files of texts, {fonts} fonts, {screens} screens, {effects} effects, {materials} material files, {Sounds.Count} sounds, {Voices.Count} voice lines of {Voices.Select( x => x.Persona ).Distinct().Count()} personas, {_textureFiles.Count} + {packed} textures in {read} archives; {failed} archives couldn't be read";
 		context.Add( ResourceType.Text, "buildings.txt", new TextLoader( string.Join( '\n', _buildings.OrderBy( x => x ).Prepend( counts ) ) ) );
 		Log.Info( counts );
 

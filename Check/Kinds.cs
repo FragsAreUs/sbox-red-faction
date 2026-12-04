@@ -326,5 +326,71 @@ static class Kinds
 		Console.WriteLine( $"music: {game.Named( ".mtbl" ).Count()} tables, {scores.Count} scores, {scores.Sum( x => x.States.Count )} states, {clips.Count} clips, {clips.Count( x => soundNames.Contains( x.Cue.ToLowerInvariant() ) )} with sounds, {clips.Count( x => x.Cue.Length == 0 )} without cue, {missingRefs} references to no clip, other tags: {string.Join( ", ", clips.SelectMany( x => x.Other ).Concat( scores.SelectMany( x => x.States ).SelectMany( x => x.Other ) ).Select( x => x.Split( '=' )[0] ).Distinct().Take( 8 ) )}; listing {listing.Length} chars" );
 		Console.WriteLine( string.Join( "\n", listing.Split( '\n' ).Where( x => x.StartsWith( "state" ) ).Take( 2 ) ) );
 		Console.WriteLine( string.Join( "\n", listing.Split( '\n' ).Where( x => x.StartsWith( "clip" ) ).Take( 2 ) ) );
+
+		// M5: effects, as the mount lists them, and their g-files
+		var effectsBad = new List<string>();
+		int effectCount = 0, emitters = 0, lightCount = 0, coronas = 0, filters = 0, meshes = 0, gChecked = 0;
+		var versions = new SortedDictionary<int, int>();
+		var types = new SortedDictionary<string, int>();
+		var bitmapsUsed = new HashSet<string>();
+		string example = "";
+		foreach ( var file in game.Named( ".cefct_pc" ) )
+		{
+			try
+			{
+				var effect = Effect.Read( Get( file ) );
+				string text = effect.Listing();
+				effectCount++;
+				versions[effect.Version] = versions.GetValueOrDefault( effect.Version ) + 1;
+				emitters += effect.Emitters.Count; lightCount += effect.Lights.Count; coronas += effect.Coronas.Count; filters += effect.Filters.Count; meshes += effect.Meshes.Count;
+				foreach ( var e in effect.Emitters ) types[Effect.TypeOf( e.Type )] = types.GetValueOrDefault( Effect.TypeOf( e.Type ) ) + 1;
+				foreach ( var b in effect.Bitmaps ) bitmapsUsed.Add( b.ToLowerInvariant() );
+				if ( effect.Emitters.Any( e => e.Bitmaps.Any( b => b < 0 || b >= effect.Bitmaps.Count ) ) ) effectsBad.Add( $"{file}: an emitter's bitmap number out of range" );
+				if ( effect.Meshes.Count > 0 )
+				{
+					var g = game.Get( Base( file ) + ".gefct_pc" );
+					if ( g is null ) effectsBad.Add( $"{file}: meshes but no g-file" );
+					else if ( effect.GSize > g.Length ) effectsBad.Add( $"{file}: meshes need {effect.GSize} bytes, the g-file has {g.Length}" );
+					else gChecked++;
+				}
+				if ( example.Length == 0 && effect.Emitters.Count > 1 && effect.Lights.Count > 0 ) example = text;
+			}
+			catch ( Exception e ) { effectsBad.Add( $"{file}: {e.Message}" ); }
+		}
+		Console.WriteLine( $"effects: {effectCount} read (versions {string.Join( ", ", versions.Select( x => $"{x.Key}: {x.Value}" ) )}), {emitters} emitters ({string.Join( ", ", types.Select( x => $"{x.Key} {x.Value}" ) )}), {lightCount} lights, {coronas} coronas, {filters} filters, {meshes} meshes ({gChecked} effects' g-files fit; {game.Named( ".gefct_pc" ).Count()} g-files), {bitmapsUsed.Count} textures; not: {effectsBad.Count} ({string.Join( "; ", effectsBad.Take( 4 ) )})" );
+		Console.WriteLine( string.Join( "\n", example.Split( '\n' ).Take( 6 ) ) );
+
+		// M5: material files
+		var materialNames = new Dictionary<uint, string>();
+		foreach ( var file in game.Named( ".mat_pc" ) ) materialNames.TryAdd( Bytes.Hash( Base( file ) ), Base( file ) );
+		foreach ( var file in game.Named( ".fxo_d3d9" ).Concat( game.Named( ".fxo_kg" ) ) ) materialNames.TryAdd( Bytes.Hash( Base( file ) ), Base( file ) );
+		int materialFiles = 0, materialCount = 0, unnamedSlots = 0;
+		var materialsBad = new List<string>();
+		string materialExample = "";
+		foreach ( var file in game.Named( ".mat_pc" ) )
+		{
+			try
+			{
+				var list = GameMaterial.ReadFile( Get( file ) );
+				string text = MaterialListing.Listing( list, materialNames );
+				materialFiles++;
+				materialCount += list.Count;
+				unnamedSlots += text.Split( '\n' ).Count( x => x.StartsWith( "\t" ) && x.Contains( "\t#" ) );
+				if ( materialExample.Length == 0 ) materialExample = text;
+			}
+			catch ( Exception e ) { materialsBad.Add( $"{file}: {e.Message}" ); }
+		}
+		Console.WriteLine( $"material files: {materialFiles} read, {materialCount} materials, {unnamedSlots} slots or constants without a known name; not: {materialsBad.Count} ({string.Join( "; ", materialsBad.Take( 3 ) )})" );
+		Console.WriteLine( string.Join( "\n", materialExample.Split( '\n' ).Take( 6 ) ) );
+
+		// M5: every district's time of day
+		int sets = 0, curves = 0;
+		var setsBad = new List<string>();
+		foreach ( var file in game.Named( ".dtodx" ) )
+		{
+			try { var set = new TimeOfDaySet( game.Text( file )! ); sets++; curves += set.Names.Count(); }
+			catch ( Exception e ) { setsBad.Add( $"{file}: {e.Message}" ); }
+		}
+		Console.WriteLine( $"times of day: {sets} sets read, {curves} curves; not: {setsBad.Count} ({string.Join( "; ", setsBad.Take( 3 ) )}); blend trees (.blend_treex): {game.Named( ".blend_treex" ).Count()}" );
 	}
 }
