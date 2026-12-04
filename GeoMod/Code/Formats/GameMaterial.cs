@@ -55,11 +55,15 @@ public sealed class GameMaterial
 		return Read( c, Field( 0 ), Field( 1 ), Field( 2 ), texturesAt, remastered ? 8 : 4 );
 	}
 
-	/// <summary>The materials of one of Guerrilla's material files (.mat_pc; Re-Mars-tered's are version 2).</summary>
+	/// <summary>
+	/// The materials of a material file (.mat_pc): Guerrilla's version 1; Re-Mars-tered's version 2 with 8-byte offsets (+0x0C 0); Armageddon's
+	/// version 2 laid out as Guerrilla's, its materials' textures from +0x24.
+	/// </summary>
 	public static List<GameMaterial> ReadFile( byte[] c )
 	{
 		if ( Bytes.U32( c, 0 ) != 0xB01DFACE || Bytes.I32( c, 4 ) is not (1 or 2) ) throw new InvalidDataException( "not a material file (version 1 or 2)" );
-		if ( Bytes.I32( c, 4 ) == 2 ) return Read( c, Bytes.I32( c, 0x10 ), Bytes.I32( c, 0x18 ), Bytes.I32( c, 0x20 ), 0x20, 8 );
+		if ( Bytes.I32( c, 4 ) == 2 && Bytes.I32( c, 0x0C ) == 0 ) return Read( c, Bytes.I32( c, 0x10 ), Bytes.I32( c, 0x18 ), Bytes.I32( c, 0x20 ), 0x20, 8 );
+		if ( Bytes.I32( c, 4 ) == 2 ) return Read( c, Bytes.I32( c, 0x0C ), Bytes.I32( c, 0x10 ), Bytes.I32( c, 0x14 ), 0x24 );
 		return Read( c, Bytes.I32( c, 0x0C ), Bytes.I32( c, 0x10 ), Bytes.I32( c, 0x14 ), 0x20 );
 	}
 }

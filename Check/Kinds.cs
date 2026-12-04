@@ -200,8 +200,9 @@ static class Kinds
 			named += file.Entries.Count( x => tagNames[file.Version == 3 ? 3 : 2].ContainsKey( x.Hash ) );
 			var (_, language) = GameText.Split( k );
 			if ( file.Version == 2 && !game.Remastered && language is "us" or "de" or "es" or "fr" or "it" or "pl" or "cz" or "ru" )
-				foreach ( var (_, said) in file.Entries )
-					if ( GameText.Readable( said, language ).FirstOrDefault( c => c >= 0x80 && c < 0x100 && c != 0xA0 && !char.IsLetter( c ) && c != '¡' && c != '¿' && c != '®' ) is var odd && odd != 0 )
+				// Armageddon's menus have one text listing every letter of their font, codes and all: not words
+				foreach ( var (_, said) in file.Entries.Where( x => !x.Text.Contains( "wxyz{" ) ) )
+					if ( GameText.Readable( said, language, !game.Has( "foley.aud_pc" ) ).FirstOrDefault( c => c >= 0x80 && c < 0x100 && c != 0xA0 && !char.IsLetter( c ) && c != '¡' && c != '¿' && c != '®' ) is var odd && odd != 0 )
 						throw new InvalidDataException( $"a letter not known: 0x{(int)odd:X}" );
 		}
 		Each( ".le_strings", () => $": {texts} texts, {named} tags named, {missing} counted but not there", Texts );
@@ -226,6 +227,9 @@ static class Kinds
 			}
 		} );
 
+		if ( !game.Has( "foley.aud_pc" ) ) Console.WriteLine( "no foley.aud_pc: not Guerrilla's sounds (Armageddon's are Wwise banks)" );
+		else
+		{
 		var banks = new Dictionary<string, SoundBank>();
 		var waveBanks = new Dictionary<string, WaveBank>();
 		var cues = SoundCues.Read( Get( "foley.aud_pc" ), n => game.Text( n )!, game.Named( ".xsb_pc" ).Select( Base ), game.Named( ".xwb_pc" ).Select( Base ) );
@@ -326,6 +330,8 @@ static class Kinds
 		Console.WriteLine( $"music: {game.Named( ".mtbl" ).Count()} tables, {scores.Count} scores, {scores.Sum( x => x.States.Count )} states, {clips.Count} clips, {clips.Count( x => soundNames.Contains( x.Cue.ToLowerInvariant() ) )} with sounds, {clips.Count( x => x.Cue.Length == 0 )} without cue, {missingRefs} references to no clip, other tags: {string.Join( ", ", clips.SelectMany( x => x.Other ).Concat( scores.SelectMany( x => x.States ).SelectMany( x => x.Other ) ).Select( x => x.Split( '=' )[0] ).Distinct().Take( 8 ) )}; listing {listing.Length} chars" );
 		Console.WriteLine( string.Join( "\n", listing.Split( '\n' ).Where( x => x.StartsWith( "state" ) ).Take( 2 ) ) );
 		Console.WriteLine( string.Join( "\n", listing.Split( '\n' ).Where( x => x.StartsWith( "clip" ) ).Take( 2 ) ) );
+
+		}
 
 		// M5: effects, as the mount lists them, and their g-files
 		var effectsBad = new List<string>();

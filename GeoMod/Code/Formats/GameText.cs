@@ -148,8 +148,35 @@ public sealed class GameText
 	/// the rest of a text is the same; for Russian, which Re-Mars-tered writes in capitals, small letters follow the capitals in the
 	/// font's order. Codes not known stay as they are (Japanese's and Arabic's).
 	/// </summary>
-	public static string Readable( string text, string language )
+	public static string Readable( string text, string language ) => Readable( text, language, false );
+
+	/// <summary>
+	/// A text in readable letters, Guerrilla's or Armageddon's (<paramref name="armageddon"/>). Armageddon's fonts have their own codes too
+	/// (font_general, font_polish, font_cyrillic in interface.vpp_pc): western languages share one table from 0x80 (a non-breaking space,
+	/// ¡, ®, ¿, then the accented letters in Unicode's order with a few left out, then œ, —, ’ “ ” …), Polish has its own, and Russian's
+	/// Cyrillic letters are 0x345 below Unicode's (Ё at 0xBC to ё at 0x10C). From RFA-Mod's editor (GameStrings), pinned on the words of
+	/// all its texts.
+	/// </summary>
+	public static string Readable( string text, string language, bool armageddon )
 	{
+		if ( armageddon )
+		{
+			var its = language switch
+			{
+				"us" or "de" or "es" or "fr" or "it" => s_armageddonWestern,
+				"pl" => s_armageddonPolish,
+				"ru" => s_armageddonRussian,
+				_ => null,
+			};
+			if ( its is null ) return text;
+			var codes = text.ToCharArray();
+			for ( int i = 0; i < codes.Length; i++ )
+			{
+				if ( language == "ru" && codes[i] >= 0xBC && codes[i] <= 0x10C ) codes[i] = (char)(codes[i] + 0x345);
+				else if ( codes[i] >= 0x80 && its.TryGetValue( codes[i], out char letter ) ) codes[i] = letter;
+			}
+			return new string( codes );
+		}
 		var table = language switch
 		{
 			"us" or "de" or "es" or "fr" or "it" => s_western,
@@ -180,6 +207,29 @@ public sealed class GameText
 	static readonly Dictionary<char, char> s_polish = Letters( 0x80, "®ÓóĄąĆćĘęŁłŃńŚśŹźŻż" );
 	static readonly Dictionary<char, char> s_czech = Letters( 0x80, "®ÁÉÍÓÚÝáéíóúýČčĎďĚěŇňŘřŠšŤťŮůŽž   „" );
 	static readonly Dictionary<char, char> s_russian = Letters( 0x80, "®АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмнопрстуфхцчшщъыьэюя" );
+
+	static readonly Dictionary<char, char> s_armageddonWestern = new()
+	{
+		['\x80'] = '\u00A0', ['\x81'] = '¡', ['\x86'] = '®', ['\x8A'] = '¿',
+		['\x8B'] = 'À', ['\x8C'] = 'Á', ['\x8D'] = 'Â', ['\x8E'] = 'Ä', ['\x90'] = 'Ç', ['\x91'] = 'È', ['\x92'] = 'É', ['\x93'] = 'Ê',
+		['\x94'] = 'Ë', ['\x95'] = 'Ì', ['\x96'] = 'Í', ['\x97'] = 'Î', ['\x98'] = 'Ï', ['\x99'] = 'Ñ', ['\x9A'] = 'Ò', ['\x9B'] = 'Ó',
+		['\x9C'] = 'Ô', ['\x9D'] = 'Ö', ['\x9E'] = 'Ù', ['\x9F'] = 'Ú', ['\xA0'] = 'Û', ['\xA1'] = 'Ü', ['\xA2'] = 'ß',
+		['\xA3'] = 'à', ['\xA4'] = 'á', ['\xA5'] = 'â', ['\xA6'] = 'ä', ['\xA8'] = 'ç', ['\xA9'] = 'è', ['\xAA'] = 'é', ['\xAB'] = 'ê',
+		['\xAC'] = 'ë', ['\xAD'] = 'ì', ['\xAE'] = 'í', ['\xAF'] = 'î', ['\xB0'] = 'ï', ['\xB1'] = 'ñ', ['\xB2'] = 'ò', ['\xB3'] = 'ó',
+		['\xB4'] = 'ô', ['\xB5'] = 'ö', ['\xB6'] = 'ù', ['\xB7'] = 'ú', ['\xB8'] = 'û', ['\xB9'] = 'ü', ['\xBB'] = 'œ',
+		['\xBE'] = '—', ['\xC0'] = '’', ['\xC2'] = '“', ['\xC3'] = '”', ['\xC5'] = '…',
+	};
+
+	// Russian's own, below its Cyrillic letters (those are a shift)
+	static readonly Dictionary<char, char> s_armageddonRussian = new() { ['\x84'] = '®' };
+
+	static readonly Dictionary<char, char> s_armageddonPolish = new()
+	{
+		['\x84'] = '®', ['\x99'] = 'Ó', ['\xB1'] = 'ó',
+		['\xB8'] = 'Ą', ['\xB9'] = 'ą', ['\xBA'] = 'Ć', ['\xBB'] = 'ć', ['\xBC'] = 'Ę', ['\xBD'] = 'ę', ['\xBE'] = 'Ł', ['\xBF'] = 'ł',
+		['\xC0'] = 'Ń', ['\xC1'] = 'ń', ['\xC4'] = 'Ś', ['\xC5'] = 'ś', ['\xC6'] = 'Ź', ['\xC7'] = 'ź', ['\xC8'] = 'Ż', ['\xC9'] = 'ż',
+		['\u0114'] = '…',
+	};
 
 	/// <summary>Words that may be names: tags, properties' names. Hashing every word of the tables and scripts names nearly all of them.</summary>
 	public static IEnumerable<string> Words( string text ) => s_word.Matches( text ?? "" ).Select( m => m.Value );

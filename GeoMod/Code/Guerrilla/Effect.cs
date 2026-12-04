@@ -4,7 +4,7 @@ using System.Globalization;
 namespace GeoMod.Guerrilla;
 
 /// <summary>
-/// One of Guerrilla's effects (.cefct_pc, "71BW", versions 21 to 26; its meshes' vertices and indices in the .gefct_pc), read for what it
+/// One of Guerrilla's effects (.cefct_pc, "71BW", versions 21 to 26; Armageddon's are version 36, see <see cref="ReadArmageddon"/>; its meshes' vertices and indices in the .gefct_pc), read for what it
 /// is made of. The file is one block the game loads whole: every reference is an offset from its start (−1 or 0 for none). The header:
 /// +0x04 version, +0x08 expressions (count, offset), +0x10 the name's offset ("&lt;name&gt;.effectx"), +0x14 duration, +0x18 radius,
 /// +0x1C bitmaps (count, offset of a list of the textures' names' offsets), +0x24 the meshes' texture names, +0x28 meshes (0x78 bytes each),
@@ -59,6 +59,7 @@ public sealed class Effect
 	{
 		if ( c.Length < 0x90 || Bytes.U32( c, 0 ) != Signature ) throw new InvalidDataException( "not an effect" );
 		var effect = new Effect { Version = Bytes.I32( c, 4 ) };
+		if ( effect.Version == 36 ) return ReadArmageddon( c, effect );
 		if ( effect.Version is < 21 or > 26 ) throw new InvalidDataException( $"an effect of version {effect.Version}" );
 		var l = IsWide( c ) ? s_remastered : s_guerrilla;
 		long Offset( int at ) => l.Pointer == 8 ? BitConverter.ToInt64( c, at ) : Bytes.U32( c, at );
@@ -101,6 +102,67 @@ public sealed class Effect
 			long block = Offset( at + l.MeshBlock );
 			if ( block < 0 || block + 0x10L > c.Length ) throw new InvalidDataException( "a mesh's block past the end" );
 			effect.Meshes.Add( new Mesh( Text( at ), Bytes.I32( c, at + l.MeshType ), Bytes.I32( c, at + l.MeshMaterials ), Bytes.I32( c, (int)block + 0x0C ) ) );
+		}
+		return effect;
+	}
+
+	/// <summary>
+	/// Armageddon's (version 36): the same header, but an emitter is a 0x40-byte head (+0x00 name, +0x08 the shape's class id, +0x0C half res,
+	/// quarter res, on top, soft, +0x10 its parent, +0x18 its data block, +0x1C its particle material) with a 0x2E8-byte block (+0x02 the
+	/// particle type, its nodes 6 and radial 5 the other way round from Guerrilla's, +0x1CC lifetime and its variance, +0x1D4 most particles);
+	/// lights 0x94 (+0x04 0 for a point light, 1 for a spot), meshes 0x80 (+0x04 type, +0x30 its mesh block, +0x3C its materials' count),
+	/// filters 0x40, coronas 0x108. From RFA-Mod's editor (EffectFile, EffectSummary).
+	/// </summary>
+	static Effect ReadArmageddon( byte[] c, Effect effect )
+	{
+		string Text( int at )
+		{
+			uint offset = Bytes.U32( c, at );
+			return offset is 0 or 0xFFFFFFFF ? "" : offset >= c.Length ? throw new InvalidDataException( $"a name past the end at 0x{at:X}" ) : Bytes.Name( c, (int)offset, 256 );
+		}
+		IEnumerable<int> List( int countAt, int size )
+		{
+			int count = Bytes.I32( c, countAt );
+			if ( count <= 0 ) yield break;
+			uint at = Bytes.U32( c, countAt + 4 );
+			if ( count > 4096 || at + (long)count * size > c.Length ) throw new InvalidDataException( $"the list at 0x{countAt:X} ({count}) runs past the end" );
+			for ( int k = 0; k < count; k++ ) yield return (int)at + k * size;
+		}
+		bool Inside( uint at, int size ) => at != 0xFFFFFFFF && at + (long)size <= c.Length;
+
+		effect.Name = Text( 0x10 );
+		if ( effect.Name.EndsWith( ".effectx", StringComparison.OrdinalIgnoreCase ) ) effect.Name = effect.Name[..^8];
+		effect.Duration = Bytes.F32( c, 0x14 );
+		effect.Radius = Bytes.F32( c, 0x18 );
+		effect.Expressions = Math.Max( 0, Bytes.I32( c, 0x08 ) );
+		foreach ( int at in List( 0x1C, 4 ) ) effect.Bitmaps.Add( Text( at ) );
+		foreach ( int e in List( 0x30, 0x40 ) )
+		{
+			uint block = Bytes.U32( c, e + 0x18 ), material = Bytes.U32( c, e + 0x1C );
+			bool hasBlock = Inside( block, 0x2E8 );
+			int b = (int)block;
+			int type = hasBlock ? c[b + 0x02] switch { 5 => 6, 6 => 5, var t => t } : -1;
+			var bitmaps = new List<int>();
+			uint shader = 0;
+			if ( Inside( material, 0x30 ) )
+			{
+				int m = (int)material, count = Bytes.U16( c, m + 0x06 );
+				uint list = Bytes.U32( c, m + 0x08 );
+				shader = Bytes.U32( c, m );
+				for ( int k = 0; k < count && Inside( list, 12 * (k + 1) ); k++ ) bitmaps.Add( Bytes.I32( c, (int)list + k * 12 + 4 ) );
+			}
+			string flags = string.Join( ' ', new[] { "half", "quarter", "top", "soft" }.Where( ( _, k ) => c[e + 0x0C + k] != 0 ) );
+			effect.Emitters.Add( new Emitter( Text( e ), ShapeOf( Bytes.U32( c, e + 0x08 ) ), type, hasBlock ? Bytes.I32( c, b + 0x1D4 ) : 0, hasBlock ? Bytes.F32( c, b + 0x1CC ) : 0,
+				hasBlock ? Bytes.F32( c, b + 0x1D0 ) : 0, flags, Bytes.I32( c, e + 0x10 ), shader, bitmaps ) );
+		}
+		foreach ( int at in List( 0x38, 0x94 ) ) effect.Lights.Add( new Light( Text( at ), Bytes.I16( c, at + 0x04 ) == 0 ) );
+		foreach ( int at in List( 0x40, 0x40 ) ) effect.Filters.Add( Text( at ) );
+		foreach ( int at in List( 0x48, 0x108 ) ) effect.Coronas.Add( Text( at ) );
+		foreach ( int at in List( 0x28, 0x80 ) )
+		{
+			uint block = Bytes.U32( c, at + 0x30 );
+			if ( !Inside( block, 0x10 ) ) throw new InvalidDataException( "a mesh's block past the end" );
+			effect.Meshes.Add( new Mesh( Text( at ), Bytes.I32( c, at + 0x04 ), Bytes.I32( c, at + 0x3C ), Bytes.I32( c, (int)block + 0x0C ) ) );
 		}
 		return effect;
 	}

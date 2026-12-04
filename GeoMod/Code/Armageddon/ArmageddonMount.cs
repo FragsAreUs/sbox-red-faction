@@ -5,8 +5,8 @@ using Vec3 = System.Numerics.Vector3;
 namespace GeoMod.Armageddon;
 
 /// <summary>
-/// Red Faction: Armageddon: its characters and their variants, with their skeletons and the commonest of their animations (mount://rfa/characters/...), and the
-/// textures that lie directly in its archives (mount://rfa/textures/...).
+/// Red Faction: Armageddon: its characters and their variants, with their skeletons and the commonest of their animations (mount://rfa/characters/...), the
+/// textures that lie directly in its archives (mount://rfa/textures/...), and as text its texts, fonts, screens, effects and material files (as Guerrilla's).
 /// </summary>
 public class ArmageddonMount : CharacterMount
 {
@@ -17,8 +17,12 @@ public class ArmageddonMount : CharacterMount
 	readonly List<string> _characters = new();
 	readonly List<string> _textureFiles = new();
 
-	/// <summary>The characters' files are in containers, and so are how their clothes swing and missions' places.</summary>
-	protected override bool HasContainers( string archive ) => archive is "humans.vpp_pc" or "cloth_sim.vpp_pc" or "missions.vpp_pc";
+	/// <summary>
+	/// The characters' files are in containers, and so are how their clothes swing, missions' places, effects, decals' and items' material files,
+	/// items, vehicles, screens, the sky and chunks. The world's (world_l0.vpp_pc, the multiplayer maps') are its own part, later.
+	/// </summary>
+	protected override bool HasContainers( string archive ) => archive is "humans.vpp_pc" or "cloth_sim.vpp_pc" or "missions.vpp_pc" or "effects.vpp_pc"
+		or "decals.vpp_pc" or "items.vpp_pc" or "vehicles.vpp_pc" or "interface.vpp_pc" or "skybox.vpp_pc" or "chunks.vpp_pc";
 
 	/// <summary>The game's tables of characters.</summary>
 	public CharacterTable Characters { get; private set; }
@@ -66,7 +70,9 @@ public class ArmageddonMount : CharacterMount
 		foreach ( var texture in SharedTextures )
 			context.Add( ResourceType.Texture, $"textures/{texture}", new SharedTextureLoader( texture ) );
 		var (tables, data) = DataFiles.Add( this, context );
-		Log.Info( $"{shown} characters ({models} with their variants), {tables} tables, {data} data files, {_textureFiles.Count + SharedTextures.Count()} textures in {read} archives; {failed} archives couldn't be read" );
+		var (texts, fonts, screens) = Guerrilla.InterfaceFiles.Add( this, context );
+		var (effects, materials) = Guerrilla.EffectFiles.Add( this, context );
+		Log.Info( $"{shown} characters ({models} with their variants), {tables} tables, {data} data files, {texts} files of texts, {fonts} fonts, {screens} screens, {effects} effects, {materials} material files, {_textureFiles.Count + SharedTextures.Count()} textures in {read} archives; {failed} archives couldn't be read" );
 
 		IsMounted = true;
 		return Task.CompletedTask;

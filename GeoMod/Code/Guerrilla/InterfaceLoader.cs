@@ -90,14 +90,14 @@ public class TextsLoader : ResourceLoader<GeoModMount>
 		var texts = GameText.Read( Host.ReadFile( _file ) );
 		var names = InterfaceFiles.Names( Host, texts.Version );
 		var (_, language) = GameText.Split( _file );
-		// Guerrilla's own are in its fonts' codes; Re-Mars-tered's are Unicode
+		// Guerrilla's and Armageddon's own are in their fonts' codes; Re-Mars-tered's are Unicode
 		bool codes = texts.Version == 2 && Host is not GuerrillaRemasteredMount;
 		var text = new List<string>();
 		text.Add( $"{_file}: version {texts.Version}, {texts.Entries.Count} texts{(texts.Missing > 0 ? $" ({texts.Missing} more counted but not in the file)" : "")}, language {language ?? "none"}" );
 		foreach ( var (hash, said) in texts.Entries )
 		{
 			string tag = names.TryGetValue( hash, out var name ) ? name : $"#{hash:x8}";
-			string shown = codes ? GameText.Readable( said, language ) : said;
+			string shown = codes ? GameText.Readable( said, language, Host is GeoMod.Armageddon.ArmageddonMount ) : said;
 			text.Add( $"{tag}\t{shown.Replace( "\r", "" ).Replace( "\n", "\\n" )}" );
 		}
 		return string.Join( '\n', text );
