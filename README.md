@@ -34,8 +34,9 @@ s&box's [contribution guidelines](https://github.com/Facepunch/sbox-public/blob/
   - `Code/Guerrilla/`, `Code/Armageddon/`: each game's mount, file formats and loaders.
 - `TestGame/`: buildings that break (`BreakableBuilding`, `Structure`), a world that streams (`WorldStreamer`), a walking alien
   (`AlienWalker`), Guerrilla's player on foot with its camera (`GuerrillaPlayer`, `GuerrillaCamera`), its loose
-  props (`PushedProp`), its vehicles (`GuerrillaVehicle` and `Vehicle...`), its animations (`AnimationMixer`), its
-  sounds (`GuerrillaSounds`, `PersonSounds`, `Surroundings`, `Wind`) and a camera to fly round with (`FlyCamera`).
+  props (`PushedProp`), its vehicles (`GuerrillaVehicle` and `Vehicle...`), its animations (`AnimationMixer`), its sounds (`GuerrillaSounds`, `PersonSounds`, `Surroundings`, `Wind`), what
+  runs on its machines, lamps and news kiosks (`EffectSystem`, `Kiosks`), its weapons in the hand (`PlayerWeapons`, `WeaponHud`) and a camera
+  to fly round with (`FlyCamera`).
 - `Check/`: compiles both projects against your installed s&box, runs s&box's code rules over them and reads all the kinds of
   Guerrilla's files the mounts use. s&box isn't started. `Check/Editor/` has scripts for an open editor.
 
@@ -46,9 +47,12 @@ You need s&box and at least one of the games, installed through Steam.
 1. Run `copy-mounts.ps1`. The test game runs the mounts from its own code, which s&box allows in the editor only.
 2. Open `TestGame/.sbproj` in the s&box editor. The games' assets are listed in the asset browser.
 3. In play mode you walk Guerrilla's world, from Parker: the move keys, Shift to sprint, Alt to walk, Ctrl to crouch, Space to jump, the right
-   mouse button to aim and C to change shoulder. 1 and 2 start in Parker and in Dust, R goes back to the start and F flies: then Shift is faster,
-   and Space and Ctrl go up and down. In the console, `rfg_sound <name>` plays a sound (the names are in `mount://rfg/sounds.txt`), `rfg_fov` sets how
-   wide the camera sees (45 to 85) and `rfg_edition rfgr` changes to Re-Mars-tered (`rfg` changes back).
+   mouse button to aim and C to change shoulder. 1 to 9 choose a weapon, the left mouse button uses it, E hits with it and R reloads it (or sets
+   off the charges). F flies: then Shift is faster, Space and Ctrl go up and down, and 1 and 2 start in Parker and in Dust. In the console,
+   `rfg_weapon <name>` takes a weapon (alone it lists them), `rfg_give` gives ammunition (`rfg_give <name>` a weapon, `rfg_give all` every one),
+   `rfg_home` goes back to the start, `rfg_walk parker` or `rfg_walk dust` starts there, `rfg_sound <name>` plays a sound (the names are in `mount://rfg/sounds.txt`),
+   `rfg_effects` lists what runs near by, `rfg_fov` sets how wide the camera sees (45 to 85) and `rfg_edition rfgr` changes to Re-Mars-tered
+   (`rfg` changes back).
    `rfg_vehicle <name>` puts a vehicle before you (without a name it lists them): E gets in and out, then the move keys drive, Space is the handbrake,
    C changes how far off the camera is and Shift is the horn.
 

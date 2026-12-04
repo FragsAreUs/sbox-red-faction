@@ -1,0 +1,556 @@
+using System.Diagnostics;
+using System.Threading.Tasks;
+
+namespace RfgMountTest;
+
+/// <summary>One of the world's buildings while it is solid: its pieces' shapes, and once something broke it, what is drawn of it and its loose parts.</summary>
+public sealed partial class WorldBuilding
+{
+	const float M = 39.37f;
+	/// <summary>How fast the drawing it needs is made, in milliseconds a frame.</summary>
+	const float Budget = 3;
+
+	/// <summary>A shape's piece.</summary>
+	public readonly record struct Held( WorldBuilding Building, int Piece );
+
+	/// <summary>Pieces that came loose together.</summary>
+	public sealed class Chunk
+	{
+		public int Part;
+		public PhysicsBody Body;
+		public List<int> Pieces;
+		public float Age;
+		/// <summary>Whether it is held still, too far away for there to be ground under it.</summary>
+		public bool Held { get; private set; }
+		bool _moved;
+		/// <summary>The seconds until it is gone, once it goes.</summary>
+		public float Going;
+		/// <summary>How it moved and turned a frame ago, and where its middle was: that is how it hits.</summary>
+		public Vector3 Velocity, Spin, Middle;
+		/// <summary>Whether it is so big that it comes down with a crash.</summary>
+		public bool Large;
+		/// <summary>In kilograms, and its longest side in metres.</summary>
+		public float Mass, Largest;
+		/// <summary>1 over fifty tons, 2 over two hundred and fifty, for so many seconds after it hit something; the seconds until it is cut.</summary>
+		public int Heavy;
+		public float HeavyFor, SliceIn;
+		public bool HasHit, Collapsed;
+		public int Number;
+		/// <summary>For how long it hardly moved, in seconds.</summary>
+		public float Still;
+		internal List<(int Piece, PhysicsShape Other, Vector3 Place, Vector3 Normal, bool First)> Touches = new();
+		/// <summary>Whether it goes on hitting what it touches still, and where it did last.</summary>
+		internal bool Ploughs;
+		internal Dictionary<(int, PhysicsShape), Vector3> LastHits = new();
+		/// <summary>What it hit since the last time, hard enough to break something.</summary>
+		internal List<Blow> Blows = new();
+		/// <summary>What holds its foot while it leans over, and until when.</summary>
+		internal Sandbox.Physics.PhysicsJoint Leans;
+		internal Structure.Pivot Pivot;
+		internal Rotation Upright;
+		internal float LeansTill;
+		/// <summary>Where its pieces touch what, since it was last looked whether it is too heavy for that.</summary>
+		internal Dictionary<(int Piece, PhysicsShape Other), Vector3> Rests = new();
+		internal bool Tells;
+		internal float PressIn;
+		internal Vector3 WasVelocity, WasSpin, WasMiddle;
+
+		/// <summary>How it moved and turned before what it hit last, at a place.</summary>
+		internal (Vector3 Velocity, Vector3 Spin) Before( Vector3 place ) => ((WasVelocity + Vector3.Cross( WasSpin, place - WasMiddle )) * Slowed, WasSpin * Slowed);
+		/// <summary>What is left of its speed after what it went through.</summary>
+		internal float Slowed = 1, ThroughIn;
+		internal int LeansAgain;
+		internal Dictionary<(int, int, int), List<int>> Cells;
+		internal int CellsOf;
+
+		/// <summary>Holds it still or lets it go again.</summary>
+		public void Hold( bool held )
+		{
+			if ( held == Held || !Body.IsValid() ) return;
+			Held = held;
+			if ( held )
+			{
+				_moved = !Body.Sleeping;
+				(Body.Velocity, Body.AngularVelocity) = (Vector3.Zero, Vector3.Zero);
+			}
+			Body.MotionEnabled = !held;
+			// What lay still goes on lying
+			if ( !held ) Body.Sleeping = !_moved;
+		}
+
+		/// <summary>How fast it was at a place, in metres a second.</summary>
+		public Vector3 SpeedAt( Vector3 place ) => (Velocity + Vector3.Cross( Spin, place - Middle )) / M;
+	}
+
+	/// <summary>One of a part's pieces hit something; what that was of.</summary>
+	internal readonly record struct Blow( int Piece, WorldBuilding Other, int Struck, int StruckPart, float Weight );
+
+	public Scene Scene { get; }
+	public Structure Structure { get; }
+	public Transform Place { get; }
+	/// <summary>The box it stands in, in the world.</summary>
+	public BBox Box { get; }
+	public List<Chunk> Chunks { get; } = new();
+	readonly Dictionary<int, Chunk> _byPart = new();
+	/// <summary>Whether it is drawn in its parts.</summary>
+	public bool Broken { get; private set; }
+	/// <summary>Whether there are so many loose parts that small ones just go.</summary>
+	public Func<bool> Crowded { get; init; }
+	/// <summary>The loose parts of buildings in a box, and what they weigh.</summary>
+	public Func<BBox, IEnumerable<(BBox Box, float Mass)>> Lying { get; init; }
+	/// <summary>What it is in level_objects.xtbl.</summary>
+	public string Kind { get; init; }
+	/// <summary>Called when it no longer is drawn whole.</summary>
+	public Action Breaks { get; init; }
+
+	readonly Dictionary<PhysicsShape, Held> _held;
+	readonly string _path;
+	readonly uint _uid;
+	readonly PhysicsBody _body;
+	readonly Dictionary<int, List<PhysicsShape>> _shapes = new();
+	readonly Dictionary<int, SceneObject> _groups = new(), _pieces = new();
+	readonly Dictionary<int, Model> _groupModels = new(), _pieceModels = new();
+	readonly List<(int Part, int Was)> _waiting = new();
+	bool _making, _removed;
+	public bool Prepared { get; private set; }
+
+	PieceFile File => Structure.File;
+
+	/// <param name="held">Whose each shape is.</param>
+	public WorldBuilding( Scene scene, Structure structure, string name, uint uid, Transform place, PhysicsBody body, Dictionary<PhysicsShape, Held> held )
+	{
+		(Scene, Structure, _path, _uid, Place, _body, _held) = (scene, structure, $"mount://{Edition.Ident}/buildings/{name}.vmdl", uid, place, body, held);
+		var box = File.Pieces.Count == 0 ? default : File.Pieces[0].Box;
+		foreach ( var piece in File.Pieces ) box = box.AddBBox( piece.Box );
+		Box = box.Transform( place );
+	}
+
+	/// <summary>Adds the shapes of a piece that stands.</summary>
+	public void AddShapes( int piece )
+	{
+		if ( Structure.IsLoose( piece ) ) return;
+		_shapes[piece] = AddShapes( _body, piece );
+	}
+
+	List<PhysicsShape> AddShapes( PhysicsBody body, int piece )
+	{
+		var list = new List<PhysicsShape>();
+		foreach ( var hull in File.Pieces[piece].Hulls )
+			if ( body.AddHullShape( File.Pieces[piece].Centre, Rotation.Identity, hull, false ) is { } shape )
+			{
+				_held[shape] = new Held( this, piece );
+				list.Add( shape );
+			}
+		return list;
+	}
+
+	/// <summary>One that was broken before is drawn so again, with what lay round it.</summary>
+	public async Task Restore()
+	{
+		foreach ( int part in Enumerable.Range( 0, File.Pieces.Count ).Select( Structure.PartOf ).Distinct().ToList() )
+			if ( part > 0 && !Structure.Lay.ContainsKey( part ) ) Structure.Remove( part );
+		await LoadModels( Enumerable.Range( 0, File.Pieces.Count ).Where( Structure.IsLoose ).Select( x => File.Pieces[x].Group ) );
+		if ( _removed ) return;
+		DrawBroken();
+		foreach ( var (part, (place, age)) in Structure.Lay.ToList() )
+		{
+			Structure.Lay.Remove( part );
+			var pieces = Structure.PiecesOf( part ).ToList();
+			if ( pieces.Count == 0 ) continue;
+			var body = new PhysicsBody( Scene.PhysicsWorld ) { BodyType = PhysicsBodyType.Dynamic, Transform = place };
+			var chunk = NewChunk( part, body, pieces );
+			chunk.Age = age;
+			chunk.Body.Sleeping = true;
+			chunk.Hold( true );
+			chunk.Middle = chunk.Body.MassCenter;
+			foreach ( int n in pieces )
+				if ( _pieces.TryGetValue( n, out var drawn ) ) drawn.Transform = place.ToWorld( new Transform( File.Pieces[n].Centre ) );
+			Watch( chunk );
+		}
+	}
+
+	/// <summary>A loose part, with its pieces' shapes and weight.</summary>
+	Chunk NewChunk( int part, PhysicsBody body, List<int> pieces )
+	{
+		var size = Size( pieces );
+		float longest = MathF.Max( size.x, MathF.Max( size.y, size.z ) ), mass = MathF.Max( 1, pieces.Sum( x => File.Pieces[x].Mass ) );
+		foreach ( int n in pieces ) _shapes[n] = AddShapes( body, n );
+		body.RebuildMass();
+		body.Mass = mass;
+		(body.LinearDamping, body.AngularDamping, body.SleepThreshold) = (Drag, SpinDrag, 0.25f * M);
+		var chunk = new Chunk { Part = part, Body = body, Pieces = pieces, Large = longest > 3 || size.x * size.y * size.z > 10, Mass = mass, Largest = longest };
+		Chunks.Add( chunk );
+		_byPart[part] = chunk;
+		return chunk;
+	}
+
+	/// <summary>How long a part takes to go, in seconds, and how far it sinks, in its own heights.</summary>
+	const float GoesFor = 3, Sinks = 0.6f;
+
+	/// <summary>A part fades: it sinks away and gets smaller, and nothing touches it any more.</summary>
+	public void LetGo( Chunk chunk )
+	{
+		chunk.Going = GoesFor;
+		chunk.Hold( true );
+		chunk.Body.EnableSolidCollisions = false;
+	}
+
+	void Goes( Chunk chunk, float delta )
+	{
+		chunk.Going -= delta;
+		if ( chunk.Going <= 0 )
+		{
+			Remove( chunk );
+			return;
+		}
+		float gone = 1 - chunk.Going / GoesFor;
+		var place = chunk.Body.Transform;
+		float scale = 1 - gone * gone;
+		var down = Vector3.Down * gone * Sinks * chunk.Body.GetBounds().Size.z;
+		foreach ( int n in chunk.Pieces )
+			if ( _pieces.TryGetValue( n, out var drawn ) ) drawn.Transform = place.ToWorld( new Transform( File.Pieces[n].Centre, Rotation.Identity, scale ) ).WithPosition( place.PointToWorld( File.Pieces[n].Centre ) + down );
+	}
+
+	/// <summary>Has all it may be drawn with ready before it breaks.</summary>
+	public async Task Prepare()
+	{
+		Prepared = true;
+		await LoadModels( Enumerable.Range( 0, File.Groups.Count ) );
+	}
+
+	/// <summary>Loads what the groups are drawn with whole, all of them, and the pieces of some, a few a frame.</summary>
+	async Task LoadModels( IEnumerable<int> groups )
+	{
+		var wanted = groups.Distinct().ToList();
+		var watch = Stopwatch.StartNew();
+		async Task Pause()
+		{
+			if ( watch.Elapsed.TotalMilliseconds < Budget ) return;
+			await GameTask.DelaySeconds( 0.005f );
+			watch.Restart();
+		}
+		for ( int n = 0; n < File.Groups.Count && !_removed; n++ )
+		{
+			if ( !_groupModels.ContainsKey( n ) ) _groupModels[n] = Load( $"group_{_uid}_{n}" );
+			await Pause();
+		}
+		foreach ( int group in wanted )
+		{
+			if ( group < 0 || _removed ) continue;
+			var (first, count) = File.Groups[group];
+			for ( int n = first; n < first + count && !_removed; n++ )
+			{
+				if ( File.Pieces[n].Drawn && !_pieceModels.ContainsKey( n ) ) _pieceModels[n] = Load( $"piece_{_uid}_{n}" );
+				await Pause();
+			}
+		}
+	}
+
+	Model Load( string part ) => Model.Load( $"{_path}/{part}.vmdl" ) is { IsError: false } model ? model : null;
+
+	bool HasModels( IEnumerable<int> pieces )
+	{
+		for ( int n = 0; n < File.Groups.Count; n++ )
+			if ( !_groupModels.ContainsKey( n ) ) return false;
+		return pieces.All( n => GroupReady( File.Pieces[n].Group ) );
+	}
+
+	bool GroupReady( int group )
+	{
+		if ( group < 0 ) return true;
+		var (first, count) = File.Groups[group];
+		for ( int n = first; n < first + count; n++ )
+			if ( File.Pieces[n].Drawn && !_pieceModels.ContainsKey( n ) ) return false;
+		return true;
+	}
+
+	SceneObject Draw( Model model, Transform place ) => model is null ? null : new SceneObject( Scene.SceneWorld, model, place );
+
+	/// <summary>Draws it in its groups, and those with something missing in their pieces.</summary>
+	void DrawBroken()
+	{
+		if ( Broken ) return;
+		Broken = true;
+		for ( int n = 0; n < File.Groups.Count; n++ )
+		{
+			var (first, count) = File.Groups[n];
+			bool whole = true;
+			for ( int k = first; k < first + count; k++ ) whole &= !Structure.IsLoose( k );
+			if ( !whole ) DrawPieces( n );
+			else if ( Draw( _groupModels.GetValueOrDefault( n ), Place ) is { } drawn ) _groups[n] = drawn;
+		}
+		Breaks?.Invoke();
+	}
+
+	void DrawPieces( int group )
+	{
+		var (first, count) = File.Groups[group];
+		for ( int n = first; n < first + count; n++ )
+			if ( !_pieces.ContainsKey( n ) && Structure.PartOf( n ) != Structure.Gone && Draw( _pieceModels.GetValueOrDefault( n ), Place.ToWorld( new Transform( File.Pieces[n].Centre ) ) ) is { } drawn ) _pieces[n] = drawn;
+	}
+
+	/// <summary>Sets loose what no longer leads to the ground.</summary>
+	public void Settle()
+	{
+		foreach ( var (part, was, pieces) in Structure.Settle() )
+		{
+			_waiting.Add( (part, was) );
+			// What is loose but not there yet isn't in the way
+			foreach ( int n in pieces )
+				if ( _shapes.TryGetValue( n, out var shapes ) )
+					foreach ( var shape in shapes )
+						if ( shape.IsValid() ) shape.EnableSolidCollisions = false;
+		}
+		if ( _waiting.Count > 0 && !_making ) _ = MakeLoose();
+	}
+
+	async Task MakeLoose()
+	{
+		_making = true;
+		while ( _waiting.Count > 0 && !_removed )
+		{
+			var (part, was) = _waiting[0];
+			var pieces = Structure.PiecesOf( part ).ToList();
+			if ( !HasModels( pieces ) )
+			{
+				await LoadModels( pieces.Select( x => File.Pieces[x].Group ) );
+				if ( _removed ) return;
+				// It may have fallen apart further in the meantime
+				pieces = Structure.PiecesOf( part ).ToList();
+			}
+			_waiting.RemoveAt( 0 );
+			DrawBroken();
+			if ( pieces.Count > 0 ) MakeChunk( part, ChunkOf( was ), pieces );
+		}
+		_making = false;
+	}
+
+	void MakeChunk( int part, Chunk from, List<int> pieces )
+	{
+		foreach ( int n in pieces )
+		{
+			if ( _shapes.Remove( n, out var shapes ) )
+				foreach ( var shape in shapes )
+				{
+					_held.Remove( shape );
+					if ( shape.IsValid() ) shape.Remove();
+				}
+			int group = File.Pieces[n].Group;
+			if ( !_groups.Remove( group, out var whole ) ) continue;
+			whole.Delete();
+			DrawPieces( group );
+		}
+		var place = from?.Body is { } old && old.IsValid() ? old.Transform : Place;
+		if ( from is not null )
+		{
+			var off = pieces.ToHashSet();
+			from.Pieces.RemoveAll( off.Contains );
+			Weigh( from );
+		}
+		if ( pieces.All( Structure.IsGlass ) )
+		{
+			Shatter( part, pieces, place );
+			return;
+		}
+		var size = Size( pieces );
+		float longest = MathF.Max( size.x, MathF.Max( size.y, size.z ) ), mass = MathF.Max( 1, pieces.Sum( x => File.Pieces[x].Mass ) );
+		bool small = longest < 1.5f || size.x * size.y * size.z < 0.1f || mass < 200;
+		if ( small && pieces.Count <= 2 && Crowded?.Invoke() == true )
+		{
+			foreach ( int n in pieces )
+			{
+				Structure.TakePush( new[] { n } );
+				Vanishes( n, place.PointToWorld( File.Pieces[n].Centre ) );
+				if ( _pieces.Remove( n, out var drawn ) ) drawn.Delete();
+			}
+			Structure.Remove( part );
+			return;
+		}
+		var body = new PhysicsBody( Scene.PhysicsWorld ) { BodyType = PhysicsBodyType.Dynamic, Transform = place };
+		var chunk = NewChunk( part, body, pieces );
+		var push = Structure.TakePush( pieces );
+		if ( from is not null && from.Body.IsValid() )
+		{
+			// What it broke off on doesn't slow it
+			(body.Velocity, body.AngularVelocity) = (from.Body.GetVelocityAtPoint( body.MassCenter ), from.Body.AngularVelocity);
+			if ( GoesThrough && from.Blows.Count > 0 )
+			{
+				var (velocity, spin) = from.Before( body.MassCenter );
+				float keeps = from.Blows.Sum( x => x.Weight * (x.Other is null ? GroundGives : 1) ) / MathF.Max( 0.0001f, from.Blows.Sum( x => x.Weight ) );
+				(body.Velocity, body.AngularVelocity) = (Vector3.Lerp( body.Velocity, velocity, keeps ), Vector3.Lerp( body.AngularVelocity, spin, keeps ));
+			}
+		}
+		// A push gives it no more than 20 metres a second
+		if ( push.Length > 0.01f ) body.Velocity += place.NormalToWorld( push.Normal ) * MathF.Min( 20, push.Length / body.Mass ) * M;
+		if ( from is not null ) (chunk.Heavy, chunk.HeavyFor, chunk.SliceIn, chunk.HasHit) = (from.Heavy, from.HeavyFor, from.SliceIn, from.HasHit);
+		if ( from is null && Structure.TornAt( pieces ) is { } torn )
+		{
+			bool pushed = push.LengthSquared > mass;
+			bool leans = chunk.Large && Lean( chunk, pieces );
+			if ( chunk.Large && !pushed && !leans ) Tip( chunk, torn );
+			ComesOff( chunk, torn, pieces, pushed );
+		}
+		(chunk.Velocity, chunk.Spin, chunk.Middle) = (body.Velocity, body.AngularVelocity, body.MassCenter);
+		Watch( chunk );
+	}
+
+	/// <summary>How big pieces are together, in metres.</summary>
+	Vector3 Size( List<int> pieces )
+	{
+		var box = File.Pieces[pieces[0]].Box;
+		foreach ( int n in pieces ) box = box.AddBBox( File.Pieces[n].Box );
+		return box.Size / M;
+	}
+
+	/// <summary>A part is lighter by what came off it.</summary>
+	void Weigh( Chunk chunk )
+	{
+		if ( !chunk.Body.IsValid() || chunk.Pieces.Count == 0 ) return;
+		var (velocity, spin) = (chunk.Body.GetVelocityAtPoint( chunk.Body.MassCenter ), chunk.Body.AngularVelocity);
+		chunk.Mass = MathF.Max( 1, chunk.Pieces.Sum( x => File.Pieces[x].Mass ) );
+		var size = Size( chunk.Pieces );
+		chunk.Largest = MathF.Max( size.x, MathF.Max( size.y, size.z ) );
+		chunk.Large &= chunk.Largest > 3 || size.x * size.y * size.z > 10;
+		chunk.Body.RebuildMass();
+		chunk.Body.Mass = chunk.Mass;
+		(chunk.Body.Velocity, chunk.Body.AngularVelocity) = (velocity, spin);
+	}
+
+	/// <summary>Glass that comes loose is in shards at once.</summary>
+	/// <param name="place">Where the part is.</param>
+	void Shatter( int part, List<int> pieces, Transform place )
+	{
+		foreach ( int n in pieces )
+		{
+			var piece = File.Pieces[n];
+			var push = place.Rotation * Structure.TakePush( new[] { n } );
+			var material = _pieceModels.GetValueOrDefault( n )?.Materials.FirstOrDefault();
+			var at = place.PointToWorld( Structure.HitAt( n ) );
+			if ( HitEffectLists.Now is { } lists ) Hits?.Happens( piece.Material, "shatter", lists.SizeOf( piece.Material, "shatter", MathF.Max( piece.Box.Size.x, MathF.Max( piece.Box.Size.y, piece.Box.Size.z ) ) / M ), null, at );
+			foreach ( var hull in piece.Hulls ) GlassShards.Shatter( Scene, place.ToWorld( new Transform( piece.Centre ) ), hull, material, at, push );
+			if ( _pieces.Remove( n, out var drawn ) ) drawn.Delete();
+		}
+		Structure.Remove( part );
+	}
+
+	/// <summary>Has the loose parts drawn where they are, breaks those that hit something, and what stands where it can't carry itself.</summary>
+	public void Update( WorldStreamer world, float delta )
+	{
+		foreach ( var chunk in Chunks.ToList() )
+		{
+			if ( !chunk.Body.IsValid() )
+			{
+				Remove( chunk );
+				continue;
+			}
+			chunk.Age += delta;
+			if ( chunk.Going > 0 )
+			{
+				Goes( chunk, delta );
+				continue;
+			}
+			if ( !chunk.Body.Sleeping )
+			{
+				var place = chunk.Body.Transform;
+				foreach ( int n in chunk.Pieces )
+					if ( _pieces.TryGetValue( n, out var drawn ) ) drawn.Transform = place.ToWorld( new Transform( File.Pieces[n].Centre ) );
+			}
+			CalmDown( chunk, delta );
+			Hit( world, chunk );
+			GoThrough( world, chunk, delta );
+			UpdateHeavy( chunk, delta );
+			UpdateLean( chunk );
+			Press( chunk, delta );
+			(chunk.WasVelocity, chunk.WasSpin, chunk.WasMiddle) = (chunk.Velocity, chunk.Spin, chunk.Middle);
+			(chunk.Velocity, chunk.Spin, chunk.Middle) = (chunk.Body.Velocity, chunk.Body.AngularVelocity, chunk.Body.MassCenter);
+			Plough( chunk );
+		}
+		if ( Structure.Touched ) Test();
+		Settle();
+	}
+
+	/// <summary>Slower than this, in metres a second, for so long and a part in a heap is held back until it rests.</summary>
+	const float StillUnder = 0.3f, StillFor = 1, Drag = 0.1f, SpinDrag = 0.5f, StillDrag = 4;
+
+	/// <summary>A heap of parts that keep nudging each other comes to rest.</summary>
+	static void CalmDown( Chunk chunk, float delta )
+	{
+		// A heavy one may only just have begun to go over
+		if ( chunk.Body.Sleeping || chunk.Held || chunk.Mass >= PressesFrom ) return;
+		bool still = chunk.Body.Velocity.Length / M + chunk.Body.AngularVelocity.Length * chunk.Largest / 2 < StillUnder;
+		bool was = chunk.Still >= StillFor;
+		chunk.Still = still ? chunk.Still + delta : 0;
+		if ( was == chunk.Still >= StillFor ) return;
+		(chunk.Body.LinearDamping, chunk.Body.AngularDamping) = was ? (Drag, SpinDrag) : (StillDrag, StillDrag);
+	}
+
+	/// <summary>A place in the world, to a part's pieces.</summary>
+	public Vector3 ToPart( int part, Vector3 at )
+	{
+		var body = part == 0 ? null : ChunkOf( part )?.Body;
+		return body.IsValid() ? body.Transform.PointToLocal( at ) : Place.PointToLocal( at );
+	}
+
+	/// <summary>A way in the world, to a part's pieces.</summary>
+	public Vector3 WayToPart( int part, Vector3 way )
+	{
+		var body = part == 0 ? null : ChunkOf( part )?.Body;
+		return body.IsValid() ? body.Transform.NormalToLocal( way ) : Place.NormalToLocal( way );
+	}
+
+	/// <summary>The parts there are within reach of a place.</summary>
+	public IEnumerable<int> PartsNear( Vector3 at, float radius )
+	{
+		if ( Box.ClosestPoint( at ).Distance( at ) <= radius ) yield return 0;
+		foreach ( var chunk in Chunks )
+			if ( chunk.Body.IsValid() && chunk.Body.GetBounds().ClosestPoint( at ).Distance( at ) <= radius ) yield return chunk.Part;
+	}
+
+	/// <summary>An explosion pushes the loose parts as a whole.</summary>
+	public void PushLoose( Vector3 at, float radius, float crumble, float impulse )
+	{
+		foreach ( var chunk in Chunks )
+		{
+			if ( !chunk.Body.IsValid() || chunk.Held || chunk.Age < 0.05f ) continue;
+			var near = chunk.Body.GetBounds().ClosestPoint( at );
+			float away = near.Distance( at );
+			if ( away > radius ) continue;
+			var way = away > 1 ? (near - at).Normal : (chunk.Body.MassCenter - at).Normal;
+			chunk.Body.Velocity += way * MathF.Min( 20, impulse * (1 - away / crumble) / chunk.Body.Mass ) * M;
+			chunk.Velocity = chunk.Body.Velocity;
+		}
+	}
+
+	public void Remove( Chunk chunk )
+	{
+		Chunks.Remove( chunk );
+		_byPart.Remove( chunk.Part );
+		foreach ( int n in chunk.Pieces )
+		{
+			if ( _shapes.Remove( n, out var shapes ) )
+				foreach ( var shape in shapes ) _held.Remove( shape );
+			if ( _pieces.Remove( n, out var drawn ) ) drawn.Delete();
+		}
+		Structure.Remove( chunk.Part );
+		if ( chunk.Body.IsValid() ) chunk.Body.Remove();
+	}
+
+	/// <summary>Takes it all away.</summary>
+	public void Remove()
+	{
+		_removed = true;
+		// What lies there comes back with it
+		foreach ( var chunk in Chunks )
+		{
+			if ( !chunk.Body.IsValid() ) continue;
+			if ( chunk.Going <= 0 ) Structure.Lay[chunk.Part] = (chunk.Body.Transform, chunk.Age);
+			chunk.Body.Remove();
+		}
+		Chunks.Clear();
+		foreach ( var shapes in _shapes.Values )
+			foreach ( var shape in shapes ) _held.Remove( shape );
+		foreach ( var drawn in _groups.Values ) drawn.Delete();
+		foreach ( var drawn in _pieces.Values ) drawn.Delete();
+		if ( _body.IsValid() ) _body.Remove();
+	}
+}

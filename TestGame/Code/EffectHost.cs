@@ -1,0 +1,159 @@
+using System.Threading.Tasks;
+
+namespace RfgMountTest;
+
+/// <summary>A thing of the world with effects on it: a generator, a fire barrel, a lamp, a console.</summary>
+public sealed class EffectHost
+{
+	/// <summary>An effect on it, and where that is from the thing's own place.</summary>
+	public sealed class Slot
+	{
+		public EffectLists.On On;
+		public Transform Local = global::Transform.Zero;
+		public GuerrillaEffect Effect;
+		/// <summary>The kiosk screen it shows.</summary>
+		public string Screen;
+		/// <summary>Whether it is there no more.</summary>
+		public bool Dead;
+	}
+
+	const float M = 39.37f;
+	/// <summary>How far something has gone when it counts as moved.</summary>
+	const float Moved = 0.3f * M;
+
+	/// <summary>What a fire barrel needs to be up by, and how many seconds it burns on once it isn't.</summary>
+	const float Upright = 0.9f, BurnsOn = 3;
+
+	/// <summary>Things whose effects end once they move.</summary>
+	static readonly HashSet<string> s_endWhenMoved = new() { "ind_vent_wall01", "res_vent_wall_a", "res_vent_roof_a", "edf_antenna", "pa_speaker", "edf_portable_comm_a", "smokestack_a", "0102smokestack_a", "0105smokestack_a" };
+
+	public string Zone { get; }
+	public int Number { get; }
+	public ZoneData.Thing Thing { get; }
+	public List<Slot> Slots { get; } = new();
+	/// <summary>Whether its named places are known by now.</summary>
+	public bool Ready { get; private set; }
+	public Transform Place { get; private set; }
+
+	readonly EffectLists _lists;
+	/// <summary>How much of it must be gone for it to count as destroyed.</summary>
+	const float MostGone = 0.5f;
+
+	public bool Destroyed { get; private set; }
+
+	bool _moved;
+	float _tipped;
+
+	public EffectHost( EffectLists lists, string zone, int number, ZoneData.Thing thing, List<EffectLists.On> effects )
+	{
+		_lists = lists;
+		Zone = zone;
+		Number = number;
+		Thing = thing;
+		Place = thing.Place;
+		foreach ( var on in effects ) Slots.Add( new Slot { On = on } );
+		_ = FindPoints();
+	}
+
+	async Task FindPoints()
+	{
+		if ( Slots.Any( x => x.On.Point != "" ) )
+		{
+			var points = await EffectLists.PointsOf( Thing.Name );
+			foreach ( var slot in Slots )
+			{
+				if ( slot.On.Point == "" ) continue;
+				if ( points.TryGetValue( slot.On.Point, out var local ) ) slot.Local = local;
+				// Without the place, one that hangs on that isn't there at all
+				else if ( slot.On.IsPoint ) slot.Dead = true;
+			}
+		}
+		Ready = true;
+	}
+
+	public Transform PlaceOf( Slot slot ) => Place.ToWorld( slot.Local );
+
+	/// <summary>Starts an effect of its instead of the one that runs there; null for none.</summary>
+	public void Run( Slot slot, string effect )
+	{
+		slot.Effect?.Stop();
+		slot.Effect = !slot.Dead && effect is not null && _lists.Kinds.TryGetValue( effect, out var kind ) ? new GuerrillaEffect( kind, PlaceOf( slot ), true ) : null;
+	}
+
+	/// <summary>Starts all that run from the start.</summary>
+	public void Start( bool night )
+	{
+		for ( int n = 0; n < Slots.Count; n++ )
+		{
+			var slot = Slots[n];
+			if ( slot.On.Effect == "" || (slot.On.Flags & EffectLists.PointFlags.NightOnly) != 0 && !night ) continue;
+			// The second of these runs while someone is at it
+			if ( Thing.Kind == "miss_comp_adv_a" && n == 1 ) continue;
+			if ( Thing.Kind == "tank_fire01_a" && Place.Rotation.Up.z < Upright ) continue;
+			Run( slot, slot.On.Effect );
+		}
+	}
+
+	/// <param name="where">Where it is now.</param>
+	public void Update( Transform where, float delta )
+	{
+		Place = where;
+		foreach ( var slot in Slots )
+		{
+			if ( slot.Effect is null ) continue;
+			slot.Effect.Place = PlaceOf( slot );
+			slot.Effect.Update();
+		}
+		if ( Thing.Prop is null ) return;
+
+		if ( !_moved && where.Position.Distance( Thing.Place.Position ) > Moved )
+		{
+			_moved = true;
+			bool all = s_endWhenMoved.Contains( Thing.Kind );
+			foreach ( var slot in Slots.Where( x => all || (x.On.Flags & EffectLists.PointFlags.KillOnMove) != 0 ) )
+			{
+				slot.Dead = true;
+				Run( slot, null );
+			}
+		}
+		if ( Thing.Kind != "tank_fire01_a" ) return;
+		_tipped = where.Rotation.Up.z < Upright ? _tipped + delta : 0;
+		if ( _tipped < BurnsOn ) return;
+		foreach ( var slot in Slots )
+		{
+			slot.Dead = true;
+			Run( slot, null );
+		}
+	}
+
+	/// <summary>What it stands on broke: what is at a piece that came off goes with it, the rest once most of it is gone.</summary>
+	public void Check( Structure structure, EffectSystem effects )
+	{
+		if ( structure is not { Touched: true } || structure.File.Pieces.Count == 0 ) return;
+		Destroyed = structure.LostShare >= MostGone;
+		foreach ( var slot in Slots )
+		{
+			if ( slot.Dead ) continue;
+			bool dies = Destroyed;
+			if ( slot.On.IsPoint ) dies = structure.PartOf( structure.PieceAt( slot.Local.Position ) ) != 0;
+			if ( !dies ) continue;
+			slot.Dead = true;
+			Run( slot, null );
+			if ( slot.On.IsPoint ) _ = Die( slot, effects );
+		}
+	}
+
+	/// <summary>What dies may first burn, and then end with an effect.</summary>
+	async Task Die( Slot slot, EffectSystem effects )
+	{
+		var before = slot.On.Prefix != "" ? effects.Run( slot.On.Prefix, PlaceOf( slot ), goes: (slot.On.Flags & EffectLists.PointFlags.PrefixOnce) != 0 ) : null;
+		if ( slot.On.Most > 0 || slot.On.Least > 0 ) await GameTask.DelaySeconds( Game.Random.Float( slot.On.Least, MathF.Max( slot.On.Least, slot.On.Most ) ) );
+		before?.Stop();
+		if ( slot.On.Death != "" ) effects.Run( slot.On.Death, PlaceOf( slot ) );
+	}
+
+	public void Stop()
+	{
+		foreach ( var slot in Slots ) Run( slot, null );
+	}
+}

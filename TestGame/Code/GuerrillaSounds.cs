@@ -73,6 +73,14 @@ public static class GuerrillaSounds
 	/// <summary>One that goes on until it is stopped, or null (see GuerrillaLoop).</summary>
 	public static async Task<Loop> LoopOf( string name ) => (await (s_lists ??= Read())).Loops.GetValueOrDefault( name.ToLowerInvariant() );
 
+	/// <summary>The one a sound is part of. Without any, just that sound for as long as it goes on.</summary>
+	public static async Task<Loop> LoopWith( string sound )
+	{
+		var lists = await (s_lists ??= Read());
+		sound = sound.ToLowerInvariant();
+		return lists.Loops.Values.FirstOrDefault( x => x.Attack == sound || x.Goes == sound ) ?? (lists.Cues.ContainsKey( sound ) ? new Loop( "", sound, "", "", "", "", 0, 0, true ) : null);
+	}
+
 	static async Task<Lists> Read()
 	{
 		var mount = await Sandbox.Mounting.Directory.Mount( Edition.Ident );

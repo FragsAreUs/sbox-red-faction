@@ -108,6 +108,14 @@ public sealed class GuerrillaCamera : Component
 		else _offset = _wanted;
 	}
 
+	/// <summary>What is in the way; what is loose and round the camera already isn't.</summary>
+	SceneTraceResult Look( Vector3 from, Vector3 to )
+	{
+		var trace = Scene.Trace.Sphere( Size * M, from, to );
+		var hit = trace.Run();
+		return hit.StartedSolid ? trace.IgnoreDynamic().Run() : hit;
+	}
+
 	/// <summary>Back from half way out to his shoulder, as far as nothing is in between or about to be.</summary>
 	Vector3 Place( Vector3 feet, Vector3 aside, Vector3 up, Vector3 back, float delta )
 	{
@@ -117,7 +125,7 @@ public sealed class GuerrillaCamera : Component
 		if ( full < 0.01f ) return pivot;
 		var direction = toCamera / full;
 
-		var hit = Scene.Trace.Sphere( Size * M, feet + up, pivot ).Run();
+		var hit = Look( feet + up, pivot );
 		if ( hit.Hit ) pivot = hit.EndPosition;
 
 		// What is round the way back is kept in mind, so that it comes nearer before that gets in the way
@@ -129,7 +137,7 @@ public sealed class GuerrillaCamera : Component
 			if ( found.Hit && !found.StartedSolid ) Remember( found.EndPosition );
 		}
 		float allowed = full;
-		var straight = Scene.Trace.Sphere( Size * M, pivot, pivot + toCamera ).Run();
+		var straight = Look( pivot, pivot + toCamera );
 		if ( straight.Hit )
 		{
 			allowed = straight.Distance;

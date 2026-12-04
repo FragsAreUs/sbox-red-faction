@@ -3,8 +3,14 @@ namespace RfgMountTest;
 /// <summary>A zone of the campaign map, as the mount gives it (mount://rfg/zones/&lt;zone&gt;.zone; its layout is in the mount's ZoneLoader.cs).</summary>
 public sealed class ZoneData
 {
+	/// <param name="Kind">What it is in level_objects.xtbl, in lower case; empty if it isn't there.</param>
 	/// <param name="Prop">How it moves, if it is a loose prop.</param>
-	public readonly record struct Thing( bool Rock, uint Uid, string Name, Transform Place, LooseProp Prop );
+	/// <param name="Kiosk">Whether it shows the news.</param>
+	public readonly record struct Thing( bool Rock, uint Uid, string Name, Transform Place, string Kind, LooseProp Prop, bool Kiosk );
+
+	/// <summary>An effect the zone places by itself: what it looks like, sounds like and goes on sounding like; empty for none.</summary>
+	/// <param name="Goes">Whether it goes on.</param>
+	public readonly record struct PlacedEffect( string Visual, string Sound, string Loop, bool Goes, Transform Place );
 
 	/// <param name="Loose">Whether it isn't fixed to anything from the start.</param>
 	/// <param name="Pushed">Whether people push it out of their way.</param>
@@ -15,6 +21,7 @@ public sealed class ZoneData
 	public Vector3 Corner { get; }
 	public float[] Heights { get; }
 	public List<Thing> Things { get; } = new();
+	public List<PlacedEffect> Effects { get; } = new();
 
 	readonly byte[] _bytes;
 	int _at;
@@ -22,7 +29,7 @@ public sealed class ZoneData
 	public ZoneData( byte[] bytes )
 	{
 		_bytes = bytes;
-		if ( I() != 0x5A474652 || I() != 3 ) throw new Exception( "not a version 3 zone" );
+		if ( I() != 0x5A474652 || I() != 4 ) throw new Exception( "not a version 4 zone" );
 		Samples = I();
 		Step = F();
 		Corner = V();
@@ -33,24 +40,19 @@ public sealed class ZoneData
 		{
 			bool rock = I() != 0;
 			uint uid = unchecked((uint)I());
-			int length = I();
-			var name = System.Text.Encoding.ASCII.GetString( bytes, _at, length );
-			_at += length;
-			var position = V();
-			Vector3 forward = V(), up = V();
+			var name = S();
+			var place = Place();
+			var kind = S().ToLowerInvariant();
 			int flags = I();
 			var prop = (flags & 1) == 0 ? null : new LooseProp( (flags & 2) != 0, (flags & 4) != 0, F(), F(), F(), F(), F() );
-			Things.Add( new Thing( rock, uid, name, new Transform( position, Rotation.LookAt( forward, up ) ), prop ) );
+			Things.Add( new Thing( rock, uid, name, place, kind, prop, (flags & 8) != 0 ) );
 		}
+		count = I();
+		for ( int n = 0; n < count; n++ ) Effects.Add( new PlacedEffect( S(), S(), S(), I() == 1, Place() ) );
 		LeastWind = F();
 		MostWind = F();
 		var materials = new string[I()];
-		for ( int n = 0; n < materials.Length; n++ )
-		{
-			int length = I();
-			materials[n] = System.Text.Encoding.ASCII.GetString( bytes, _at, length );
-			_at += length;
-		}
+		for ( int n = 0; n < materials.Length; n++ ) materials[n] = S();
 		if ( materials.Length > 0 )
 		{
 			_materials = materials;
@@ -92,4 +94,19 @@ public sealed class ZoneData
 	int I() { _at += 4; return BitConverter.ToInt32( _bytes, _at - 4 ); }
 	float F() { _at += 4; return BitConverter.ToSingle( _bytes, _at - 4 ); }
 	Vector3 V() => new( F(), F(), F() );
+
+	string S()
+	{
+		int length = I();
+		_at += length;
+		return System.Text.Encoding.ASCII.GetString( _bytes, _at - length, length );
+	}
+
+	/// <summary>A position, forward and up.</summary>
+	Transform Place()
+	{
+		var position = V();
+		Vector3 forward = V(), up = V();
+		return new Transform( position, Rotation.LookAt( forward, up ) );
+	}
 }

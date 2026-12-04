@@ -7,6 +7,13 @@ public sealed class MixedAnimation : Component
 {
 	public AnimationMixer Mixer { get; private set; }
 
+	/// <summary>Turns the upper body to where the character aims.</summary>
+	public SpineBend Bend { get; set; }
+	/// <summary>The bones before they are drawn, in the model's own space, and their parents: what holds things or reaches for them changes them there.</summary>
+	public Action<Transform[], int[]> Posed { get; set; }
+
+	readonly Dictionary<string, Task<AnimationSet>> _sets = new();
+	string _model;
 	SkinnedModelRenderer _body;
 	Transform[] _bones = Array.Empty<Transform>(), _world = Array.Empty<Transform>();
 
@@ -14,10 +21,18 @@ public sealed class MixedAnimation : Component
 	public async Task Load( SkinnedModelRenderer body, string model, string group )
 	{
 		_body = body;
-		var set = await AnimationSet.Load( model, group );
+		_model = model;
+		var set = await Set( group );
 		if ( !this.IsValid() ) return;
 		if ( set is null ) Log.Warning( $"{model} has no animations for {group}" );
 		else Mixer = new AnimationMixer( set );
+	}
+
+	/// <summary>The character's animations for a kind of weapon, or null.</summary>
+	public Task<AnimationSet> Set( string group )
+	{
+		if ( !_sets.TryGetValue( group, out var set ) ) _sets[group] = set = AnimationSet.Load( _model, group, Mixer?.Set );
+		return set;
 	}
 
 	/// <summary>Puts the bones where the mixer has them.</summary>
@@ -33,8 +48,24 @@ public sealed class MixedAnimation : Component
 		}
 		Mixer.Pose( _bones );
 		var root = _body.WorldTransform;
-		for ( int b = 0; b < _bones.Length; b++ ) _world[b] = (parents[b] < 0 ? root : _world[parents[b]]).ToWorld( _bones[b] );
-		for ( int b = 0; b < _world.Length; b++ ) model.SetBoneWorldTransform( b, _world[b] );
+		if ( Bend is not null )
+		{
+			Bend.Update( _bones, Time.Delta );
+			Bend.Apply( _bones, parents, _world );
+		}
+		else
+			for ( int b = 0; b < _bones.Length; b++ ) _world[b] = parents[b] < 0 ? _bones[b] : _world[parents[b]].ToWorld( _bones[b] );
+		Posed?.Invoke( _world, parents );
+		for ( int b = 0; b < _world.Length; b++ ) model.SetBoneWorldTransform( b, root.ToWorld( _world[b] ) );
+	}
+
+	/// <summary>Where a place on the model is in the world, as it was last posed.</summary>
+	public bool Find( ModelTags tags, string name, out Transform place )
+	{
+		place = global::Transform.Zero;
+		if ( tags is null || !tags.Find( name, out int bone, out var at ) || bone >= _world.Length || !_body.IsValid() ) return false;
+		place = _body.WorldTransform.ToWorld( _world[bone].ToWorld( at ) );
+		return true;
 	}
 }
 

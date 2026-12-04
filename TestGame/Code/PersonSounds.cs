@@ -108,7 +108,7 @@ public sealed class PersonSounds : Component
 	/// <summary>The sounds of what he does.</summary>
 	void Act( AnimationMixer mixer )
 	{
-		var now = mixer.Actions.ToList();
+		var now = mixer.Actions.Select( x => (x.Clip, Phase: x.Time / x.Clip.Length) ).ToList();
 		foreach ( var (clip, phase) in now )
 		{
 			Sounds( clip, _acts.GetValueOrDefault( clip, -1 ), phase );

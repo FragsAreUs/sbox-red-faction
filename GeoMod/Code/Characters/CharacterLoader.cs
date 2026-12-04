@@ -50,8 +50,8 @@ public sealed record Character( string Mesh, string Rig, List<string> Sets )
 
 /// <summary>
 /// A character as a model with its skeleton, and animations made for it. For game code that blends them itself there are below it what its animations
-/// are (&lt;kind of weapon&gt;.set, or &lt;set&gt;.&lt;kind of weapon&gt;.set for another set than its own such as a vehicle's, see AnimationSets.Listing)
-/// and each clip's data (&lt;clip&gt;.clip, or &lt;clip&gt;.mirror.clip, see ClipData).
+/// are (&lt;kind of weapon&gt;.set, or &lt;set&gt;.&lt;kind of weapon&gt;.set for another set than its own such as a vehicle's, see AnimationSets.Listing),
+/// each clip's data (&lt;clip&gt;.clip, or &lt;clip&gt;.mirror.clip, see ClipData) and the places on it for things to be at (tags.txt, see TagsLoader).
 /// </summary>
 public class CharacterLoader : ResourceLoader<CharacterMount>
 {
@@ -67,6 +67,7 @@ public class CharacterLoader : ResourceLoader<CharacterMount>
 	protected override ResourceLoader ResolveChild( string name, out ResourceType type )
 	{
 		type = ResourceType.Text;
+		if ( name == TagsLoader.FileName ) return new TagsLoader( this );
 		var parts = name.Split( '.' );
 		if ( parts.Length == 2 && parts[1] == "set" ) return new SetLoader( _character.Sets, parts[0] );
 		if ( parts.Length == 3 && parts[2] == "set" ) return new SetLoader( new() { parts[0] + ".xtbl" }, parts[1] );
@@ -92,6 +93,8 @@ public class CharacterLoader : ResourceLoader<CharacterMount>
 		var mirror = mirrored ? _skeleton.Select( x => OtherSide( x.Name, _skeleton ) ).ToArray() : null;
 		return ClipData.Write( clip, TracksOf( clip, rig, _skeleton.Count ), _skeleton, mirror, Skip, Point );
 	}
+
+	public virtual string ReadTags() => TagsLoader.Write( new Rig( Host.ReadFile( _character.Rig + ".rig_pc" ) ), _character.Scale );
 
 	protected override object Load()
 	{
@@ -161,7 +164,7 @@ public class CharacterLoader : ResourceLoader<CharacterMount>
 	/// <param name="Has">Which of its own the wearer has: those its mesh doesn't use aren't added.</param>
 	/// <param name="Moved">How far each moves to be there.</param>
 	/// <param name="Near">The millimetres of space its vertices are in or next to.</param>
-	sealed record Worn( string Mesh, CharacterFile File, Rig Own, byte[] Bones, bool[] Has, Vec3[] Moved, HashSet<(int, int, int)> Near );
+	protected sealed record Worn( string Mesh, CharacterFile File, Rig Own, byte[] Bones, bool[] Has, Vec3[] Moved, HashSet<(int, int, int)> Near );
 
 	/// <summary>
 	/// Clothes are modelled on a skeleton of their own. The bones it shares with the wearer's by name become the wearer's; the rest, that only the
@@ -288,7 +291,7 @@ public class CharacterLoader : ResourceLoader<CharacterMount>
 	}
 
 	/// <param name="textures">The file whose container has its textures.</param>
-	void AddPart( ModelBuilder builder, string textures, CharacterFile file, CharacterFile.Part part, Worn worn = null )
+	protected void AddPart( ModelBuilder builder, string textures, CharacterFile file, CharacterFile.Part part, Worn worn = null )
 	{
 		var from = part.Material < file.Materials.Count ? file.Materials[part.Material] : new GameMaterial();
 		if ( part.Triangles.Count == 0 || from.Texture( "Diffuse_Map" )?.StartsWith( "ch_com_gore", StringComparison.OrdinalIgnoreCase ) == true ) return;

@@ -21,15 +21,31 @@ public sealed class AnimationMixer
 		public float[] Parts;
 	}
 
-	sealed class Acting
+	/// <summary>Something that is done once.</summary>
+	public sealed class Acting
 	{
-		public AnimationClip Clip;
-		public float Time;
+		public string Id { get; init; }
+		public AnimationClip Clip { get; init; }
+		public ClipNotes Notes { get; init; }
+		/// <summary>Those of a higher level go over those of a lower.</summary>
+		public int Level { get; init; }
+		/// <summary>Whether what it changes from its start is added to the rest, instead of going over it.</summary>
+		public bool Adds { get; init; }
+		/// <summary>How fast it is played.</summary>
+		public float Rate { get; set; } = 1;
+		public float Time { get; set; }
 		/// <summary>Set once it is to end: from then it fades out.</summary>
-		public float Until;
+		public float Until { get; set; }
+		/// <summary>Up to where its marks were passed.</summary>
+		public float Passed { get; set; } = -1;
+		/// <summary>How long one that stands still takes to fade out, and how long it has.</summary>
+		public float Out { get; set; }
+		public float OutFor { get; set; }
+		public bool Fading => Out > 0 || Time > Until - Clip.BlendOut;
 	}
 
-	readonly AnimationSet _set;
+	AnimationSet _set;
+	float _changing;
 	readonly List<Playing> _states = new();
 	readonly List<Acting> _actions = new();
 	Playing _now;
@@ -50,6 +66,40 @@ public sealed class AnimationMixer
 	public bool IsPlaying => _now is not null;
 
 	public AnimationMixer( AnimationSet set ) => _set = set;
+
+	/// <summary>Something done passes one of its clip's marks.</summary>
+	public Action<Acting, ClipNotes.Mark> Passed { get; set; }
+
+	public AnimationSet Set => _set;
+
+	/// <summary>Takes the animations for another kind of weapon: the state becomes that one's once it is next played.</summary>
+	public void Use( AnimationSet set, float seconds )
+	{
+		_changing = seconds;
+		_set = set;
+	}
+
+	public bool Has( string state ) => _set.State( state ) is not null;
+	/// <summary>The state's notes, of the clip it plays most.</summary>
+	public ClipNotes StateNotes
+	{
+		get
+		{
+			if ( _now is null ) return null;
+			int most = 0;
+			for ( int n = 1; n < _now.Parts.Length; n++ )
+				if ( _now.Parts[n] > _now.Parts[most] ) most = n;
+			return _set.Notes( _now.Clips[most].Name );
+		}
+	}
+	/// <summary>How far the state is faded in.</summary>
+	public float StateShare => _now is null ? 0 : Eased( _now.Share );
+	/// <summary>How long until the state is the only one.</summary>
+	public float FadeLeft => _now is null ? 0 : (1 - _now.Share) * _fade;
+	/// <summary>How far a state's clips move the whole character forward: below 0, it goes backwards.</summary>
+	public float Forward( string id ) => _set.State( id ) is { } entry && entry.Blend.Parts.Count > 0 && _set.Clip( entry.Blend.Parts[^1].Clip ) is { } clip ? clip.Movement.x : 0;
+	/// <summary>What is done, the latest last.</summary>
+	public IReadOnlyList<Acting> Actions => _actions;
 
 	/// <summary>Whether these states and actions are all loaded; if not, they are asked for.</summary>
 	public bool Load( IEnumerable<string> states, IEnumerable<string> actions )
@@ -77,11 +127,12 @@ public sealed class AnimationMixer
 	/// <param name="once">Whether it is played once, from its start, and then holds.</param>
 	public void Play( string id, float seconds, float input = 0, bool once = false )
 	{
-		if ( _now?.Entry.Id == id ) return;
-		if ( _set.State( id ) is not { } entry || entry.Blend.Parts.Count == 0 || !_set.Ready( entry ) ) return;
-		_fade = seconds;
+		if ( _set.State( id ) is not { } entry || _now?.Entry == entry || entry.Blend.Parts.Count == 0 || !_set.Ready( entry ) ) return;
+		// The same with another weapon goes on where it was
+		bool same = _now?.Entry.Id == id;
+		_fade = same ? _changing : seconds;
 		var before = _now;
-		_now = _states.FirstOrDefault( x => x.Entry.Id == id );
+		_now = _states.FirstOrDefault( x => x.Entry == entry );
 		// What it last faded out of it fades back to; what is played once starts again
 		if ( _now is not null && !once ) return;
 		if ( _now is null )
@@ -90,7 +141,8 @@ public sealed class AnimationMixer
 			_now.Parts = entry.Blend.Parts.Select( x => x.ShareAt( Within( entry.Blend, input ) ) ).ToArray();
 			_states.Add( _now );
 		}
-		if ( once ) _now.Phase = 0;
+		if ( same ) _now.Phase = before.Phase;
+		else if ( once ) _now.Phase = 0;
 		else if ( before is not null && !before.Once && LeftFoot( before ) is { } had && LeftFoot( _now ) is { } has ) _now.Phase = Wrap( before.Phase - had + has );
 		if ( before is null ) _now.Share = 1;
 	}
@@ -102,13 +154,39 @@ public sealed class AnimationMixer
 	}
 
 	/// <summary>Does something once over the states, if the character has it. How long it takes.</summary>
-	public float Act( string id )
+	public float Act( string id ) => Do( id )?.Clip.Length ?? 0;
+
+	/// <summary>The same, over or added to the rest. One that is being done starts again. Null if the character hasn't it.</summary>
+	/// <param name="variant">When it is to be another clip instead, if it has one for that.</param>
+	public Acting Do( string id, int level = 0, bool adds = false, string variant = null, float rate = 1 )
 	{
-		if ( _set.Action( id ) is not { } entry || !_set.Ready( entry ) ) return 0;
+		if ( _set.Action( id ) is not { } entry || !_set.Ready( entry ) ) return null;
 		var clip = _set.Clip( entry.Blend.Parts[0].Clip );
-		_actions.Add( new Acting { Clip = clip, Until = clip.Length } );
-		return clip.Length;
+		if ( variant is not null && _set.Notes( clip.Name ).Variants.TryGetValue( variant, out var other ) && _set.Clip( other ) is { } instead ) clip = instead;
+		var notes = _set.Notes( clip.Name );
+		_actions.RemoveAll( x => x.Id == id );
+		var action = new Acting { Id = id, Clip = clip, Notes = notes, Level = level, Adds = adds || notes.Additive, Rate = rate, Until = clip.Length };
+		_actions.Add( action );
+		return action;
 	}
+
+	/// <summary>Fades something out that is being done.</summary>
+	public void Stop( Acting action )
+	{
+		if ( action is not null ) action.Until = MathF.Min( action.Until, action.Time + action.Clip.BlendOut );
+	}
+
+	/// <summary>Has something stand still at where it is.</summary>
+	public void Hold( Acting action ) => action.Rate = 0;
+
+	/// <summary>Fades out one that stands still.</summary>
+	public void LetGo( Acting action, float seconds )
+	{
+		if ( action.Out <= 0 ) action.Out = seconds;
+	}
+
+	/// <summary>Whether it is still being done.</summary>
+	public bool IsDoing( Acting action ) => action is not null && _actions.Contains( action );
 
 	/// <summary>Fades out what is being done.</summary>
 	public void StopActing()
@@ -126,15 +204,6 @@ public sealed class AnimationMixer
 			for ( int n = 0; n < state.Parts.Length; n++ )
 				if ( Eased( state.Share ) * state.Parts[n] is var part && part > share ) (most, share, phase) = (state.Clips[n], part, state.Phase);
 		return most;
-	}
-
-	/// <summary>What is done over the states, and how far through it is.</summary>
-	public IEnumerable<(AnimationClip Clip, float Phase)> Actions
-	{
-		get
-		{
-			foreach ( var action in _actions ) yield return (action.Clip, action.Time / action.Clip.Length);
-		}
 	}
 
 	static float Within( AnimationSet.Blend blend, float input ) => input.Clamp( blend.Low, MathF.Max( blend.Low, blend.High ) );
@@ -159,6 +228,7 @@ public sealed class AnimationMixer
 		float share = 1;
 		if ( action.Clip.BlendIn > 0 ) share = MathF.Min( share, action.Time / action.Clip.BlendIn );
 		if ( action.Clip.BlendOut > 0 ) share = MathF.Min( share, (action.Until - action.Time) / action.Clip.BlendOut );
+		if ( action.Out > 0 ) share *= 1 - action.OutFor / action.Out;
 		return share.Clamp( 0, 1 );
 	}
 
@@ -200,8 +270,20 @@ public sealed class AnimationMixer
 			foreach ( var state in _states ) state.Phase = state.Once ? MathF.Min( 1, state.Phase + by ) : Wrap( state.Phase + by );
 		}
 
-		foreach ( var action in _actions ) action.Time += delta;
-		_actions.RemoveAll( x => x.Time >= x.Until );
+		foreach ( var action in _actions )
+		{
+			action.Time += delta * action.Rate;
+			if ( action.Out > 0 ) action.OutFor += delta;
+		}
+		if ( Passed is not null )
+			foreach ( var action in _actions.ToArray() )
+			{
+				float from = action.Passed, to = MathF.Min( action.Time, action.Until );
+				action.Passed = to;
+				foreach ( var mark in action.Notes.Marks )
+					if ( mark.Time > from && mark.Time <= to ) Passed( action, mark );
+			}
+		_actions.RemoveAll( x => x.Time >= x.Until || x.Out > 0 && x.OutFor >= x.Out );
 	}
 
 	/// <summary>The clips' rate goes to what makes them as fast as the character, not at once: slower down than up.</summary>
@@ -223,6 +305,9 @@ public sealed class AnimationMixer
 		if ( Rate < 1 ) by *= 2;
 		Rate = Towards( Rate, wanted, by ).Clamp( 0.1f, 1.5f );
 	}
+
+	/// <summary>Of actions: reloading, drawing, throwing and blows are on it, what else there is on 0.</summary>
+	public const int HighestLevel = 1;
 
 	/// <summary>How the bones are, each from its parent.</summary>
 	public void Pose( Transform[] bones )
@@ -255,12 +340,23 @@ public sealed class AnimationMixer
 			}
 			var bone = new Transform( any is null ? Vector3.Zero : any.Rest[b], Rotation.Identity );
 			if ( all > 0 ) bone = new Transform( place / all, new Rotation( x, y, z, w ).Normal );
+			for ( int level = 0; level <= HighestLevel; level++ )
+				foreach ( var action in _actions )
+				{
+					if ( action.Level != level || action.Adds ) continue;
+					float share = ShareOf( action ) * action.Clip.At( b, action.Time, out var at, out var turn );
+					if ( share <= 0 ) continue;
+					bone.Position = Vector3.Lerp( bone.Position, at, share );
+					bone.Rotation = Rotation.Slerp( bone.Rotation, turn, share );
+				}
 			foreach ( var action in _actions )
 			{
+				if ( !action.Adds ) continue;
 				float share = ShareOf( action ) * action.Clip.At( b, action.Time, out var at, out var turn );
 				if ( share <= 0 ) continue;
-				bone.Position = Vector3.Lerp( bone.Position, at, share );
-				bone.Rotation = Rotation.Slerp( bone.Rotation, turn, share );
+				action.Clip.At( b, 0, out var from, out var start );
+				bone.Position += (at - from) * share;
+				bone.Rotation = Rotation.Slerp( bone.Rotation, bone.Rotation * (start.Inverse * turn), share );
 			}
 			bones[b] = bone;
 		}
