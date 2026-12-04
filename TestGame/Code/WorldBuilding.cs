@@ -40,6 +40,10 @@ public sealed partial class WorldBuilding
 		public int Number;
 		/// <summary>For how long it hardly moved, in seconds.</summary>
 		public float Still;
+		/// <summary>How long it has stayed where it was then, in seconds.</summary>
+		public float Resting;
+		public Vector3 RestingAt;
+		public Rotation RestingAs;
 		internal List<(int Piece, PhysicsShape Other, Vector3 Place, Vector3 Normal, bool First)> Touches = new();
 		/// <summary>Whether it goes on hitting what it touches still, and where it did last.</summary>
 		internal bool Ploughs;
@@ -114,12 +118,16 @@ public sealed partial class WorldBuilding
 	readonly Dictionary<int, Model> _groupModels = new(), _pieceModels = new();
 	/// <summary>What is loaded but not drawn yet, out of sight: s&box makes a model's mesh over some frames once something is drawn with it, and nothing is there till then.</summary>
 	readonly Dictionary<Model, SceneObject> _ahead = new();
+	/// <summary>Those still drawn out of sight, and until when: once their meshes are made they are only switched on again when they are used.</summary>
+	readonly List<(SceneObject Drawn, float Until)> _warming = new();
 	readonly List<(int Part, int Was)> _waiting = new();
 	bool _making, _removed;
 	public bool Prepared { get; private set; }
 
 	/// <summary>How far below the world it is out of sight; how long what was just loaded takes to be drawn, in seconds.</summary>
 	const float OutOfSight = 200000, MadeIn = 0.1f;
+	/// <summary>How long one out of sight is drawn before it is switched off, in seconds: each still costs its draws every frame.</summary>
+	const float SwitchOffAfter = 1;
 
 	PieceFile File => Structure.File;
 
@@ -263,6 +271,7 @@ public sealed partial class WorldBuilding
 			var ahead = new SceneObject( Scene.SceneWorld, model, new Transform( Vector3.Down * OutOfSight ) );
 			ahead.Flags.CastShadows = false;
 			_ahead[model] = ahead;
+			_warming.Add( (ahead, Time.Now + SwitchOffAfter) );
 		}
 		return model;
 	}
@@ -290,7 +299,20 @@ public sealed partial class WorldBuilding
 		if ( !_ahead.Remove( model, out var drawn ) ) return new SceneObject( Scene.SceneWorld, model, place );
 		drawn.Transform = place;
 		drawn.Flags.CastShadows = true;
+		drawn.RenderingEnabled = true;
 		return drawn;
+	}
+
+	/// <summary>Switches off what is out of sight once its meshes are made, unless it has been used since.</summary>
+	void SwitchOffAhead()
+	{
+		for ( int k = _warming.Count - 1; k >= 0; k-- )
+		{
+			var (drawn, until) = _warming[k];
+			if ( Time.Now < until ) continue;
+			if ( drawn.IsValid() && _ahead.ContainsValue( drawn ) ) drawn.RenderingEnabled = false;
+			_warming.RemoveAt( k );
+		}
 	}
 
 	/// <summary>Draws it in its groups, and those with something missing in their pieces.</summary>
@@ -490,6 +512,7 @@ public sealed partial class WorldBuilding
 	/// <summary>Has the loose parts drawn where they are, breaks those that hit something, and what stands where it can't carry itself.</summary>
 	public void Update( WorldStreamer world, float delta )
 	{
+		SwitchOffAhead();
 		foreach ( var chunk in Chunks.ToList() )
 		{
 			if ( !chunk.Body.IsValid() )
@@ -510,6 +533,7 @@ public sealed partial class WorldBuilding
 					if ( _pieces.TryGetValue( n, out var drawn ) ) drawn.Transform = place.ToWorld( new Transform( File.Pieces[n].Centre ) );
 			}
 			CalmDown( chunk, delta );
+			Rest( chunk, delta );
 			Hit( world, chunk );
 			GoThrough( world, chunk, delta );
 			UpdateHeavy( chunk, delta );
@@ -526,6 +550,39 @@ public sealed partial class WorldBuilding
 
 	/// <summary>Slower than this, in metres a second, for so long and a part in a heap is held back until it rests.</summary>
 	const float StillUnder = 0.3f, StillFor = 1, Drag = 0.1f, SpinDrag = 0.5f, StillDrag = 4;
+
+	/// <summary>Moved less than this (metres, degrees) for so long (seconds), and a part is put to sleep.</summary>
+	const float RestWithin = 0.03f, RestTurnWithin = 3, RestFor = 2;
+
+	/// <summary>
+	/// Puts to sleep a part that has stopped, by where it is rather than by its speed: lying among others the physics doesn't always do
+	/// it, one caught in something keeps a speed without going anywhere, and an awake one costs its physics and its drawing every frame.
+	/// A hit wakes it again. Not one leaning over, nor a heavy one: it may only just have begun to go over.
+	/// </summary>
+	static void Rest( Chunk chunk, float delta )
+	{
+		var body = chunk.Body;
+		if ( body.Sleeping || chunk.Held || chunk.Leans is not null || chunk.Mass >= PressesFrom )
+		{
+			chunk.Resting = 0;
+			return;
+		}
+		bool moved = body.MassCenter.Distance( chunk.RestingAt ) / M > RestWithin
+			|| Vector3.GetAngle( body.Rotation * Vector3.Forward, chunk.RestingAs * Vector3.Forward ) > RestTurnWithin
+			|| Vector3.GetAngle( body.Rotation * Vector3.Up, chunk.RestingAs * Vector3.Up ) > RestTurnWithin;
+		if ( chunk.Resting == 0 || moved )
+		{
+			(chunk.Resting, chunk.RestingAt, chunk.RestingAs) = (delta, body.MassCenter, body.Rotation);
+			return;
+		}
+		chunk.Resting += delta;
+		if ( chunk.Resting < RestFor ) return;
+		// It falls as it did when it wakes
+		(chunk.Resting, chunk.Still) = (0, 0);
+		(body.LinearDamping, body.AngularDamping) = (Drag, SpinDrag);
+		(body.Velocity, body.AngularVelocity) = (Vector3.Zero, Vector3.Zero);
+		body.Sleeping = true;
+	}
 
 	/// <summary>A heap of parts that keep nudging each other comes to rest.</summary>
 	static void CalmDown( Chunk chunk, float delta )
