@@ -15,7 +15,10 @@ AssemblyLoadContext.Default.Resolving += ( context, name ) =>
 };
 
 int problems = 0;
-foreach ( string name in new[] { "GeoMod", "TestGame" } ) problems += Checker.Compile( managed, Path.Combine( project, name, "Code" ), name );
+// The mount; the engine with the mount, as nothing of it may need a game's code; each game with its copies of both (copy-mounts.ps1)
+problems += Checker.Compile( managed, "GeoMod", Path.Combine( project, "GeoMod", "Code" ) );
+problems += Checker.Compile( managed, "Engine", Path.Combine( project, "Engine", "Code" ), Path.Combine( project, "GeoMod", "Code" ) );
+foreach ( string name in new[] { "TestGame", "RfaTest" } ) problems += Checker.Compile( managed, name, Path.Combine( project, name, "Code" ) );
 
 // The mount's readers on the real archives: every building, and the textures its materials name
 var game = new GameFiles( args[1] );
@@ -160,7 +163,8 @@ return problems == 0 ? 0 : 1;
 
 static class Checker
 {
-	public static int Compile( string managed, string code, string name )
+	/// <summary>Compiles the code in some folders as one project, and runs s&box's code rules over it.</summary>
+	public static int Compile( string managed, string name, params string[] folders )
 	{
 		// Two dynamic assemblies from s&box's folder: Roslyn and the code rules
 		Assembly roslyn = Assembly.LoadFrom( Path.Combine( managed, "Microsoft.CodeAnalysis.dll" ) );
@@ -179,7 +183,7 @@ static class Checker
 		// s&box's compiler adds this using to every project itself
 		string globals = Path.Combine( Path.GetTempPath(), "sbox-rfg-globals.cs" );
 		File.WriteAllText( globals, "global using static Sandbox.Internal.GlobalGameNamespace;" );
-		var files = Directory.GetFiles( code, "*.cs", SearchOption.AllDirectories ).Append( globals ).ToArray();
+		var files = folders.SelectMany( x => Directory.GetFiles( x, "*.cs", SearchOption.AllDirectories ) ).Append( globals ).ToArray();
 		Array trees = Array.CreateInstance( syntaxTree, files.Length );
 		for ( int i = 0; i < files.Length; i++ )
 			trees.SetValue( parse.Invoke( null, parse.GetParameters().Select( p => p.Name switch { "text" => File.ReadAllText( files[i] ), "path" => files[i], _ => p.ParameterType.IsValueType ? Activator.CreateInstance( p.ParameterType ) : null } ).ToArray() ), i );

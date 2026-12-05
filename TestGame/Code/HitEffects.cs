@@ -1,7 +1,7 @@
 namespace RfgMountTest;
 
 /// <summary>Runs the effects of what happens to Guerrilla's materials, no more of them than it would.</summary>
-public sealed class HitEffects : GameObjectSystem<HitEffects>
+public sealed class HitEffects : GameObjectSystem<HitEffects>, IHitEffects
 {
 	const float M = 39.37f;
 	/// <summary>All that is nearer is heard; small ones aren't beyond the second, nor any there that isn't seen. In metres.</summary>

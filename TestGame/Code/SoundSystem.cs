@@ -24,7 +24,7 @@ public sealed class SoundSystem : GameObjectSystem<SoundSystem>
 		Facing = camera.WorldRotation.Forward;
 
 		var world = Scene.GetAllComponents<WorldStreamer>().FirstOrDefault();
-		Surroundings.Update( Scene, world, person?.GameObject );
+		Surroundings.Update( Scene, world, person?.GameObject, Ear );
 		_wind.Update( world, Time.Delta );
 
 		GuerrillaSounds.Playing.RemoveAll( x => x.Over );

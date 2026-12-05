@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Offline check: compiles the mount and the test game against the installed s and box, runs s and box's own
+  <!-- Offline check: compiles the mount, the engine and the two test games against the installed s and box, runs s and box's own
        code-access rules over them, and reads the player's Guerrilla archives (the Steam Edition's or Re-Mars-tered's)
        with the mounts' readers.
        s and box itself isn't started. Give both folders: dotnet run, then "<s and box folder>" "<Guerrilla folder>" -->

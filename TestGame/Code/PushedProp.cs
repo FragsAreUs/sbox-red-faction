@@ -1,7 +1,7 @@
 namespace RfgMountTest;
 
 /// <summary>A loose prop of the world, as Guerrilla's people push those out of their way.</summary>
-public sealed class PushedProp : Component, Component.ICollisionListener
+public sealed class PushedProp : Component, Component.ICollisionListener, IWorldSurface
 {
 	const float M = GuerrillaPlayer.M;
 	/// <summary>What is heavier (in kilograms) or bigger (in metres) than this isn't pushed aside, only a little.</summary>
@@ -15,6 +15,15 @@ public sealed class PushedProp : Component, Component.ICollisionListener
 
 	Vector3 _velocity, _spin;
 	bool _hasHit;
+
+	/// <summary>Makes a loose prop the world makes one that is pushed: the world asks this of each, before its body (<see cref="WorldStreamer.LooseProp"/>).</summary>
+	public static IWorldSurface Add( GameObject made, ZoneData.Thing thing )
+	{
+		var pushed = made.AddComponent<PushedProp>();
+		pushed.Prop = thing.Prop;
+		pushed.Kind = thing.Kind;
+		return pushed;
+	}
 
 	protected override void OnStart()
 	{

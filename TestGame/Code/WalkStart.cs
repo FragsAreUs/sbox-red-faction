@@ -11,6 +11,13 @@ public static class WalkStart
 		["dust"] = (new( -810, 408, 34 ), 0),
 	};
 
+	/// <summary>While the camera flies, 1 and 2 start a walk in Parker and in Dust (on foot they are the weapons').</summary>
+	public static void FlyKeys()
+	{
+		if ( Input.Pressed( "slot1" ) ) Walk( "parker" );
+		else if ( Input.Pressed( "slot2" ) ) Walk( "dust" );
+	}
+
 	/// <summary>"parker" or "dust" starts a walk there, "off" flies again.</summary>
 	[ConCmd( "rfg_walk" )]
 	public static void Walk( string place = "parker" )

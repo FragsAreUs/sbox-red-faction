@@ -148,7 +148,11 @@ static partial class Kinds
 				if ( game.HasAnywhere( thing.File ) ) drawn++; else lost++;
 			}
 		} );
-		if ( armageddon ) ArmageddonPlaces( game );
+		if ( armageddon )
+		{
+			ArmageddonPlaces( game );
+			ArmageddonGround( game );
+		}
 
 		vertices = triangles = 0;
 		void Character( string k )
@@ -541,6 +545,89 @@ static partial class Kinds
 			}
 		}
 		Console.WriteLine( $"Armageddon's plan: {zones} zones on it, placing {things} things and {pieces} stitch pieces, {inside} inside their zone's square, {outside} not; {links} destruction links" );
+	}
+
+	/// <summary>
+	/// Gaps in the campaign's ground: squares of a zone's height field that have ground (its holes lie far under the lowest ground it draws), but no
+	/// triangle of its sub-zones' ground, skirts or roads over their middle, and no triangle of a stitch piece there within 4 m of the height field.
+	/// </summary>
+	static void ArmageddonGround( GameFiles game )
+	{
+		long zones = 0, cells = 0, gaps = 0;
+		var worst = new List<(string Zone, int Gaps)>();
+		var shapes = new Dictionary<string, List<(System.Numerics.Vector3 A, System.Numerics.Vector3 B, System.Numerics.Vector3 C)>>();
+		foreach ( string k in game.Named( ".cterrain_pc" ) )
+		{
+			string zone = k.Substring( 0, k.LastIndexOf( '.' ) );
+			if ( !ZoneGrid.ArmageddonCorner( zone, out float x, out float z ) ) continue;
+			var terrain = new ArmageddonTerrain( Need( game, k ) );
+			if ( !terrain.HasGround || terrain.Heights( out int samples, out float step ) is not { } heights ) continue;
+			zones++;
+			int across = samples - 1;
+			// Each square: 0 a hole, 1 ground with nothing over it yet, 2 covered.
+			var squares = new byte[across * across];
+			for ( int row = 0; row < across; row++ )
+				for ( int column = 0; column < across; column++ )
+					squares[row * across + column] = (byte)(heights[row * samples + column] < terrain.Low.Y - 1 ? 0 : 1);
+			cells += squares.Count( s => s == 1 );
+
+			// Covers the squares whose middle a triangle lies over; with near, only where it is within 4 m of the height field.
+			void Cover( System.Numerics.Vector3 a, System.Numerics.Vector3 b, System.Numerics.Vector3 c, bool near )
+			{
+				float ax = (a.X - x) / step, az = (a.Z - z) / step, bx = (b.X - x) / step, bz = (b.Z - z) / step, cx = (c.X - x) / step, cz = (c.Z - z) / step;
+				float area = (bx - ax) * (cz - az) - (cx - ax) * (bz - az);
+				if ( MathF.Abs( area ) < 1e-9f ) return;
+				int left = Math.Max( 0, (int)MathF.Floor( MathF.Min( ax, MathF.Min( bx, cx ) ) ) ), right = Math.Min( across - 1, (int)MathF.Ceiling( MathF.Max( ax, MathF.Max( bx, cx ) ) ) );
+				int bottom = Math.Max( 0, (int)MathF.Floor( MathF.Min( az, MathF.Min( bz, cz ) ) ) ), top = Math.Min( across - 1, (int)MathF.Ceiling( MathF.Max( az, MathF.Max( bz, cz ) ) ) );
+				for ( int row = bottom; row <= top; row++ )
+					for ( int column = left; column <= right; column++ )
+					{
+						if ( squares[row * across + column] != 1 ) continue;
+						float px = column + 0.5f, pz = row + 0.5f;
+						float wb = ((px - ax) * (cz - az) - (cx - ax) * (pz - az)) / area, wc = ((bx - ax) * (pz - az) - (px - ax) * (bz - az)) / area, wa = 1 - wb - wc;
+						if ( wa < 0 || wb < 0 || wc < 0 ) continue;
+						if ( near && MathF.Abs( wa * a.Y + wb * b.Y + wc * c.Y - heights[row * samples + column] ) > 4 ) continue;
+						squares[row * across + column] = 2;
+					}
+			}
+
+			for ( int n = 0; n < 9; n++ )
+			{
+				if ( game.Get( $"{zone}_{n}.ctmesh_pc" ) is not { } c || game.Get( $"{zone}_{n}.gtmesh_pc" ) is not { } g ) continue;
+				var part = new SubZoneFile( c, g );
+				foreach ( var (_, triangles) in part.Triangles )
+					for ( int i = 0; i + 2 < triangles.Count; i += 3 ) Cover( part.Positions[triangles[i]], part.Positions[triangles[i + 1]], part.Positions[triangles[i + 2]], false );
+				for ( int i = 0; i + 2 < part.SkirtTriangles.Count; i += 3 )
+					Cover( part.SkirtPositions[part.SkirtTriangles[i]], part.SkirtPositions[part.SkirtTriangles[i + 1]], part.SkirtPositions[part.SkirtTriangles[i + 2]], false );
+				foreach ( var road in part.Roads )
+					for ( int i = 0; i + 2 < road.Triangles.Count; i += 3 ) Cover( road.Positions[road.Triangles[i]], road.Positions[road.Triangles[i + 1]], road.Positions[road.Triangles[i + 2]], false );
+			}
+
+			if ( squares.Contains( (byte)1 ) && game.Get( zone + ".stchlst_pc" ) is { } stitches )
+				foreach ( var piece in new StitchList( stitches ).Pieces )
+				{
+					if ( !shapes.TryGetValue( piece.Name, out var shape ) )
+					{
+						shapes[piece.Name] = shape = new();
+						if ( game.Get( piece.Name + ".cstch_pc" ) is { } c && game.Get( piece.Name + ".gstch_pc" ) is { } g )
+						{
+							var stitch = new ChunkFile( c, g );
+							foreach ( var placed in stitch.ObjectOf( 0 )?.Whole ?? new() )
+								foreach ( var mesh in stitch.Submeshes[placed.Submesh].Parts )
+									for ( int i = 0; i + 2 < mesh.Triangles.Count; i += 3 )
+										shape.Add( (placed.Position + placed.Turn( stitch.Positions[mesh.Triangles[i]] ), placed.Position + placed.Turn( stitch.Positions[mesh.Triangles[i + 1]] ),
+											placed.Position + placed.Turn( stitch.Positions[mesh.Triangles[i + 2]] )) );
+						}
+					}
+					System.Numerics.Vector3 Place( System.Numerics.Vector3 p ) => piece.Position + p.X * piece.Right + p.Y * piece.Up + p.Z * piece.Forward;
+					foreach ( var (a, b, c) in shape ) Cover( Place( a ), Place( b ), Place( c ), true );
+				}
+
+			int bare = squares.Count( s => s == 1 );
+			gaps += bare;
+			if ( bare > 0 ) worst.Add( (zone, bare) );
+		}
+		Console.WriteLine( $"Armageddon's ground: {zones} zones with heights, {cells} squares of ground, {gaps} gaps (no ground and no stitch piece over them; most in {string.Join( ", ", worst.OrderByDescending( x => x.Gaps ).Take( 3 ).Select( x => $"{x.Zone} {x.Gaps}" ) )})" );
 	}
 
 	static HashSet<string>? s_packed;

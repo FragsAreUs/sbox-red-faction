@@ -52,7 +52,7 @@ public sealed class GuerrillaSound
 				_blockedIn -= delta;
 				if ( _blockedIn <= 0 && !Cue.Open )
 				{
-					_blocked = Surroundings.Blocked( at, Cue.Min );
+					_blocked = Surroundings.Blocked( at, Cue.Min, GuerrillaSounds.Setting( "minimum_reverb_fov", 0.75f ) );
 					_blockedIn = 0.2f;
 				}
 				level *= Fall( away, Cue.Min, Cue.Max, Group.Straight );

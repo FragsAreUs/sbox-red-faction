@@ -25,9 +25,13 @@ launchSettings.json
 *.los
 *.vpk
 
-# Copied from GeoMod by copy-mounts.ps1
+# Copied from GeoMod and Engine by copy-mounts.ps1
 TestGame/Code/GeoMod/
+TestGame/Code/Engine/
 TestGame/Assets/shaders/
+RfaTest/Code/GeoMod/
+RfaTest/Code/Engine/
+RfaTest/Assets/shaders/
 
 # Exported / standalone games
 Exports/

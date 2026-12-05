@@ -1,0 +1,732 @@
+using System.Diagnostics;
+using System.Threading.Tasks;
+using Sandbox.Mounting;
+
+namespace RedFaction;
+
+/// <summary>
+/// A game's map round a viewer (Guerrilla's campaign, Armageddon's plan): zones load and unload as it moves. Files are read and unpacked on
+/// other threads; what must be made on the main thread is made a little each frame.
+/// </summary>
+public sealed class WorldStreamer : Component
+{
+	/// <summary>The width of a zone in s&amp;box's units: the game's, see <see cref="Edition"/>.</summary>
+	public static float ZoneSize => Edition.ZoneSize;
+
+	/// <summary>Whose surroundings are loaded; the scene's camera if not set.</summary>
+	[Property] public GameObject Viewer { get; set; }
+	/// <summary>How far zones are loaded and kept, and how far buildings and rocks are solid, in metres.</summary>
+	[Property] public float LoadWithin { get; set; } = 400f;
+	[Property] public float KeepWithin { get; set; } = 550f;
+	[Property] public float SolidWithin { get; set; } = 90f;
+	/// <summary>How far loose props move, in metres: less than what they lie on is solid.</summary>
+	[Property] public float LooseWithin { get; set; } = 45f;
+	/// <summary>How far the ground is drawn in detail, in metres: past 320 it draws itself in the colours it has far off.</summary>
+	[Property] public float DetailWithin { get; set; } = 340f;
+	/// <summary>How far grass and small rocks are kept, in metres: all of them have faded out by 64.</summary>
+	[Property] public float GrowthWithin { get; set; } = 80f;
+	/// <summary>How much of each frame may go on making things, in milliseconds.</summary>
+	[Property] public float Budget { get; set; } = 3f;
+	/// <summary>Whether buildings are only drawn whole and never break (Armageddon's have no pieces yet): they are then solid as rocks are, if their model is.</summary>
+	[Property] public bool WholeBuildings { get; set; }
+
+	/// <summary>
+	/// What the game adds to a loose prop the world makes, before its body (Guerrilla's people push them); what it gives back is told what the
+	/// prop is of, once that is known. Nothing, if it isn't set.
+	/// </summary>
+	public static Func<GameObject, ZoneData.Thing, IWorldSurface> LooseProp { get; set; }
+
+	public int ZonesLoaded => _zones.Count( x => x.Value.Ready );
+	public int ThingsDrawn { get; private set; }
+	public int Growths => _zones.Values.Sum( x => x.Growth.Count( g => g is not null ) );
+	public int Solid => _zones.Values.Sum( x => x.Solid.Count );
+	public int Loose => _zones.Values.Sum( x => x.Loose.Count );
+	public int Waiting => _zones.Values.Sum( x => x.Next < x.Order.Count ? x.Order.Count - x.Next : 0 );
+	public int Failed { get; private set; }
+
+	/// <summary>The longest single thing made on the main thread since it was last read, and what it was.</summary>
+	public (double Ms, string What) Longest;
+
+	sealed class Zone
+	{
+		public string Name;
+		public ZoneData Data;
+		public bool Ready, Loading;
+		public readonly Dictionary<int, SceneObject> Drawn = new();
+		public readonly Dictionary<int, GameObject> Loose = new();
+		public readonly SceneObject[] Ground = new SceneObject[9];
+		/// <summary>When one of its ninths was last drawn anew.</summary>
+		public float GroundChanged = float.MinValue;
+		public readonly bool[] Detailed = new bool[9];
+		public readonly Model[] Detail = new Model[9];
+		public readonly bool[] Asked = new bool[9];
+		public readonly PhysicsBody[] Bodies = new PhysicsBody[9];
+		public readonly SceneObject[] Growth = new SceneObject[9];
+		public readonly bool[] GrowthAsked = new bool[9];
+		public List<int> Order = new();
+		public int Next;
+		public readonly Dictionary<int, PhysicsBody> Solid = new();
+		public readonly Dictionary<int, WorldBuilding> Buildings = new();
+		public readonly HashSet<int> Reading = new();
+		/// <summary>The loose props that aren't where the file has them, and where they are.</summary>
+		public readonly Dictionary<int, Transform> Moved = new();
+
+		public Transform PlaceOf( int index ) => Moved.TryGetValue( index, out var place ) ? place : Data.Things[index].Place;
+	}
+
+	readonly Dictionary<string, Zone> _zones = new();
+	readonly Dictionary<string, Model> _models = new();
+	/// <summary>The whole map's ground as seen from afar: a zone's is hidden while its own is loaded.</summary>
+	readonly Dictionary<string, SceneObject> _far = new();
+	/// <summary>The zones' landmarks (8, the tallest things seen from afar), shown and hidden with their zone's far ground.</summary>
+	readonly Dictionary<string, SceneObject> _landmarks = new();
+	List<(string Name, Vector3 Corner)> _map;
+	BaseGameMount _mount;
+	int _reading;
+
+	protected override void OnStart() => _ = Start();
+
+	async Task Start()
+	{
+		_mount = await Sandbox.Mounting.Directory.Mount( Edition.Ident );
+		if ( _mount?.GetByPath( $"mount://{Edition.Ident}/zones.txt" ) is not { } loader || await loader.GetOrCreate() is not string text ) return;
+		_map = new();
+		foreach ( var name in text.Split( '\n' ) )
+		{
+			var parts = name.Split( '_' );
+			if ( parts.Length != 3 || !int.TryParse( parts[1], out int column ) || !int.TryParse( parts[2], out int row ) ) continue;
+			// Guerrilla's x (column) is s&box's -y, its z (rows, counted the other way) s&box's x
+			_map.Add( (name, new Vector3( (7 - row) * ZoneSize, -(column - 7) * ZoneSize, 0 )) );
+		}
+	}
+
+	Vector3 Where => Viewer.IsValid() ? Viewer.WorldPosition : Scene.Camera.WorldPosition;
+
+	protected override void OnUpdate()
+	{
+		Slow.Tell();
+		if ( _map is null ) return;
+		var at = Where;
+		var watch = Stopwatch.StartNew();
+
+		foreach ( var (name, corner) in _map )
+		{
+			float away = DistanceTo( corner, at ) / 39.37f;
+			if ( away < LoadWithin && !_zones.ContainsKey( name ) ) _ = Load( _zones[name] = new Zone { Name = name, Loading = true } );
+			else if ( away > KeepWithin && _zones.TryGetValue( name, out var zone ) && !zone.Loading )
+				using ( Slow.Time( "unloading" ) ) Unload( zone );
+		}
+
+		foreach ( var zone in _zones.Values.Where( x => x.Ready ).OrderBy( x => DistanceTo( x.Data.Corner, at ) ).ToList() )
+		{
+			bool on;
+			using ( Slow.Time( "ground" ) ) on = DrawGround( zone, at, watch );
+			if ( !on ) break;
+			using ( Slow.Time( "things" ) ) on = DrawThings( zone, watch );
+			if ( !on ) break;
+			using ( Slow.Time( "solid" ) ) on = MakeSolid( zone, at, watch );
+			if ( !on ) break;
+			using ( Slow.Time( "loose" ) ) on = MakeLoose( zone, at, watch );
+			if ( !on ) break;
+		}
+		UpdateBuildings( at );
+		using ( Slow.Time( "far" ) ) DrawFar( at, watch );
+		ThingsDrawn = _zones.Values.Sum( x => x.Drawn.Count );
+	}
+
+	static float DistanceTo( Vector3 corner, Vector3 at )
+	{
+		float x = MathF.Max( 0, MathF.Max( corner.x - at.x, at.x - corner.x - ZoneSize ) ), y = MathF.Max( 0, MathF.Max( corner.y - at.y, at.y - corner.y - ZoneSize ) );
+		return MathF.Sqrt( x * x + y * y );
+	}
+
+	async Task Load( Zone zone )
+	{
+		try
+		{
+			var loader = _mount.GetByPath( $"mount://{Edition.Ident}/zones/{zone.Name}.zone" );
+			zone.Data = await GameTask.RunInThreadAsync( async () => new ZoneData( (byte[])await loader.GetOrCreate() ) );
+			await GameTask.MainThread();
+			if ( !this.IsValid() ) return;
+			var at = Where;
+			using var slow = Slow.Time( "zone order" );
+			// The nearest first
+			zone.Order = Enumerable.Range( 0, zone.Data.Things.Count ).OrderBy( x => zone.Data.Things[x].Place.Position.DistanceSquared( at ) ).ToList();
+			zone.Ready = true;
+		}
+		catch ( Exception e )
+		{
+			Failed++;
+			Log.Warning( $"{zone.Name}: {e.Message}" );
+		}
+		finally
+		{
+			zone.Loading = false;
+		}
+	}
+
+	void Unload( Zone zone )
+	{
+		foreach ( var drawn in zone.Drawn.Values ) drawn.Delete();
+		foreach ( var loose in zone.Loose.Values ) loose.Destroy();
+		foreach ( var ground in zone.Ground ) ground?.Delete();
+		foreach ( var growth in zone.Growth ) growth?.Delete();
+		foreach ( var body in zone.Bodies ) body?.Remove();
+		foreach ( var building in zone.Buildings.Values ) building.Remove();
+		foreach ( var solid in zone.Solid.Values )
+			if ( solid.IsValid() ) solid.Remove();
+		_zones.Remove( zone.Name );
+	}
+
+	/// <summary>The zone's ninths, in detail near the viewer, and their collision. False once the frame's time is up.</summary>
+	bool DrawGround( Zone zone, Vector3 at, Stopwatch watch )
+	{
+		float size = ZoneSize / 3;
+		for ( int n = 0; n < 9; n++ )
+		{
+			// A ninth's column is along Guerrilla's x, which is s&box's -y
+			var corner = zone.Data.Corner + new Vector3( n / 3 * size, (2 - n % 3) * size, 0 );
+			float x = MathF.Max( 0, MathF.Max( corner.x - at.x, at.x - corner.x - size ) ), y = MathF.Max( 0, MathF.Max( corner.y - at.y, at.y - corner.y - size ) );
+			float away = MathF.Sqrt( x * x + y * y ) / 39.37f;
+			int index = n;
+			bool detailed = away < DetailWithin;
+			if ( detailed && zone.Detail[n] is null )
+			{
+				if ( !zone.Asked[n] ) _ = ReadGround( zone, n );
+				detailed = false;
+			}
+			var farPath = $"mount://{Edition.Ident}/zones/{zone.Name}.vmdl/far_{index}.vmdl";
+			if ( (zone.Ground[n] is null || zone.Detailed[n] != detailed) && (detailed || BuiltAhead( farPath, zone.Name )) )
+				Make( $"{zone.Name} ground {n}", () =>
+				{
+					var model = detailed ? zone.Detail[index] : Model.Load( farPath );
+					var old = zone.Ground[index];
+					zone.Ground[index] = new SceneObject( Scene.SceneWorld, model, new Transform( zone.Data.Corner ) );
+					zone.Detailed[index] = detailed;
+					zone.GroundChanged = Time.Now;
+					if ( old is not null ) _ = DeleteLater( old );
+				} );
+			if ( zone.Bodies[n] is null && away < SolidWithin && zone.Detail[n]?.Physics is { } physics )
+				Make( $"{zone.Name} ground {n} collision", () =>
+				{
+					zone.Bodies[index] = NewBody( new Transform( zone.Data.Corner ) );
+					foreach ( var part in physics.Parts )
+						foreach ( var mesh in part.Meshes ) zone.Bodies[index].AddShape( mesh, global::Transform.Zero, false, false );
+				} );
+			else if ( zone.Bodies[n] is not null && away > SolidWithin * 1.4f )
+			{
+				zone.Bodies[n].Remove();
+				zone.Bodies[n] = null;
+			}
+			if ( away < GrowthWithin && !zone.GrowthAsked[n] ) _ = Grow( zone, n );
+			else if ( away > GrowthWithin * 1.4f && zone.Growth[n] is not null )
+			{
+				zone.Growth[n].Delete();
+				zone.Growth[n] = null;
+				zone.GrowthAsked[n] = false;
+			}
+			if ( watch.Elapsed.TotalMilliseconds > Budget ) return false;
+		}
+		return true;
+	}
+
+	/// <summary>A ninth's grass and small rocks. Most have none.</summary>
+	async Task Grow( Zone zone, int number )
+	{
+		zone.GrowthAsked[number] = true;
+		var loader = _mount.GetByPath( $"mount://{Edition.Ident}/ground/{zone.Name}_{number}.vmdl/undergrowth.vmdl" );
+		if ( loader is null ) return;
+		var model = await Model.LoadAsync( loader.Path );
+		if ( !this.IsValid() || !_zones.ContainsValue( zone ) || model is null || model.IsError || model.MeshCount == 0 || zone.Growth[number] is not null ) return;
+		using var slow = Slow.Time( "undergrowth" );
+		Make( $"{zone.Name} undergrowth {number}", () =>
+		{
+			zone.Growth[number] = new SceneObject( Scene.SceneWorld, model, new Transform( zone.Data.Corner ) );
+			zone.Growth[number].Flags.CastShadows = false;
+		} );
+	}
+
+	async Task ReadGround( Zone zone, int number )
+	{
+		zone.Asked[number] = true;
+		var loader = _mount.GetByPath( $"mount://{Edition.Ident}/ground/{zone.Name}_{number}.vmdl" );
+		if ( loader is null ) return;
+		var model = await Model.LoadAsync( loader.Path );
+		if ( model is not null && !model.IsError ) zone.Detail[number] = model;
+		else Failed++;
+	}
+
+	/// <summary>
+	/// How long, in seconds, what a new piece of ground takes the place of stays: a model made at run time draws nothing until
+	/// its mesh is on the GPU, a few frames after something first draws it, and the sky showed through meanwhile.
+	/// </summary>
+	const float ShowFor = 1;
+
+	static async Task DeleteLater( SceneObject old )
+	{
+		await GameTask.DelaySeconds( ShowFor );
+		if ( old.IsValid() ) old.Delete();
+	}
+
+	readonly HashSet<string> _built = new(), _building = new();
+
+	/// <summary>
+	/// Has a far ground's mesh read on another thread and its material made here, so that making its model here after takes
+	/// little time: doing all of it here took 35-75 ms a zone. Models and materials can only be made on the main thread. A few
+	/// at once. True once it is, or once it failed there: it is then all done here, as before.
+	/// </summary>
+	bool BuiltAhead( string path, string zone )
+	{
+		if ( _built.Contains( path ) ) return true;
+		if ( _building.Contains( path ) || _building.Count >= 4 ) return false;
+		_building.Add( path );
+		if ( _mount is GeoMod.Guerrilla.GuerrillaMount guerrilla )
+			using ( Slow.Time( "far material" ) ) guerrilla.FarGroundMaterial( zone );
+		else if ( _mount is GeoMod.Armageddon.ArmageddonMount armageddon )
+			using ( Slow.Time( "far material" ) ) armageddon.FarGroundMaterial( zone );
+		_ = BuildAhead( path );
+		return false;
+	}
+
+	async Task BuildAhead( string path )
+	{
+		var loader = _mount.GetByPath( path );
+		try
+		{
+			if ( loader is GeoMod.Guerrilla.IMadeAhead ahead ) await GameTask.RunInThreadAsync( () => ahead.MakeAhead() );
+		}
+		catch ( Exception e ) { Log.Warning( $"{path}: {e.Message}" ); }
+		await GameTask.MainThread();
+		_building.Remove( path );
+		_built.Add( path );
+	}
+
+	float _hullsAt = float.MinValue;
+	double _hullsSpent;
+
+	/// <summary>The rest of the map, nearest first.</summary>
+	void DrawFar( Vector3 at, Stopwatch watch )
+	{
+		foreach ( var (name, corner) in _map.OrderBy( x => DistanceTo( x.Corner, at ) ) )
+		{
+			bool hidden = _zones.TryGetValue( name, out var zone ) && zone.Ready && zone.Ground.All( x => x is not null ) && Time.Now - zone.GroundChanged > ShowFor;
+			if ( _far.TryGetValue( name, out var far ) )
+			{
+				if ( far is not null ) far.RenderingEnabled = !hidden;
+				if ( _landmarks.GetValueOrDefault( name ) is { } landmark ) landmark.RenderingEnabled = !hidden;
+				continue;
+			}
+			if ( hidden || watch.Elapsed.TotalMilliseconds > Budget || !BuiltAhead( $"mount://{Edition.Ident}/zones/{name}.vmdl", name ) ) continue;
+			Make( name + " far", () =>
+			{
+				var model = Model.Load( $"mount://{Edition.Ident}/zones/{name}.vmdl" );
+				_far[name] = model is null || model.IsError ? null : new SceneObject( Scene.SceneWorld, model, new Transform( corner ) );
+				if ( _mount.GetByPath( $"mount://{Edition.Ident}/landmarks/{name}.vmdl" ) is not null && Model.Load( $"mount://{Edition.Ident}/landmarks/{name}.vmdl" ) is { IsError: false } landmark )
+					_landmarks[name] = new SceneObject( Scene.SceneWorld, landmark, new Transform( corner ) );
+			} );
+		}
+	}
+
+	bool DrawThings( Zone zone, Stopwatch watch )
+	{
+		while ( zone.Next < zone.Order.Count )
+		{
+			int index = zone.Order[zone.Next];
+			var thing = zone.Data.Things[index];
+			var path = PathOf( thing );
+			if ( !_models.ContainsKey( path ) && !Read( thing, path ) ) return true;  // being read on another thread: the rest waits
+			if ( zone.Buildings.ContainsKey( index ) && zone.Buildings[index].Broken || IsBroken( zone, index ) )
+			{
+				if ( !zone.Solid.ContainsKey( index ) && zone.Reading.Add( index ) ) _ = Solidify( zone, index, thing );
+				zone.Next++;
+				continue;
+			}
+
+			Make( thing.Name, () =>
+			{
+				if ( !_models.TryGetValue( path, out var model ) || model is null ) model = _models[path] = Model.Load( path );
+				if ( model is not null && !model.IsError ) zone.Drawn[index] = new SceneObject( Scene.SceneWorld, model, thing.Place );
+				else Failed++;
+			} );
+			zone.Next++;
+			if ( watch.Elapsed.TotalMilliseconds > Budget ) return false;
+		}
+		return true;
+	}
+
+	/// <summary>The model a zone's thing is drawn with: a rock's, or a building's whole object.</summary>
+	static string PathOf( ZoneData.Thing thing ) => thing.Rock ? $"mount://{Edition.Ident}/rocks/{thing.Name}.vmdl" : $"mount://{Edition.Ident}/buildings/{thing.Name}.vmdl/object_{thing.Uid}.vmdl";
+
+	readonly HashSet<string> _read = new(), _beingRead = new();
+
+	/// <summary>Has a building's file read and unpacked on another thread first. True once it is.</summary>
+	bool Read( ZoneData.Thing thing, string path )
+	{
+		if ( thing.Rock || WholeBuildings || _read.Contains( thing.Name ) ) return true;
+		if ( _beingRead.Contains( thing.Name ) || _reading >= 4 ) return false;
+		_beingRead.Add( thing.Name );
+		_reading++;
+		_ = ReadAhead( thing.Name, thing.Uid );
+		return false;
+	}
+
+	async Task ReadAhead( string name, uint uid )
+	{
+		var loader = _mount.GetByPath( $"mount://{Edition.Ident}/buildings/{name}.vmdl/object_{uid}.pieces" );
+		// Its textures apart: what stands on it waits for its pieces
+		var textures = _mount.GetByPath( $"mount://{Edition.Ident}/buildings/{name}.vmdl/textures.txt" );
+		try
+		{
+			if ( loader is not null ) await GameTask.RunInThreadAsync( async () => { await loader.GetOrCreate(); } );
+			if ( textures is not null ) await GameTask.RunInThreadAsync( async () => { await textures.GetOrCreate(); } );
+		}
+		catch ( Exception e ) { Log.Warning( $"{name}: {e.Message}" ); }
+		await GameTask.MainThread();
+		_reading--;
+		_beingRead.Remove( name );
+		_read.Add( name );
+	}
+
+	/// <summary>Collision for the buildings and rocks near the viewer, and none for those far away again.</summary>
+	bool MakeSolid( Zone zone, Vector3 at, Stopwatch watch )
+	{
+		float near = SolidWithin * 39.37f, far = near * 1.4f;
+		foreach ( var (index, body) in zone.Solid.ToList() )
+		{
+			if ( zone.Data.Things[index].Place.Position.Distance( at ) < far ) continue;
+			zone.Buildings.TryGetValue( index, out var building );
+			// What is in parts stays as it is while its zone does
+			if ( building is { Structure.Touched: true } ) continue;
+			zone.Buildings.Remove( index );
+			building?.Remove();
+			if ( body.IsValid() ) body.Remove();
+			zone.Solid.Remove( index );
+		}
+		for ( int n = 0; n < zone.Data.Things.Count; n++ )
+		{
+			var thing = zone.Data.Things[n];
+			if ( zone.Solid.ContainsKey( n ) || zone.Reading.Contains( n ) || thing.Prop is { Loose: true } || thing.Place.Position.Distance( at ) > near ) continue;
+			// Rocks, and buildings drawn whole, are solid as their model is
+			if ( thing.Rock || WholeBuildings )
+			{
+				if ( !_models.TryGetValue( PathOf( thing ), out var model ) || model?.Physics is null ) continue;
+				Make( thing.Name + " collision", () =>
+				{
+					var body = NewBody( thing.Place );
+					foreach ( var part in model.Physics.Parts )
+						foreach ( var mesh in part.Meshes ) body.AddShape( mesh, global::Transform.Zero, false, false );
+					zone.Solid[n] = body;
+				} );
+			}
+			else
+			{
+				zone.Reading.Add( n );
+				_ = Solidify( zone, n, thing );
+			}
+			if ( watch.Elapsed.TotalMilliseconds > Budget ) return false;
+		}
+		return true;
+	}
+
+	/// <summary>Physics for the loose props near the viewer, once what they lie on is solid; those far away again stay where they are.</summary>
+	bool MakeLoose( Zone zone, Vector3 at, Stopwatch watch )
+	{
+		float near = LooseWithin * 39.37f, far = near * 1.4f;
+		foreach ( var (index, prop) in zone.Loose.ToList() )
+		{
+			if ( prop.IsValid() )
+			{
+				if ( prop.WorldPosition.Distance( at ) < far ) continue;
+				zone.Moved[index] = prop.WorldTransform;
+				prop.Destroy();
+				if ( zone.Drawn.TryGetValue( index, out var drawn ) )
+				{
+					drawn.Transform = zone.Moved[index];
+					drawn.RenderingEnabled = true;
+				}
+			}
+			zone.Loose.Remove( index );
+		}
+		for ( int n = 0; n < zone.Data.Things.Count; n++ )
+		{
+			var thing = zone.Data.Things[n];
+			if ( thing.Prop is not { Loose: true } || zone.Loose.ContainsKey( n ) || !zone.Drawn.TryGetValue( n, out var drawn ) ) continue;
+			var place = zone.PlaceOf( n );
+			if ( place.Position.Distance( at ) > near || drawn.Model.Physics is not { } physics || physics.Parts.Count == 0 || !Settled( place.Position ) ) continue;
+			int index = n;
+			Make( thing.Name + " loose", () =>
+			{
+				zone.Loose[index] = NewProp( thing, place, drawn.Model );
+				drawn.RenderingEnabled = false;
+			} );
+			if ( watch.Elapsed.TotalMilliseconds > Budget ) return false;
+		}
+		return true;
+	}
+
+	/// <summary>Whether all there is round a place is solid by now.</summary>
+	bool Settled( Vector3 place )
+	{
+		float size = ZoneSize / 3, round = 30 * 39.37f;
+		foreach ( var zone in _zones.Values )
+		{
+			if ( DistanceTo( zone.Data?.Corner ?? CornerOf( zone.Name ), place ) > round ) continue;
+			if ( !zone.Ready || zone.Reading.Count > 0 || zone.Next < zone.Order.Count ) return false;
+			for ( int n = 0; n < 9; n++ )
+			{
+				float x = place.x - zone.Data.Corner.x - n / 3 * size, y = place.y - zone.Data.Corner.y - (2 - n % 3) * size;
+				if ( zone.Bodies[n] is null && x >= 0 && y >= 0 && x < size && y < size ) return false;
+			}
+		}
+		return true;
+	}
+
+	Vector3 CornerOf( string name ) => _map.First( x => x.Name == name ).Corner;
+
+	GameObject NewProp( ZoneData.Thing thing, Transform place, Model model )
+	{
+		var made = new GameObject( true, thing.Name );
+		made.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+		made.Tags.Add( "rfgtest" );
+		made.WorldTransform = place;
+		made.AddComponent<ModelRenderer>().Model = model;
+		var collider = made.AddComponent<ModelCollider>();
+		collider.Model = model;
+		collider.Friction = thing.Prop.Friction;
+		collider.Elasticity = thing.Prop.Bounce;
+		if ( LooseProp?.Invoke( made, thing ) is { } surfaced ) _ = FindSurface( surfaced, thing );
+		var body = made.AddComponent<Rigidbody>();
+		body.MassOverride = thing.Prop.Mass;
+		body.LinearDamping = thing.Prop.Damping;
+		body.AngularDamping = thing.Prop.TurnDamping;
+		return made;
+	}
+
+	async Task FindSurface( IWorldSurface prop, ZoneData.Thing thing )
+	{
+		// Its pieces tell what it is of; one without any, its kind does
+		if ( (await HitEffectLists.Read()).ThingOf( thing.Kind )?.Material is { } material && prop.IsValid() ) prop.Surface = (material, null);
+		var loader = _mount.GetByPath( $"mount://{Edition.Ident}/buildings/{thing.Name}.vmdl/object_{thing.Uid}.pieces" );
+		if ( loader is null ) return;
+		var file = await GameTask.RunInThreadAsync( async () => await loader.GetOrCreate() is byte[] bytes ? new PieceFile( bytes ) : null );
+		await GameTask.MainThread();
+		if ( prop.IsValid() && file?.Pieces.FirstOrDefault() is { } piece ) prop.Surface = (piece.Material, piece.Shape);
+	}
+
+	async Task Solidify( Zone zone, int index, ZoneData.Thing thing )
+	{
+		var loader = _mount.GetByPath( $"mount://{Edition.Ident}/buildings/{thing.Name}.vmdl/object_{thing.Uid}.pieces" );
+		PieceFile file = null;
+		try { if ( loader is not null ) file = await GameTask.RunInThreadAsync( async () => await loader.GetOrCreate() is byte[] bytes ? new PieceFile( bytes ) : null ); }
+		catch ( Exception e ) { Log.Warning( $"{thing.Name}: {e.Message}" ); }
+		await GameTask.MainThread();
+		if ( !this.IsValid() || !_zones.ContainsValue( zone ) ) return;
+		var slow = Slow.Time( "solidify" );
+		var body = NewBody( thing.Place );
+		if ( !_structures.TryGetValue( (zone.Name, index), out var structure ) ) structure = new Structure( file ?? PieceFile.None, box => OnGround( box.Transform( thing.Place ) ) );
+		var building = new WorldBuilding( Scene, structure, thing.Name, thing.Uid, thing.Place, body, _held )
+		{
+			Crowded = () => Crowded,
+			Lying = LooseIn,
+			Kind = thing.Kind,
+			Breaks = () =>
+			{
+				_structures[(zone.Name, index)] = structure;
+				if ( zone.Drawn.Remove( index, out var whole ) ) whole.Delete();
+			}
+		};
+		slow.Dispose();
+		// A few hundred hulls a frame
+		for ( int n = 0; file is not null && n < file.Pieces.Count; n++ )
+		{
+			// All buildings becoming solid share the frame's time: each of 100 at once had its own before
+			if ( _hullsAt != Time.Now ) (_hullsAt, _hullsSpent) = (Time.Now, 0);
+			var watch = Stopwatch.StartNew();
+			using ( Slow.Time( "hulls" ) )
+				for ( ; n < file.Pieces.Count && _hullsSpent + watch.Elapsed.TotalMilliseconds < Budget / 2; n++ )
+					building.AddShapes( n );
+			_hullsSpent += watch.Elapsed.TotalMilliseconds;
+			n--;
+			Note( watch.Elapsed.TotalMilliseconds, thing.Name + " hulls" );
+			if ( n + 1 < file.Pieces.Count ) await GameTask.DelaySeconds( 0.005f );
+			if ( !this.IsValid() || !_zones.ContainsValue( zone ) ) { building.Remove(); return; }
+		}
+		zone.Solid[index] = body;
+		zone.Buildings[index] = building;
+		zone.Reading.Remove( index );
+		if ( IsBroken( zone, index ) ) _ = building.Restore();
+	}
+
+	/// <summary>What was broken, by its zone and number: it stays so.</summary>
+	readonly Dictionary<(string, int), Structure> _structures = new();
+
+	bool IsBroken( Zone zone, int index ) => _structures.ContainsKey( (zone.Name, index) );
+
+	/// <summary>Whether a box in the world reaches the ground.</summary>
+	bool OnGround( BBox box )
+	{
+		const float reach = 4;
+		foreach ( var at in new[] { box.Center, box.Mins, box.Maxs, new Vector3( box.Mins.x, box.Maxs.y ), new Vector3( box.Maxs.x, box.Mins.y ) } )
+			if ( HeightAt( at ) is { } height && box.Mins.z < height + reach ) return true;
+		return false;
+	}
+
+	/// <summary>How near a building is for what its parts are drawn with to be read ahead, in metres.</summary>
+	const float PrepareWithin = 15;
+	/// <summary>So many loose parts stay; over that the oldest that lie still go, but none so near, in metres.</summary>
+	[ConVar( "rfg_debris", ConVarFlags.Saved, Min = 100, Max = 20000 )]
+	public static int MostLoose { get; set; } = 5000;
+	const float KeptWithin = 15;
+	/// <summary>So many of them go in a second.</summary>
+	const int MostGoing = 30;
+	Task _preparing;
+	int _loose;
+	float _tidyAt;
+
+	/// <summary>Whether there are so many that small parts that come loose are gone at once.</summary>
+	bool Crowded => _loose >= MostLoose * 2;
+
+	void UpdateBuildings( Vector3 at )
+	{
+		using var slow = Slow.Time( "buildings" );
+		GlassShards.Update( Time.Delta );
+		WorldBuilding next = null;
+		float nearest = PrepareWithin * 39.37f, hold = SolidWithin * 1.3f * 39.37f, free = SolidWithin * 0.7f * 39.37f;
+		int loose = 0;
+		foreach ( var building in Buildings.ToList() )
+		{
+			building.Update( this, Time.Delta );
+			foreach ( var chunk in building.Chunks )
+			{
+				// Further away there is no ground it could lie on
+				if ( chunk.Going > 0 ) continue;
+				float off = chunk.Middle.Distance( at );
+				if ( off > hold ) chunk.Hold( true );
+				else if ( off < free ) chunk.Hold( false );
+				loose++;
+			}
+			float away = building.Prepared ? float.MaxValue : building.Box.ClosestPoint( at ).Distance( at );
+			if ( away < nearest ) (next, nearest) = (building, away);
+		}
+		foreach ( var building in Buildings.ToList() ) building.GoOn();
+		_loose = loose;
+		if ( next is not null && _preparing is not { IsCompleted: false } ) _preparing = next.Prepare();
+		if ( loose > MostLoose && Time.Now >= _tidyAt ) Tidy( loose - MostLoose );
+	}
+
+	IEnumerable<(BBox Box, float Mass)> LooseIn( BBox box )
+	{
+		foreach ( var building in Buildings )
+			foreach ( var chunk in building.Chunks )
+				if ( chunk.Body.IsValid() && chunk.Body.GetBounds() is var its && its.Overlaps( box ) ) yield return (its, chunk.Mass);
+	}
+
+	/// <summary>Has the oldest loose parts go.</summary>
+	void Tidy( int count )
+	{
+		_tidyAt = Time.Now + 1;
+		var eye = Scene.Camera.WorldPosition;
+		var still = new List<(WorldBuilding Building, WorldBuilding.Chunk Chunk)>();
+		foreach ( var building in Buildings )
+			foreach ( var chunk in building.Chunks )
+				if ( chunk.Going <= 0 && (chunk.Held || chunk.Body.Sleeping) && chunk.Middle.Distance( eye ) > KeptWithin * 39.37f ) still.Add( (building, chunk) );
+		foreach ( var (building, chunk) in still.OrderByDescending( x => x.Chunk.Age ).Take( Math.Min( count, MostGoing ) ) ) building.LetGo( chunk );
+	}
+
+	internal IEnumerable<WorldBuilding> Buildings
+	{
+		get
+		{
+			foreach ( var zone in _zones.Values )
+				foreach ( var building in zone.Buildings.Values ) yield return building;
+		}
+	}
+
+	/// <summary>The buildings with something within reach of a place.</summary>
+	public List<(WorldBuilding Building, List<int> Parts)> BuildingsNear( Vector3 at, float radius )
+	{
+		var found = new List<(WorldBuilding, List<int>)>();
+		foreach ( var zone in _zones.Values )
+			foreach ( var building in zone.Buildings.Values )
+				if ( building.PartsNear( at, radius ).ToList() is { Count: > 0 } parts ) found.Add( (building, parts) );
+		return found;
+	}
+
+	/// <summary>The building's piece a shape is of.</summary>
+	public WorldBuilding.Held? PieceOf( PhysicsShape shape ) => shape is not null && _held.TryGetValue( shape, out var held ) ? held : null;
+
+	PhysicsBody NewBody( Transform place ) => new( Scene.PhysicsWorld ) { BodyType = PhysicsBodyType.Static, Transform = place };
+
+	void Make( string what, Action make )
+	{
+		var watch = Stopwatch.StartNew();
+		make();
+		Note( watch.Elapsed.TotalMilliseconds, what );
+	}
+
+	void Note( double ms, string what )
+	{
+		if ( ms > Longest.Ms ) Longest = (ms, what);
+	}
+
+	/// <summary>What is under a place, for sounds: its material ("steel") and its shape ("solid"). Null if nothing is there.</summary>
+	public (string Material, string Shape)? SurfaceUnder( Vector3 feet )
+	{
+		var hit = Scene.Trace.Ray( feet + Vector3.Up * 39.37f, feet - Vector3.Up * 2 * 39.37f ).IgnoreGameObjectHierarchy( Viewer ).Run();
+		return hit.Hit ? SurfaceOf( hit ) : null;
+	}
+
+	/// <summary>The same of what a trace hit.</summary>
+	public (string Material, string Shape) SurfaceOf( SceneTraceResult hit ) => SurfaceOf( hit.Shape, hit.GameObject, hit.EndPosition );
+
+	/// <summary>The same of a shape, at a place.</summary>
+	public (string Material, string Shape) SurfaceOf( PhysicsShape shape, GameObject thing, Vector3 place )
+	{
+		if ( PieceOf( shape ) is { } held )
+		{
+			var piece = held.Building.Structure.File.Pieces[held.Piece];
+			return (piece.Material, piece.Shape);
+		}
+		if ( thing.IsValid() && thing.GetComponentInParent<IWorldSurface>() is { Surface: not null } prop ) return prop.Surface.Value;
+		return (GroundAt( place ), "solid");
+	}
+
+	readonly Dictionary<PhysicsShape, WorldBuilding.Held> _held = new();
+
+	string GroundAt( Vector3 at ) => ZoneAt( at )?.Data.MaterialAt( at ) ?? "terrain";
+
+	Zone ZoneAt( Vector3 at ) => _zones.Values.FirstOrDefault( x => x.Ready && DistanceTo( x.Data.Corner, at ) <= 0 );
+
+	/// <summary>The least and most the wind blows at a place, in miles an hour, if its zone is loaded.</summary>
+	public (float Least, float Most)? WindAt( Vector3 at ) => ZoneAt( at ) is { } zone ? (zone.Data.LeastWind, zone.Data.MostWind) : null;
+
+	/// <summary>The zones there are by now.</summary>
+	public IEnumerable<(string Name, ZoneData Data)> Zones => _zones.Values.Where( x => x.Ready ).Select( x => (x.Name, x.Data) );
+
+	/// <summary>Where a zone's thing is, and what it moves with while it is loose. Null if it is there no more.</summary>
+	public (Transform Place, GameObject Loose)? WhereIs( string zone, int thing )
+	{
+		if ( !_zones.TryGetValue( zone, out var its ) || !its.Ready ) return null;
+		if ( !its.Loose.TryGetValue( thing, out var loose ) ) return (its.PlaceOf( thing ), null);
+		return loose.IsValid() ? (loose.WorldTransform, loose) : null;
+	}
+
+	/// <summary>What is left of a building, if that is known: it is if it was broken.</summary>
+	public Structure StructureOf( string zone, int thing ) => _structures.GetValueOrDefault( (zone, thing) ) ?? (_zones.TryGetValue( zone, out var its ) && its.Buildings.TryGetValue( thing, out var building ) ? building.Structure : null);
+
+	/// <summary>The ground's height at a place, if its zone is loaded.</summary>
+	public float? HeightAt( Vector3 at )
+	{
+		foreach ( var zone in _zones.Values )
+			if ( zone.Ready && zone.Data.HeightAt( at ) is { } height ) return height;
+		return null;
+	}
+
+	protected override void OnDestroy()
+	{
+		foreach ( var zone in _zones.Values.ToList() ) Unload( zone );
+		foreach ( var far in _far.Values ) far?.Delete();
+		foreach ( var landmark in _landmarks.Values ) landmark?.Delete();
+		GlassShards.Clear();
+	}
+}

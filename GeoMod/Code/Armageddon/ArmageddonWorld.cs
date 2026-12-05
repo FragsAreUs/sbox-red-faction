@@ -376,7 +376,7 @@ public class ArmageddonGroundLoader : ResourceLoader<ArmageddonMount>
 }
 
 /// <summary>One of Armageddon's zones' ground as it is drawn far off, in its colour map; below it, its ninths (far_n.vmdl). A zone without ground (most are only stitch pieces) has an empty one.</summary>
-public class ArmageddonFarLoader : ResourceLoader<ArmageddonMount>
+public class ArmageddonFarLoader : ResourceLoader<ArmageddonMount>, IMadeAhead
 {
 	readonly string _zone;
 	readonly int _number;
@@ -394,12 +394,19 @@ public class ArmageddonFarLoader : ResourceLoader<ArmageddonMount>
 		return parts.Length == 2 && parts[0] == "far" && int.TryParse( parts[1], out int number ) && number is >= 0 and < 9 ? new ArmageddonFarLoader( _zone, number ) : null;
 	}
 
-	protected override object Load() => Build( Mesh() );
+	public void MakeAhead() => MeshesAhead.Keep( Path, Mesh() );
 
+	protected override object Load() => Build( MeshesAhead.Take( Path, Mesh ) );
+
+	/// <summary>
+	/// Its mesh is read where it is asked for, its model made on the main thread: s&amp;box can only make models there (two threads
+	/// at once break its list of them). A game reads it ahead with <see cref="MakeAhead"/> rather than ask for it on another
+	/// thread, as s&amp;box holds a lock while this runs which mustn't be let go of on another thread.
+	/// </summary>
 	protected override async Task<object> LoadAsync()
 	{
-		var mesh = Mesh();
-		await GameTask.MainThread();
+		var mesh = MeshesAhead.Take( Path, Mesh );
+		if ( !ThreadSafe.IsMainThread ) await GameTask.MainThread();
 		return Build( mesh );
 	}
 

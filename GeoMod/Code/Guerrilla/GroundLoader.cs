@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using GeoMod.Formats;
 using Vec3 = System.Numerics.Vector3;
 using Vec4 = System.Numerics.Vector4;
@@ -122,7 +123,25 @@ public class GroundLoader : ResourceLoader<GuerrillaMount>
 }
 
 /// <summary>A zone's ground as Guerrilla draws it far off, in one colour map; below it, its ninths (far_n.vmdl).</summary>
-public class FarGroundLoader : ResourceLoader<GuerrillaMount>
+/// <summary>A far ground's loader whose mesh can be read on another thread ahead of its model being made on the main thread.</summary>
+public interface IMadeAhead
+{
+	/// <summary>Reads its mesh, on any thread, for its model to be made from later.</summary>
+	void MakeAhead();
+}
+
+/// <summary>Far ground meshes read ahead, by the path of the model each is for. Taken once its model is made.</summary>
+static class MeshesAhead
+{
+	static readonly ConcurrentDictionary<string, GroundMesh> _meshes = new();
+
+	public static void Keep( string path, GroundMesh mesh ) => _meshes[path] = mesh;
+
+	/// <summary>The mesh read ahead for a model, else it read now.</summary>
+	public static GroundMesh Take( string path, Func<GroundMesh> read ) => _meshes.TryRemove( path, out var mesh ) ? mesh : read();
+}
+
+public class FarGroundLoader : ResourceLoader<GuerrillaMount>, IMadeAhead
 {
 	readonly string _zone;
 	readonly int _number;
@@ -140,16 +159,24 @@ public class FarGroundLoader : ResourceLoader<GuerrillaMount>
 		return parts.Length == 2 && parts[0] == "far" && int.TryParse( parts[1], out int number ) && number is >= 0 and < 9 ? new FarGroundLoader( _zone, number ) : null;
 	}
 
+	public void MakeAhead() => MeshesAhead.Keep( Path, Mesh() );
+
 	protected override object Load()
+	{
+		var mesh = MeshesAhead.Take( Path, Mesh );
+		if ( mesh is null ) return null;
+		var builder = Model.Builder.WithName( Path );
+		mesh.AddTo( builder, Host.FarGroundMaterial( _zone ), false );
+		return builder.Create();
+	}
+
+	GroundMesh Mesh()
 	{
 		if ( !ZoneGrid.Corner( _zone, out float x, out float z ) ) return null;
 		var meshes = Host.FarMeshesOf( _zone );
 		var mesh = new GroundMesh( new Vec3( x, 0, z ), true );
 		for ( int n = 0; n < meshes.Count; n++ )
 			if ( _number < 0 || n == _number ) mesh.Add( meshes[n].Triangles, meshes[n].Positions, meshes[n].Normals );
-		if ( mesh.Triangles == 0 ) return null;
-		var builder = Model.Builder.WithName( Path );
-		mesh.AddTo( builder, Host.FarGroundMaterial( _zone ), false );
-		return builder.Create();
+		return mesh.Triangles == 0 ? null : mesh;
 	}
 }

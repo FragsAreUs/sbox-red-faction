@@ -10,7 +10,7 @@ namespace GeoMod.Formats;
 /// <remarks>
 /// +0x04 a checksum, the block's size, its buffers' size; +0x10 detail levels, submeshes, where their table is (from the block), vertices; +0x20 vertex
 /// size, format, UV sets; +0x3C where the vertices are, indices, where they are; +0x48 index size (2 or 4), topology (0 strips, 1 lists), render
-/// blocks (16 bits). The submeshes, 48 bytes each (how many render blocks first, then its pivot and box), then the render blocks, 20 bytes each
+/// blocks (16 bits; 0 in the ground's skirts and roads, whose submeshes count them). The submeshes, 48 bytes each (how many render blocks first, then its pivot and box), then the render blocks, 20 bytes each
 /// (material, first index, indices); its last 4 bytes are the checksum again. A vertex: position, normal (+12), a tangent (+16) when there is room for one, the UV
 /// sets last (16 bits each, 1024 a unit). Where the buffers are is from the g-file's start, or, in a foliage mesh, which has no g-file, from the block's.
 /// </remarks>
@@ -72,6 +72,11 @@ public sealed class ModelMesh
 		if ( packed ) vertices = 0;
 		else if ( VertexSize < 16 + uvSets * 4 ) throw new InvalidDataException( $"{VertexSize}-byte vertices with {uvSets} UV sets" );
 		int blockAt = table + submeshes * SubmeshSize;
+		if ( blocks == 0 )
+		{
+			// The ground's skirts and roads leave the count at 0: their submeshes say how many render blocks there are.
+			for ( int s = 0; s < submeshes; s++ ) blocks += Count( Bytes.I32( c, table + s * SubmeshSize ), 100_000 );
+		}
 		if ( blockAt + blocks * BlockSize > at + Size - 4 ) throw new InvalidDataException( "the mesh block's render blocks run past its checksum" );
 
 		Positions = new Vec3[vertices];
