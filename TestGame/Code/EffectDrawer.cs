@@ -309,13 +309,15 @@ public sealed class EffectDrawer : GameObjectSystem<EffectDrawer>
 			var colour = Colour( tint );
 			var blend = BlendOf( e, life );
 
-			// An orientor's particle lies flat in the world, turned the orientor's way
+			// An orientor's particle lies flat in the world, turned the orientor's way. Guerrilla draws it as a billboard whose
+			// axes are the orientor's (rl_particle_standard_billboard's vertex shader: a corner (u, v) of 0 or 1 is placed at
+			// (u - 0.5) along its X and (v - 0.5) against its Y, its texture at (u, v)), so the texture's top lies on +Y.
 			if ( simulation.OrientorOf( p.Emitter ) is { } facing )
 			{
 				var turned = facing * Quat.CreateFromAxisAngle( Vec3.UnitZ, p.Angle );
 				var side = WorldWay( place, Vec3.Transform( Vec3.UnitX, turned ) ) * size / 2;
 				var length = WorldWay( place, Vec3.Transform( Vec3.UnitY, turned ) ) * size / 2;
-				AddSquare( sprite, centre, centre - side - length, centre + side - length, centre + side + length, centre - side + length,
+				AddSquare( sprite, centre, centre - side + length, centre + side + length, centre + side - length, centre - side - length,
 					new Vector2( frame.Left, frame.Top ), new Vector2( frame.Left + frame.Width, frame.Top ),
 					new Vector2( frame.Left + frame.Width, frame.Top + frame.Height ), new Vector2( frame.Left, frame.Top + frame.Height ), colour, colour, blend );
 				continue;
