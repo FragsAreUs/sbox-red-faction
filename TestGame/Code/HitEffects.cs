@@ -61,14 +61,14 @@ public sealed class HitEffects : GameObjectSystem<HitEffects>, IHitEffects
 	public void Shot( WeaponHit hit, (string Material, string Shape) on )
 	{
 		if ( HitEffectLists.Now?.BulletOn( hit.Weapon.Values.Text( "bullet_group" ), on.Material, on.Shape ) is { } effect )
-			Scene.GetSystem<EffectSystem>()?.Run( effect, new Transform( hit.Place, Rotation.LookAt( hit.Normal ) ) );
+			Scene.GetSystem<EffectSystem>()?.Run( effect, new Transform( hit.Place, EffectSystem.Upward( hit.Normal ) ) );
 	}
 
 	/// <summary>Its blow does.</summary>
 	public void Blow( WeaponHit hit, (string Material, string Shape) on )
 	{
 		if ( HitEffectLists.Now?.BlowOn( hit.Weapon.Values.Text( "melee_group" ), on.Material, on.Shape ) is { } effect )
-			Scene.GetSystem<EffectSystem>()?.Run( effect, new Transform( hit.Place, Rotation.LookAt( hit.Normal ) ) );
+			Scene.GetSystem<EffectSystem>()?.Run( effect, new Transform( hit.Place, EffectSystem.Upward( hit.Normal ) ) );
 	}
 
 	/// <summary>Something that moves hits something.</summary>
@@ -167,7 +167,7 @@ public sealed class HitEffects : GameObjectSystem<HitEffects>, IHitEffects
 			{
 				begun++;
 				one.Started = true;
-				one.Runs = Scene.GetSystem<EffectSystem>()?.Run( one.Effect, new Transform( one.Place, one.Goes ?? Rotation.FromYaw( Game.Random.Float( 0, 360 ) ) ), one.Volume, Loops( one.What ) );
+				one.Runs = Scene.GetSystem<EffectSystem>()?.Run( one.Effect, new Transform( one.Place, one.Goes ?? Rotation.FromYaw( Game.Random.Float( 0, 360 ) ) * EffectSystem.Upward( Vector3.Up ) ), one.Volume, Loops( one.What ) );
 				one.Until = Time.Now + (Loops( one.What ) ? GoesOn : Covers * 0.5f);
 				if ( one.Runs is null ) _all.Remove( one );
 			}

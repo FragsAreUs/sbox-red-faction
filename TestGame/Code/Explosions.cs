@@ -114,7 +114,11 @@ public sealed class Explosions : GameObjectSystem<Explosions>
 			WorldDamage.Push( Scene, at, kind, cutter.From.Owner );
 		}
 		float grown = kind.Duration > 0 ? ((cutter.Time - kind.Delay) / kind.Duration).Clamp( 0, 1 ) : 1;
-		using ( Slow.Time( "explosion" ) ) WorldDamage.Cut( world, at, kind, kind.Radius * grown );
+		using ( Slow.Time( "explosion" ) )
+		{
+			if ( kind.Flags.Contains( "nano dissolve" ) ) WorldDamage.Dissolve( world, at, kind.Radius * grown );
+			else WorldDamage.Cut( world, at, kind, kind.Radius * grown );
+		}
 		if ( grown >= 1 ) _cutters.Remove( cutter );
 	}
 
@@ -128,6 +132,6 @@ public sealed class Explosions : GameObjectSystem<Explosions>
 		var hit = scene.Trace.Ray( from + scene.Camera.WorldRotation.Forward * 3 * M, from + scene.Camera.WorldRotation.Forward * 300 * M ).Run();
 		if ( !hit.Hit ) return;
 		var world = scene.GetAllComponents<WorldStreamer>().FirstOrDefault();
-		_ = scene.GetSystem<Explosions>()?.Explode( name, new Transform( hit.HitPosition, Rotation.LookAt( hit.Normal ) ), null, world?.SurfaceOf( hit ).Material );
+		_ = scene.GetSystem<Explosions>()?.Explode( name, new Transform( hit.HitPosition, EffectSystem.Upward( hit.Normal ) ), null, world?.SurfaceOf( hit ).Material );
 	}
 }

@@ -23,7 +23,11 @@ public static class TextureFile
 			int e = HeaderSize + i * EntrySize;
 			var text = Bytes.Name( file, name );
 			name += text.Length + 1;
-			list.Add( new TextureEntry( text, Bytes.U16( file, e + 4 ), Bytes.U16( file, e + 6 ), Bytes.U16( file, e + 8 ), Math.Max( 1, (int)Bytes.U8( file, e + 27 ) ), Bytes.I32( file, e ), Bytes.I32( file, e + 28 ) ) );
+			list.Add( new TextureEntry( text, Bytes.U16( file, e + 4 ), Bytes.U16( file, e + 6 ), Bytes.U16( file, e + 8 ), Math.Max( 1, (int)Bytes.U8( file, e + 27 ) ), Bytes.I32( file, e ), Bytes.I32( file, e + 28 ) )
+			{
+				Across = Math.Max( 1, (int)Bytes.U16( file, e + 12 ) ),
+				Down = Math.Max( 1, (int)Bytes.U16( file, e + 14 ) ),
+			} );
 		}
 		return list;
 	}
@@ -95,4 +99,8 @@ public static class TextureFile
 public readonly record struct TextureEntry( string Name, int Width, int Height, int Format, int Levels, int At, int Size )
 {
 	public const int Dxt1 = 400, Dxt3 = 401, Dxt5 = 402, Rgb565 = 403, Argb1555 = 404, Argb4444 = 405, Rgb888 = 406, Argb8888 = 407;
+
+	/// <summary>How many tiles across and down it is (+12, +14): an effect's flip book's frames, read left to right, then down.</summary>
+	public int Across { get; init; } = 1;
+	public int Down { get; init; } = 1;
 }

@@ -62,6 +62,7 @@ public sealed class EffectSystem : GameObjectSystem<EffectSystem>
 		foreach ( var zone in _zones.Values ) kiosks.AddRange( zone.Hosts.Where( x => x.Thing.Kiosk && x.Ready && !x.Destroyed ) );
 		_kiosks.Update( _lists, kiosks, Scene );
 
+		MoveFlying();
 		foreach ( var (effect, until) in _once.ToList() )
 		{
 			effect.Update();
@@ -115,15 +116,94 @@ public sealed class EffectSystem : GameObjectSystem<EffectSystem>
 
 	readonly List<(GuerrillaEffect Effect, float Until)> _once = new();
 
+	const float M = 39.37f;
+	/// <summary>
+	/// How fast a tracer flies, in metres a second: a guess. Guerrilla's tracers have no speed of their own; it scales what they are given by its
+	/// Tracer_velocity_scale, 3.
+	/// </summary>
+	const float TracerSpeed = 300;
+
+	readonly List<(GuerrillaEffect Effect, Vector3 From, Vector3 To, float Since)> _flying = new();
+
+	/// <summary>Runs one that flies from one place to another, its forward (Guerrilla's z) the way it goes, and stays where it gets to until it ends: a tracer.</summary>
+	public GuerrillaEffect Fly( string name, Vector3 from, Vector3 to )
+	{
+		var effect = Run( name, new Transform( from, Rotation.LookAt( to - from ) ) );
+		if ( effect is not null ) _flying.Add( (effect, from, to, Time.Now) );
+		return effect;
+	}
+
+	/// <summary>Arcs whose looks are still loading, with the curve each goes along.</summary>
+	readonly List<(GuerrillaEffect Effect, List<Vector3> Points)> _arcs = new();
+
+	/// <summary>
+	/// Runs one along a curve from one place to another at once, as Guerrilla's weapon_create_arc_effect does the arc welder's lightning:
+	/// a Catmull-Rom curve between them whose ends lean toward points 8 m beyond each, each moved up to 3 m at random (rand_sphere),
+	/// gone along in ten steps of 0.02 s of its time; then it is stopped and what it sent dies out.
+	/// </summary>
+	public void Arc( string name, Vector3 from, Vector3 to, Random random )
+	{
+		var effect = Run( name, new Transform( from, Rotation.LookAt( to - from ) ) );
+		if ( effect is null ) return;
+		var way = (to - from).Normal;
+		Vector3 Jitter() => new Vector3( random.Float( -1, 1 ), random.Float( -1, 1 ), random.Float( -1, 1 ) ).ClampLength( 1 ) * 3 * M;
+		Vector3 before = from - way * 8 * M + Jitter(), after = to + way * 8 * M + Jitter();
+		var points = new List<Vector3>();
+		for ( int n = 0; n <= 10; n++ )
+		{
+			float t = n / 10f, t2 = t * t, t3 = t2 * t;
+			points.Add( 0.5f * (2 * from + (to - before) * t + (2 * before - 5 * from + 4 * to - after) * t2 + (3 * from - 3 * to + after - before) * t3) );
+		}
+		_arcs.Add( (effect, points) );
+		DrawArcs();
+	}
+
+	/// <summary>Takes those whose looks are there along their curves.</summary>
+	void DrawArcs()
+	{
+		for ( int n = _arcs.Count - 1; n >= 0; n-- )
+		{
+			var (effect, points) = _arcs[n];
+			if ( effect.Visual is null && !effect.Over ) continue;
+			_arcs.RemoveAt( n );
+			if ( effect.Visual is not { } visual ) continue;
+			var turn = Rotation.LookAt( points[^1] - points[0] );
+			EffectDrawer.Drag( visual, points, turn, 0.02f );
+			effect.Place = new Transform( points[^1], turn );
+			effect.Stop();
+		}
+	}
+
+	void MoveFlying()
+	{
+		DrawArcs();
+		for ( int n = _flying.Count - 1; n >= 0; n-- )
+		{
+			var (effect, from, to, since) = _flying[n];
+			float along = (Time.Now - since) * TracerSpeed * M / MathF.Max( from.Distance( to ), 1 );
+			effect.Place = new Transform( Vector3.Lerp( from, to, MathF.Min( along, 1 ) ), effect.Place.Rotation );
+			if ( along >= 1 || effect.Over ) _flying.RemoveAt( n );
+		}
+	}
+
 	/// <summary>Runs one that just happens.</summary>
 	/// <param name="volume">How loud, times what it says.</param>
 	/// <param name="goes">Whether it goes on until it is stopped.</param>
+	/// <param name="place">Where, turned as the effect is: its up the effect's up (Guerrilla's y; see <see cref="Upward"/>), its forward the effect's z.</param>
 	public GuerrillaEffect Run( string name, Transform place, float volume = 1, bool goes = false )
 	{
 		if ( _lists is null || !_lists.Kinds.TryGetValue( name.ToLowerInvariant(), out var kind ) ) return null;
-		var effect = new GuerrillaEffect( kind, place, goes, volume );
+		var effect = new GuerrillaEffect( kind, place, goes, volume, seen: true );
 		_once.Add( (effect, Time.Now + Once) );
 		return effect;
+	}
+
+	/// <summary>A turn whose up is a way: an effect's up (Guerrilla's y) along a surface's normal, or along a shot.</summary>
+	public static Rotation Upward( Vector3 up )
+	{
+		up = up.Normal;
+		var side = MathF.Abs( up.z ) > 0.99f ? Vector3.Forward : Vector3.Up;
+		return Rotation.LookAt( Vector3.Cross( up, side ).Normal, up );
 	}
 
 	IEnumerable<GuerrillaEffect> Running()

@@ -1,3 +1,5 @@
+using System.Threading.Tasks;
+
 namespace RfgMountTest;
 
 /// <summary>Something fired or thrown that flies, in Guerrilla's numbers. What it does where it ends is up to whoever listens.</summary>
@@ -17,6 +19,8 @@ public sealed class WeaponProjectile : Component
 	public Action<WeaponProjectile, SceneTraceResult?> Ended { get; set; }
 	/// <summary>It hit something and goes on, or sticks to it.</summary>
 	public Action<WeaponProjectile, SceneTraceResult> Touched { get; set; }
+	/// <summary>How long it has flown, in seconds.</summary>
+	public float Age => _time;
 
 	float _time;
 	Vector3 _spin;
@@ -27,11 +31,24 @@ public sealed class WeaponProjectile : Component
 
 	float Number( string path, float without = 0 ) => Weapon.Values.Number( $"projectile_info/{path}", without );
 
+	/// <summary>A launcher's: Guerrilla's is_rocket_weapon (weapon_info's class 1), whose projectiles process_rocket flies.</summary>
+	bool IsRocket => Weapon.Class == "launcher";
+
+	/// <summary>
+	/// When its fuel catches and when it is spent, in milliseconds: Time_Until_Propelled (0 without) and Time_Until_Prop_Expire,
+	/// which parse_weapon_info makes 1500 when it isn't there (the thermobaric's); 0 for one that isn't a rocket: never spent.
+	/// </summary>
+	(float From, float Until) Fuel => (Number( "time_until_propelled" ), Number( "time_until_prop_expire", IsRocket ? 1500 : 0 ));
+
 	protected override void OnStart()
 	{
 		_spin = new Vector3( Number( "angular_velocity/z" ), -Number( "angular_velocity/x" ), Number( "angular_velocity/y" ) );
 		if ( Velocity.Length > 0.01f && !Weapon.IsThrown ) WorldRotation = Rotation.LookAt( Velocity );
+		_launched = Velocity.Normal;
 	}
+
+	/// <summary>The way it was launched.</summary>
+	Vector3 _launched;
 
 	/// <summary>Holds it to what it is at.</summary>
 	/// <param name="shape">The part of that.</param>
@@ -52,6 +69,7 @@ public sealed class WeaponProjectile : Component
 	{
 		float delta = MathF.Min( Time.Delta, 0.05f );
 		_time += delta;
+		Carry( _time * 1000 );
 		if ( Stuck )
 		{
 			// What it was on is gone: it falls
@@ -65,23 +83,23 @@ public sealed class WeaponProjectile : Component
 			{
 				if ( _on.IsValid() ) WorldTransform = _on.WorldTransform.ToWorld( _from ).WithScale( WorldScale );
 				else if ( _shape is not null ) WorldTransform = _shape.Body.Transform.ToWorld( _from ).WithScale( WorldScale );
+				if ( IsMine ) Watch();
 				return;
 			}
 		}
 
-		float ms = _time * 1000, gravity = Number( "gravity", -9.8f ), drop = Number( "time_until_drop" );
-		if ( Weapon.ProjectileFlag( "rocket flight" ) )
-		{
-			// It falls until its fuel catches and again once that is gone, less at first
-			float lit = Number( "time_until_propelled" ), gone = Number( "time_until_prop_expire" );
-			if ( ms < lit ) gravity = -9.8f;
-			else if ( ms >= gone ) gravity = -9.8f + (ms < drop ? 4.9f * (drop - ms) / (drop - gone) : 0);
-		}
+		float ms = _time * 1000, gravity = Number( "gravity", -9.8f );
 		if ( !Weapon.IsThrown )
 		{
-			float from = Number( "time_until_propelled" ), until = Number( "time_until_prop_expire" );
-			var way = Velocity.Normal;
-			if ( ms >= from && (until <= 0 || ms < until) ) Velocity = way * MathF.Min( MathF.Max( Number( "max_speed" ), Velocity.Length ), Velocity.Length + Number( "acceleration" ) * delta );
+			var (from, until) = Fuel;
+			bool burns = ms >= from && (until <= 0 || ms < until);
+			// A rocket falls before its fuel catches and once it is spent; while it burns only its own Gravity pulls it (none without):
+			// process_rocket adds the fall itself, so its body has no other
+			if ( IsRocket ) gravity = burns ? Number( "gravity" ) : -9.8f;
+			// It pushes the way it was launched, not the way it has dropped to: Guerrilla's acceleration is a fixed vector (set_acceleration)
+			var way = IsRocket ? _launched : Velocity.Normal;
+			float along = Velocity.Dot( way );
+			if ( burns ) Velocity += way * (MathF.Min( MathF.Max( Number( "max_speed" ), along ), along + Number( "acceleration" ) * delta ) - along);
 		}
 		Velocity += Vector3.Up * gravity * delta;
 		Velocity *= MathF.Max( 0, 1 - Number( "linear_damp" ) * delta );
@@ -105,11 +123,53 @@ public sealed class WeaponProjectile : Component
 		float fuse = Number( "fuse_time" );
 		// Guerrilla's lasts as long as it is near; nothing here does, so half a minute ends it
 		if ( fuse > 0 && ms >= fuse || ms > 30000 && !Stuck ) End( null );
+		else if ( IsDisc )
+		{
+			if ( _slowSince < 0 && Velocity.Length < 10 ) _slowSince = _time;
+			if ( _time >= 10 || _slowSince >= 0 && _time - _slowSince >= 5 ) End( null );
+		}
 	}
+
+	GuerrillaEffect _carried;
+	string _carriedName;
+	bool _caught;
+
+	/// <summary>
+	/// The effect it carries (Projectile_Info's Attached_Effect), turned as it is: a rocket's first trail before its fuel catches (Attached_Effect3),
+	/// the effect of it catching (Attached_Effect4) and its trail then (Attached_Effect), and another once its fuel is gone (Attached_Effect2).
+	/// </summary>
+	void Carry( float ms )
+	{
+		string Named( string path ) => Weapon.Values.Text( $"projectile_info/{path}" ) is { Length: > 0 } name ? name : null;
+		var effects = Scene.GetSystem<EffectSystem>();
+		var name = Named( "attached_effect" );
+		// A charge's or mine's light (Attached_Effect2) once it has stuck: "effect should start once attached", the mine's "like the remote charge"
+		if ( Weapon.Class is "thrown_charge" or "thrown_mine" ) name = Stuck ? Named( "attached_effect2" ) : name;
+		else if ( IsRocket )
+		{
+			var (lit, gone) = Fuel;
+			if ( ms < lit ) name = Named( "attached_effect3" ) ?? name;
+			else if ( gone > 0 && ms >= gone ) name = Named( "attached_effect2" );
+			if ( ms >= lit && !_caught )
+			{
+				_caught = true;
+				if ( Named( "attached_effect4" ) is { } catching ) effects?.Run( catching, WorldTransform );
+			}
+		}
+		if ( name != _carriedName )
+		{
+			_carried?.Stop();
+			_carriedName = name;
+			_carried = name is null ? null : effects?.Run( name, WorldTransform, goes: true );
+		}
+		if ( _carried is not null ) _carried.Place = WorldTransform;
+	}
+
+	protected override void OnDestroy() => _carried?.Stop();
 
 	void Hit( SceneTraceResult hit )
 	{
-		if ( Weapon.ProjectileFlag( "detonate on impact" ) )
+		if ( Weapon.ProjectileFlag( "detonate on impact" ) && !IsDisc )
 		{
 			End( hit );
 			return;
@@ -123,9 +183,95 @@ public sealed class WeaponProjectile : Component
 		}
 		float back = Number( "restitution" ), rubs = Number( "friction" );
 		var into = hit.Normal * Velocity.Dot( hit.Normal );
+		float speed = into.Length;
 		Velocity = (Velocity - into) * MathF.Max( 0, 1 - rubs ) - into * MathF.Min( back, 0.9f );
 		WorldPosition += hit.Normal * 0.1f;
+		if ( !IsDisc )
+		{
+			Touched?.Invoke( this, hit );
+			return;
+		}
+		// A disc marks only a hit of more than 2 m/s, with its ricochet sparks (Attached_Effect2) as well
+		if ( speed <= 2 ) return;
+		if ( Weapon.Values.Text( "projectile_info/attached_effect2" ) is { Length: > 0 } sparks ) Scene.GetSystem<EffectSystem>()?.Run( sparks, new Transform( hit.HitPosition, Rotation.LookAt( hit.Normal ) ) );
 		Touched?.Invoke( this, hit );
+	}
+
+	/// <summary>
+	/// The grinder's disc. Guerrilla's impaling_collide lets it bounce and sets off grinder_explosive only with the upgrade_has_grinder_explosive,
+	/// which this game doesn't give; process_grinder takes it away 10 s after it was fired, or 5 s after it slowed below 10 m/s.
+	/// </summary>
+	public bool IsDisc => Weapon.Class == "grinder";
+
+	/// <summary>When a disc slowed below 10 m/s, in seconds of its flight; below 0 not yet.</summary>
+	float _slowSince = -1;
+
+	/// <summary>A proximity mine: Guerrilla's thrown_mine, which projectile::process_mine watches.</summary>
+	bool IsMine => Weapon.Class == "thrown_mine";
+
+	/// <summary>tweak_table's numbers that process_mine reads.</summary>
+	static readonly (string Name, float Otherwise)[] MineTweaks =
+	{
+		("Proxy_mine_activation_delay_ms", 1500), ("Proxy_mine_radius", 3), ("Proxy_mine_detonation_delay_ms", 600),
+		("Proxy_mine_vehicle_radius", 4.5f), ("Proxy_mine_vehicle_detonation_delay_ms", 200), ("Proxy_mine_vehicle_detonation_vel", 15),
+	};
+	static Task<float>[] s_mineTweaks;
+
+	static float MineTweak( int n )
+	{
+		s_mineTweaks ??= MineTweaks.Select( x => PlayerWeapons.Tweak( x.Name, x.Otherwise ) ).ToArray();
+		return s_mineTweaks[n].IsCompletedSuccessfully ? s_mineTweaks[n].Result : MineTweaks[n].Otherwise;
+	}
+
+	/// <summary>"rfg_mine_owner_trips 1" lets his own mines go off for him, to test them: Guerrilla's never do, and nobody else is about yet.</summary>
+	[ConVar( "rfg_mine_owner_trips" )] public static bool OwnerTrips { get; set; }
+
+	/// <summary>When a mine stuck and when it goes off once tripped, in seconds of its flight; below 0 not yet.</summary>
+	float _stuckSince = -1, _goesAt = -1;
+	bool _armed;
+
+	/// <summary>
+	/// A mine's watch, as process_mine keeps it: Proxy_mine_activation_delay_ms after it is down it is armed and plays its Secondary_Sound
+	/// (WEP_PROX_MINE_ARM). Then anyone but its owner within Proxy_mine_radius trips it, or within Proxy_mine_vehicle_radius of the vehicle
+	/// he is in; it plays its Special_Sound (WEP_PROX_MINE_TRIP) and goes off Proxy_mine_detonation_delay_ms later, sooner in a vehicle
+	/// the faster that goes: down to Proxy_mine_vehicle_detonation_delay_ms at Proxy_mine_vehicle_detonation_vel (fl_parameter).
+	/// Guerrilla also spares the player's squad and the dead, and with the smart mines upgrade anyone not unfriendly: none of them are here.
+	/// </summary>
+	void Watch()
+	{
+		if ( _stuckSince < 0 ) _stuckSince = _time;
+		if ( _goesAt >= 0 )
+		{
+			if ( _time >= _goesAt ) End( null );
+			return;
+		}
+		if ( !_armed )
+		{
+			if ( (_time - _stuckSince) * 1000 < MineTweak( 0 ) ) return;
+			_armed = true;
+			Sound( "sounds/secondary_sound" );
+			return;
+		}
+		var people = Scene.GetAllComponents<GuerrillaPlayer>().Select( x => x.GameObject ).ToList();
+		people.AddRange( Scene.GetAllComponents<AlienWalker>().Select( x => x.GameObject ) );
+		foreach ( var person in people )
+		{
+			if ( !OwnerTrips && Owner.IsValid() && person.Root == Owner.Root ) continue;
+			var vehicle = person.GetComponent<VehicleDriver>()?.Vehicle;
+			bool driving = vehicle.IsValid();
+			var at = driving ? vehicle.WorldPosition : person.WorldPosition;
+			if ( at.Distance( WorldPosition ) > MineTweak( driving ? 3 : 1 ) * M ) continue;
+			float wait = MineTweak( 2 );
+			if ( driving ) wait = MathX.Lerp( wait, MineTweak( 4 ), vehicle.Velocity.Length / M / MathF.Max( MineTweak( 5 ), 0.01f ) );
+			_goesAt = _time + wait / 1000;
+			Sound( "sounds/special_sound" );
+			return;
+		}
+	}
+
+	void Sound( string path )
+	{
+		if ( Weapon.Values.Text( path ) is { Length: > 0 } cue ) _ = GuerrillaSounds.Play( cue, WorldPosition );
 	}
 
 	/// <summary>Ends it where it is.</summary>

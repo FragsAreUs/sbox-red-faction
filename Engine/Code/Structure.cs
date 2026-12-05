@@ -162,6 +162,20 @@ public sealed partial class Structure
 		return Cut( 0, at, radius );
 	}
 
+	/// <summary>Cuts out what of a part is within reach, what the ground holds too. Returns those pieces.</summary>
+	public List<int> CutOut( int part, Vector3 at, float radius )
+	{
+		var reached = new List<int>();
+		for ( int n = 0; n < _part.Length; n++ )
+		{
+			if ( _part[n] != part || (File.Pieces[n].Flags & Unbreakable) != 0 || File.Pieces[n].Box.ClosestPoint( at ).Distance( at ) > radius ) continue;
+			_anchored[n] = false;
+			reached.Add( n );
+		}
+		Cut( part, at, radius );
+		return reached;
+	}
+
 	/// <summary>Damage to a piece: its hold on the ground first, then its links by how near they are. Returns whether some of that gave way.</summary>
 	public bool Damage( int n, float damage, Vector3 at )
 	{

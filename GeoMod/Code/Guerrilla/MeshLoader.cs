@@ -35,10 +35,10 @@ public class MeshLoader : CharacterLoader
 		if ( _bends ) return base.Load();
 		var file = new CharacterFile( Host.ReadFile( _file ), Host.ReadFile( _file.Replace( "mesh_pc", "" ).Replace( ".c", ".g" ) + "mesh_pc" ), null );
 		var builder = Model.Builder.WithName( Path );
-		// No bones: s&box draws nothing of a model whose only bone never moves
+		// No bones: s&box draws nothing of a model whose only bone never moves; and no bones in its vertices, which the editor's thumbnails draw nothing of
 		foreach ( var shown in file.Parts )
 			foreach ( var part in file.Submeshes[shown.Submesh] )
-				AddPart( builder, _file, file, part );
+				AddPart( builder, _file, file, part, bare: true );
 		return builder.Create();
 	}
 }

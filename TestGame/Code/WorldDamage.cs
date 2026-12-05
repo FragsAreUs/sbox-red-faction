@@ -34,6 +34,17 @@ public static class WorldDamage
 		}
 	}
 
+	/// <summary>One that takes away all within reach, what the ground holds too: "nano dissolve", the nano rifle's.</summary>
+	public static void Dissolve( WorldStreamer world, Vector3 at, float radius )
+	{
+		if ( radius <= 0 ) return;
+		foreach ( var (building, parts) in world.BuildingsNear( at, radius * M ) )
+		{
+			foreach ( int part in parts ) building.Dissolve( part, building.ToPart( part, at ), radius * M );
+			building.Settle();
+		}
+	}
+
 	/// <summary>An explosion's push on what lies about, and what else it sets off.</summary>
 	public static void Push( Scene scene, Vector3 at, Explosions.Kind kind, GameObject owner )
 	{

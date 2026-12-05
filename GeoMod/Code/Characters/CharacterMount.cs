@@ -184,6 +184,9 @@ public abstract class CharacterMount : GeoModMount
 	/// <summary>One of the textures in texture files, or null.</summary>
 	public Texture TextureFromPacks( string name ) => AllPacked().TryGetValue( name, out var texture ) ? texture.Make( name, _made ) : null;
 
+	/// <summary>How many tiles across and down one of the textures in texture files is (an effect's flip book), or (1, 1).</summary>
+	public (int Across, int Down) TilesOf( string name ) => AllPacked().TryGetValue( name, out var texture ) ? (texture.Entry.Across, texture.Entry.Down) : (1, 1);
+
 	Dictionary<string, PackedTexture> _all;
 
 	/// <summary>The textures in a container's texture files.</summary>

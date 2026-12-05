@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Threading.Tasks;
 
 namespace RfgMountTest;
@@ -41,13 +42,46 @@ public sealed partial class PlayerWeapons
 
 		bool pressed = Input.Pressed( "attack1" ), held = Input.Down( "attack1" );
 		if ( !held ) StopLoop();
+		if ( !held || _spunWith != data ) SpinDown();
+		else if ( _spin is not null ) _spin.Place = Muzzle;
 		if ( !data.IsFirearm )
 		{
 			if ( !pressed ) return;
 			if ( data.IsMelee ) Blow( "primary" );
 			else Throw();
 		}
-		else Pull( pressed, held );
+		else if ( !pressed || !data.ProjectileFlag( "allow mid air detonation" ) || !SetOffInAir( data ) ) Pull( pressed, held );
+	}
+
+	static Task<float> s_airDelay;
+
+	/// <summary>
+	/// Sets off what he fired that may go off in mid-air (a projectile flag, the thermobaric rocket's) when he fires again, once it has flown
+	/// tweak_table's Thermo_mid_air_detonation_delay_ms. Whether one went off.
+	/// </summary>
+	bool SetOffInAir( WeaponData data )
+	{
+		s_airDelay ??= Tweak( "Thermo_mid_air_detonation_delay_ms", 500 );
+		float wait = (s_airDelay.IsCompletedSuccessfully ? s_airDelay.Result : 500) / 1000;
+		bool any = false;
+		foreach ( var one in _thrown.ToArray() )
+		{
+			if ( !one.IsValid() || one.Weapon != data || one.Stuck || one.Age < wait ) continue;
+			one.End( null );
+			any = true;
+		}
+		return any;
+	}
+
+	/// <summary>One of tweak_table.xtbl's numbers, Guerrilla's tunings by name.</summary>
+	internal static async Task<float> Tweak( string name, float otherwise )
+	{
+		var mount = await Sandbox.Mounting.Directory.Mount( Edition.Ident );
+		if ( mount?.GetByPath( $"mount://{Edition.Ident}/tables/tweak_table.xtbl" ) is not { } loader || await loader.GetOrCreate() is not string text ) return otherwise;
+		int at = text.IndexOf( $"<Name>{name}</Name>", StringComparison.OrdinalIgnoreCase );
+		int from = at < 0 ? -1 : text.IndexOf( "<Value>", at, StringComparison.OrdinalIgnoreCase );
+		int to = from < 0 ? -1 : text.IndexOf( "</Value>", from, StringComparison.OrdinalIgnoreCase );
+		return to > from && float.TryParse( text.AsSpan( from + 7, to - from - 7 ), NumberStyles.Float, CultureInfo.InvariantCulture, out float value ) ? value : otherwise;
 	}
 
 	void Play( string cue )
@@ -71,7 +105,8 @@ public sealed partial class PlayerWeapons
 	{
 		var data = Current.Data;
 		if ( !pressed && !(held && data.Trigger != "single") && !_delayed ) return;
-		if ( Equipping || Reloading || Striking || _refire > 0 ) return;
+		// The grinder's spinning up paces it
+		if ( Equipping || Reloading || Striking || _refire > 0 && data.Trigger != "charge" ) return;
 		if ( _player.SprintLeft > 0 )
 		{
 			_delayed = false;
@@ -110,8 +145,46 @@ public sealed partial class PlayerWeapons
 			return;
 		}
 		_delayed = _quickTurn = false;
-		Shoot();
+		if ( data.Trigger != "charge" || SpunUp( data ) ) Shoot();
 	}
+
+	/// <summary>The grinder's spin: how far up it is (1 fires), with what, and its effect.</summary>
+	float _charge;
+	WeaponData _spunWith;
+	GuerrillaEffect _spin;
+
+	/// <summary>
+	/// The grinder's trigger ("charge", weapon::charge_grinder): held, it spins up at 3 a second (a constant of Guerrilla's; 5 with the fast grinder
+	/// upgrade), fires once it is up and spins up again. It starts with Special_Sound and Special_Effect. Whether it fires now.
+	/// </summary>
+	bool SpunUp( WeaponData data )
+	{
+		if ( _spunWith is null )
+		{
+			_spunWith = data;
+			Play( data.Values.Text( "sounds/special_sound" ) );
+			if ( data.Values.Text( "visuals/special_effect" ) is { Length: > 0 } up ) _spin = Scene.GetSystem<EffectSystem>()?.Run( up, Muzzle, goes: true );
+		}
+		_charge += 3 * Time.Delta;
+		if ( _charge < 1 ) return false;
+		_charge = 0;
+		return true;
+	}
+
+	/// <summary>Let go, the grinder spins down: its Secondary_Sound and Secondary_Special_Effect (when Guerrilla plays them is a guess).</summary>
+	void SpinDown()
+	{
+		if ( _spunWith is not { } data ) return;
+		_spunWith = null;
+		_charge = 0;
+		_spin?.Stop();
+		_spin = null;
+		Play( data.Values.Text( "sounds/secondary_sound" ) );
+		if ( data.Values.Text( "visuals/secondary_special_effect" ) is { Length: > 0 } down ) Scene.GetSystem<EffectSystem>()?.Run( down, Muzzle );
+	}
+
+	/// <summary>The gun's muzzle, its forward where he aims.</summary>
+	Transform Muzzle => new( Current is not null && Current.Model.Tag( "muzzle_flash", out var at ) ? at.Position : WorldPosition + Vector3.Up * 1.3f * M, Rotation.LookAt( Ahead.Forward ) );
 
 	/// <summary>He is ready to fire for so long; Guerrilla adds a second and a half.</summary>
 	void SetReady( float seconds ) => _ready = MathF.Max( _ready, seconds + 1.5f );
@@ -136,8 +209,9 @@ public sealed partial class PlayerWeapons
 		var eye = Scene.Camera.WorldPosition;
 		// From beside him on, not from the camera behind
 		var from = eye + ahead * (WorldPosition - eye).WithZ( 0 ).Length;
-		float reach = data.Class is "arc_welder" or "repair" ? 3 : 250;
+		float reach = data.Class is "repair" ? 3 : 250;
 		if ( !Current.Model.Tag( "muzzle_flash", out var muzzle ) ) muzzle = new Transform( from );
+		Flash( data, muzzle.Position, ahead );
 		if ( data.HasProjectile )
 		{
 			var seen = Scene.Trace.Ray( from, from + ahead * reach * M ).IgnoreGameObjectHierarchy( GameObject ).Run();
@@ -150,17 +224,91 @@ public sealed partial class PlayerWeapons
 				Fired?.Invoke( data, muzzle.Position, way );
 			}
 		}
+		else if ( data.Class == "arc_welder" )
+		{
+			Fired?.Invoke( data, muzzle.Position, ahead );
+			Arcs( data, from, ahead, muzzle.Position );
+		}
 		else
 			foreach ( var way in Spread.Ways( data, ahead, _random ) )
 			{
 				Fired?.Invoke( data, muzzle.Position, way );
-				var hit = Scene.Trace.Ray( from, from + way * reach * M ).IgnoreGameObjectHierarchy( GameObject ).UseHitboxes().Run();
-				if ( !hit.Hit ) continue;
-				var shot = new WeaponHit( data, null, hit.HitPosition, hit.Normal, way, hit.GameObject, hit.Shape );
-				Scene.GetSystem<HitEffects>()?.Shot( shot, OnTo( hit ) );
-				ShotHit?.Invoke( shot );
+				Bullet( data, from, way, reach, muzzle.Position );
 			}
 		Spread.Shot( data );
+	}
+
+	/// <summary>
+	/// The arc welder's shot (weapon::process_arc_welder, arc_welder_test): two arcs (three with an upgrade), each to what a ray hits a random way
+	/// within Fire_Cone_Angle about the aim, as far as Range_Max. Its Special_Effect goes along a curve from the muzzle there; its Special_Hit_Effect
+	/// plays there three times in ten, and on a person Secondary_Special_Effect (char_electrocution_a) three in twenty (create_electrocution_effect).
+	/// What is built takes nothing. An arc that hits nothing ends in the air 1 to 3 m out: a guess. People aren't sought out yet: there are none.
+	/// </summary>
+	void Arcs( WeaponData data, Vector3 from, Vector3 ahead, Vector3 muzzle )
+	{
+		float reach = data.Values.Number( "range_max", 10 ), cone = data.Values.Number( "fire_cone_angle", 50 ) / 2;
+		var effects = Scene.GetSystem<EffectSystem>();
+		var aim = Rotation.LookAt( ahead );
+		for ( int n = 0; n < 2; n++ )
+		{
+			var way = (aim * Rotation.FromRoll( _random.Float( 0, 360 ) ) * Rotation.FromYaw( _random.Float( 0, cone ) )).Forward;
+			var hit = Scene.Trace.Ray( from, from + way * reach * M ).IgnoreGameObjectHierarchy( GameObject ).UseHitboxes().Run();
+			var end = hit.Hit ? hit.HitPosition : from + way * _random.Float( 1, 3 ) * M;
+			if ( data.Values.Text( "visuals/special_effect" ) is { Length: > 0 } arc ) effects?.Arc( arc, muzzle, end, _random );
+			if ( !hit.Hit ) continue;
+			bool person = hit.GameObject.IsValid() && hit.GameObject.GetComponentInParent<SkinnedModelRenderer>() is not null;
+			if ( person && _random.Float( 0, 1 ) < 0.15f && data.Values.Text( "visuals/secondary_special_effect" ) is { Length: > 0 } shocked )
+				effects?.Run( shocked, new Transform( hit.HitPosition ) );
+			if ( _random.Float( 0, 1 ) < 0.3f && data.Values.Text( "visuals/special_hit_effect" ) is { Length: > 0 } spark )
+				effects?.Run( spark, new Transform( hit.HitPosition, EffectSystem.Upward( hit.Normal ) ) );
+		}
+	}
+
+	/// <summary>
+	/// A shot that is where it hits at once. Penetrating bullets (the rail driver's) go on through people, what lies about and what is built,
+	/// each struck once, as far as its Range_Max (Armageddon's Penetrating_Bullet reaches that far, its port of Guerrilla's), and stop at the ground.
+	/// </summary>
+	void Bullet( WeaponData data, Vector3 from, Vector3 way, float reach, Vector3 muzzle )
+	{
+		bool through = data.Flag( "penetrating bullets" );
+		if ( through ) reach = data.Values.Number( "range_max", reach );
+		var trace = Scene.Trace.Ray( from, from + way * reach * M ).IgnoreGameObjectHierarchy( GameObject ).UseHitboxes();
+		var hits = through ? trace.RunAll().Where( x => x.Hit ).OrderBy( x => x.Distance ).ToArray() : new[] { trace.Run() };
+		var end = through ? from + way * reach * M : hits[0].EndPosition;
+		var struck = new HashSet<object>();
+		foreach ( var hit in hits )
+		{
+			if ( !hit.Hit ) continue;
+			bool built = World?.PieceOf( hit.Shape ) is not null;
+			object thing = built ? hit.Shape : hit.GameObject.IsValid() ? hit.GameObject : hit.Body;
+			if ( thing is not null && !struck.Add( thing ) ) continue;
+			var shot = new WeaponHit( data, null, hit.HitPosition, hit.Normal, way, hit.GameObject, hit.Shape );
+			Scene.GetSystem<HitEffects>()?.Shot( shot, OnTo( hit ) );
+			ShotHit?.Invoke( shot );
+			// One whose bullets explode where they hit, as the nano rifle's swarm does
+			if ( data.Explosion is { Length: > 0 } explosion )
+			{
+				_ = Scene.GetSystem<Explosions>()?.Explode( explosion, new Transform( hit.HitPosition, EffectSystem.Upward( hit.Normal ) ), GameObject, World?.SurfaceOf( hit ).Material );
+				if ( data.Class == "nano_rifle" ) _ = GuerrillaSounds.Play( SwarmSound( data, hit ), hit.HitPosition );
+			}
+			if ( through && (built || GoesThrough( hit )) ) continue;
+			end = hit.HitPosition;
+			break;
+		}
+		Tracer( data, muzzle, end );
+	}
+
+	/// <summary>
+	/// The nano swarm's sound by what it eats, by their cues' names: Special_Sound (WEP_NANO_RIFLE_CLOUD), on a person Secondary_Sound (_FLESH),
+	/// on a vehicle Upgrade_Sound (_VEHICLE).
+	/// </summary>
+	static string SwarmSound( WeaponData data, SceneTraceResult hit )
+	{
+		var on = hit.GameObject;
+		string cue = !on.IsValid() ? null
+			: on.GetComponentInParent<GuerrillaVehicle>() is not null ? data.Values.Text( "sounds/upgrade_sound" )
+			: on.GetComponentInParent<SkinnedModelRenderer>() is not null ? data.Values.Text( "sounds/secondary_sound" ) : null;
+		return cue ?? data.Values.Text( "sounds/special_sound" );
 	}
 
 	void Launch( WeaponData data, Vector3 from, Vector3 velocity )
@@ -182,11 +330,45 @@ public sealed partial class PlayerWeapons
 		Launched?.Invoke( projectile );
 	}
 
+	int _shots;
+
+	/// <summary>The muzzle smoke last started.</summary>
+	GuerrillaEffect _smoke;
+
+	/// <summary>
+	/// Its muzzle flash and smoke (Muzzle_Flash, Muzzle_Smoke), their forward (Guerrilla's z, which their flames and sparks fly along) along the shot.
+	/// The flash comes with each shot. The smoke is a whisp that goes on rising for seconds, so one is started only once the last has stopped puffing:
+	/// one with each shot of an automatic piles up into a cloud.
+	/// </summary>
+	void Flash( WeaponData data, Vector3 at, Vector3 way )
+	{
+		var effects = Scene.GetSystem<EffectSystem>();
+		var place = new Transform( at, Rotation.LookAt( way ) );
+		if ( data.Values.Text( "visuals/muzzle_flash" ) is { Length: > 0 } flash ) effects?.Run( flash, place );
+		if ( data.Values.Text( "visuals/muzzle_smoke" ) is { Length: > 0 } smoke && _smoke is null or { Over: true } or { Visual.Simulation.Emitting: false } )
+			_smoke = effects?.Run( smoke, place );
+	}
+
+	/// <summary>
+	/// A tracer every Tracer_Frequency shots (none for 0), flying from the muzzle to where the shot ends: its Tracer_Effect, else Guerrilla's own,
+	/// wep_bullet_tracer_a (tracers_create takes it for a weapon that names none). The Enforcer's ("auto-aim curved trail") draws none:
+	/// Guerrilla's create_curved_tracers plays one only for a multiplayer backpack's bullet_tracer.
+	/// </summary>
+	void Tracer( WeaponData data, Vector3 from, Vector3 to )
+	{
+		if ( data.Flag( "auto-aim curved trail" ) ) return;
+		int every = (int)data.Values.Number( "visuals/tracer_frequency", 1 );
+		if ( every <= 0 || _shots++ % every != 0 ) return;
+		var name = data.Values.Text( "visuals/tracer_effect" ) is { Length: > 0 } own ? own : "wep_bullet_tracer_a";
+		Scene.GetSystem<EffectSystem>()?.Fly( name, from, to );
+	}
+
 	/// <summary>What ends with an explosion does.</summary>
 	void Explode( WeaponProjectile one, SceneTraceResult? hit )
 	{
+		if ( one.IsDisc ) return;
 		var normal = hit?.Normal ?? (one.Stuck ? one.WorldRotation.Up : Vector3.Up);
-		var place = new Transform( one.WorldPosition, Rotation.LookAt( normal ) );
+		var place = new Transform( one.WorldPosition, EffectSystem.Upward( normal ) );
 		var on = hit is { } at ? World?.SurfaceOf( at ).Material : one.On;
 		_ = Scene.GetSystem<Explosions>()?.Explode( one.Weapon.Explosion, place, GameObject, on );
 	}

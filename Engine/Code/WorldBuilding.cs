@@ -121,6 +121,8 @@ public sealed partial class WorldBuilding
 	/// <summary>Those still drawn out of sight, and until when: once their meshes are made they are only switched on again when they are used.</summary>
 	readonly List<(SceneObject Drawn, float Until)> _warming = new();
 	readonly List<(int Part, int Was)> _waiting = new();
+	/// <summary>Pieces a swarm took: once loose they are gone, they don't fall.</summary>
+	readonly HashSet<int> _dissolving = new();
 	bool _making, _removed;
 	public bool Prepared { get; private set; }
 
@@ -158,6 +160,13 @@ public sealed partial class WorldBuilding
 			}
 		return list;
 	}
+
+	/// <summary>
+	/// What of a part is within reach comes away, what the ground holds too, and is gone as it comes loose instead of falling:
+	/// Guerrilla's nano rifle's swarm (its explosion's "nano dissolve"). Settle after.
+	/// </summary>
+	/// <param name="at">Where, in the part's space.</param>
+	public void Dissolve( int part, Vector3 at, float radius ) => _dissolving.UnionWith( Structure.CutOut( part, at, radius ) );
 
 	/// <summary>One that was broken before is drawn so again, with what lay round it.</summary>
 	public async Task Restore()
@@ -421,6 +430,17 @@ public sealed partial class WorldBuilding
 			var off = pieces.ToHashSet();
 			from.Pieces.RemoveAll( off.Contains );
 			Weigh( from );
+		}
+		if ( pieces.All( _dissolving.Contains ) )
+		{
+			foreach ( int n in pieces )
+			{
+				_dissolving.Remove( n );
+				Structure.TakePush( new[] { n } );
+				if ( _pieces.Remove( n, out var drawn ) ) drawn.Delete();
+			}
+			Structure.Remove( part );
+			return;
 		}
 		if ( pieces.All( Structure.IsGlass ) )
 		{

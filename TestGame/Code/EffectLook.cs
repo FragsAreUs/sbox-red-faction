@@ -1,0 +1,136 @@
+using System.Threading.Tasks;
+using GeoMod.Effects;
+
+namespace RfgMountTest;
+
+/// <summary>
+/// What one of Guerrilla's effects looks like: it as Armageddon's effect file (the mount's effects/&lt;name&gt;.effect, which
+/// <see cref="EffectSimulation"/> plays), and each emitter's colour texture with its flip book's tiles (effects/&lt;name&gt;.tiles). An effect's
+/// visual is a name in vfx.xtbl, whose Filename is the file (wep_edf_rifle_flash_a is wep_edf_rifle_muzzle_flash_a.effectx).
+/// </summary>
+public sealed class EffectLook
+{
+	/// <summary>The sampler every particle shader takes its colours from.</summary>
+	const uint ColourSampler = 0x79A00DFF;
+
+	/// <summary>An emitter's texture and how many tiles across and down it is.</summary>
+	public sealed record Sprite( Texture Texture, int Across, int Down );
+
+	sealed record Parts( byte[] Bytes, string[] Lines, EffectSummary Summary );
+
+	public string Name { get; }
+	public byte[] Bytes { get; }
+	/// <summary>By emitter: null for one whose texture can't be read.</summary>
+	public Sprite[] Sprites { get; }
+	/// <summary>By emitter: whether it isn't drawn. A distortion bends what is behind it, which isn't done yet.</summary>
+	public bool[] Hidden { get; }
+
+	/// <summary>Whether an emitter isn't drawn.</summary>
+	public bool IsHidden( int emitter ) => Hidden is { } hidden && emitter < hidden.Length && hidden[emitter];
+
+	EffectLook( string name, byte[] bytes, Sprite[] sprites, bool[] hidden )
+	{
+		Name = name;
+		Bytes = bytes;
+		Sprites = sprites;
+		Hidden = hidden;
+	}
+
+	static readonly Dictionary<string, Task<EffectLook>> s_looks = new();
+	static readonly Dictionary<string, Texture> s_textures = new();
+	static Task<Dictionary<string, string>> s_files;
+	static string s_edition;
+
+	/// <summary>Reads them all again when next asked for: what was read is kept by the editor between plays, and through code reloads.</summary>
+	public static void Forget()
+	{
+		s_looks.Clear();
+		s_textures.Clear();
+		s_files = null;
+	}
+
+	/// <summary>An effect's look, read once; null if it has none that can be read.</summary>
+	/// <param name="name">An effect's visual: its name in vfx.xtbl.</param>
+	public static Task<EffectLook> Of( string name )
+	{
+		if ( s_edition != Edition.Ident )
+		{
+			s_edition = Edition.Ident;
+			s_looks.Clear();
+			s_textures.Clear();
+			s_files = null;
+		}
+		name = name.ToLowerInvariant();
+		if ( !s_looks.TryGetValue( name, out var look ) ) s_looks[name] = look = Read( name );
+		return look;
+	}
+
+	/// <summary>vfx.xtbl: each visual's file, by its name (both lower case, the file without its .effectx).</summary>
+	static async Task<Dictionary<string, string>> Files()
+	{
+		var files = new Dictionary<string, string>();
+		var mount = await Sandbox.Mounting.Directory.Mount( Edition.Ident );
+		if ( mount?.GetByPath( $"mount://{Edition.Ident}/tables/vfx.xtbl" ) is not { } loader ) return files;
+		var text = await GameTask.RunInThreadAsync( async () => await loader.GetOrCreate() as string );
+		await GameTask.MainThread();
+		if ( text is null ) return files;
+		static string Inside( string entry, string tag )
+		{
+			int from = entry.IndexOf( $"<{tag}>", StringComparison.OrdinalIgnoreCase ), to = entry.IndexOf( $"</{tag}>", StringComparison.OrdinalIgnoreCase );
+			return from < 0 || to < from ? null : entry.Substring( from + tag.Length + 2, to - from - tag.Length - 2 ).Trim().ToLowerInvariant();
+		}
+		foreach ( var entry in text.Split( "<Effect>" ) )
+		{
+			if ( Inside( entry, "Name" ) is not { Length: > 0 } visual || Inside( entry, "Filename" ) is not { Length: > 0 } file ) continue;
+			files.TryAdd( visual, file.EndsWith( ".effectx" ) ? file[..^8] : file );
+		}
+		return files;
+	}
+
+	static async Task<EffectLook> Read( string visual )
+	{
+		var mount = await Sandbox.Mounting.Directory.Mount( Edition.Ident );
+		var name = (await (s_files ??= Files())).TryGetValue( visual, out var file ) ? file : visual;
+		var path = $"mount://{Edition.Ident}/effects/{name}";
+		if ( mount?.GetByPath( path + ".effect" ) is not { } effect || mount.GetByPath( path + ".tiles" ) is not { } tiles ) return null;
+		var parts = await GameTask.RunInThreadAsync( async () =>
+		{
+			if ( await effect.GetOrCreate() is not byte[] bytes || await tiles.GetOrCreate() is not string lines ) return null;
+			try
+			{
+				return new Parts( bytes, lines.Split( '\n', StringSplitOptions.RemoveEmptyEntries ), EffectSummary.Read( bytes ) );
+			}
+			catch ( Exception e ) when ( e is InvalidDataException or NotSupportedException or IndexOutOfRangeException or ArgumentException )
+			{
+				Log.Warning( $"effect {name}: {e.Message}" );
+				return null;
+			}
+		} );
+		await GameTask.MainThread();
+		if ( parts is null ) return null;
+
+		var sprites = new Sprite[parts.Summary.Emitters.Count];
+		var hidden = new bool[sprites.Length];
+		for ( int n = 0; n < sprites.Length; n++ )
+		{
+			hidden[n] = parts.Summary.Emitters[n].Material?.Distorts == true;
+			var textures = parts.Summary.Emitters[n].Material?.Textures;
+			if ( textures is not { Count: > 0 } ) continue;
+			int bitmap = textures.FirstOrDefault( x => x.Sampler == ColourSampler, textures[0] ).Bitmap;
+			if ( bitmap < 0 || bitmap >= parts.Lines.Length ) continue;
+			var line = parts.Lines[bitmap].Split( '\t' );
+			if ( line.Length < 3 || Load( mount, line[0] ) is not { } texture ) continue;
+			sprites[n] = new Sprite( texture, Math.Max( 1, int.Parse( line[1] ) ), Math.Max( 1, int.Parse( line[2] ) ) );
+		}
+		return new EffectLook( name, parts.Bytes, sprites, hidden );
+	}
+
+	/// <summary>A texture by its name, or null.</summary>
+	static Texture Load( Sandbox.Mounting.BaseGameMount mount, string name )
+	{
+		if ( s_textures.TryGetValue( name, out var known ) ) return known;
+		var path = $"mount://{Edition.Ident}/textures/{name}.vtex";
+		var texture = mount.GetByPath( path ) is null ? null : Texture.Load( path, false );
+		return s_textures[name] = texture is { IsValid: true } ? texture : null;
+	}
+}

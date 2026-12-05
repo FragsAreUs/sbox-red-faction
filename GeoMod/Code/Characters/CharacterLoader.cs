@@ -1,4 +1,5 @@
 using GeoMod.Formats;
+using GeoMod.Guerrilla;
 using System.Text.RegularExpressions;
 using Quat = System.Numerics.Quaternion;
 using Vec3 = System.Numerics.Vector3;
@@ -298,7 +299,8 @@ public class CharacterLoader : ResourceLoader<CharacterMount>
 	}
 
 	/// <param name="textures">The file whose container has its textures.</param>
-	protected void AddPart( ModelBuilder builder, string textures, CharacterFile file, CharacterFile.Part part, Worn worn = null )
+	/// <param name="bare">The model has no bones: its vertices carry none either, as a skinned vertex without bones to move it is drawn nowhere.</param>
+	protected void AddPart( ModelBuilder builder, string textures, CharacterFile file, CharacterFile.Part part, Worn worn = null, bool bare = false )
 	{
 		var from = part.Material < file.Materials.Count ? file.Materials[part.Material] : new GameMaterial();
 		if ( part.Triangles.Count == 0 || from.Texture( "Diffuse_Map" )?.StartsWith( "ch_com_gore", StringComparison.OrdinalIgnoreCase ) == true ) return;
@@ -329,7 +331,10 @@ public class CharacterLoader : ResourceLoader<CharacterMount>
 			indices.Add( to );
 		}
 		var mesh = new Mesh( Host.CharacterMaterial( textures, from ) );
-		mesh.CreateVertexBuffer<CharacterVertex>( vertices.Count, vertices );
+		if ( bare )
+			mesh.CreateVertexBuffer<SurfaceVertex>( vertices.Count, vertices.Select( x => new SurfaceVertex { Position = x.Position, Normal = x.Normal, Tangent = x.Tangent, Uv0 = x.Uv0 } ).ToList() );
+		else
+			mesh.CreateVertexBuffer<CharacterVertex>( vertices.Count, vertices );
 		mesh.CreateIndexBuffer( indices.Count, indices );
 		mesh.Bounds = BBox.FromPoints( vertices.Select( x => x.Position ) );
 		builder.AddMesh( mesh );

@@ -2,7 +2,7 @@ using System.Threading.Tasks;
 
 namespace RfgMountTest;
 
-/// <summary>One of Guerrilla's effects that runs. What it looks like isn't there yet: so far it is only heard.</summary>
+/// <summary>One of Guerrilla's effects that runs: heard, and seen where it is started to be (its particles; not yet its meshes, lights or coronas).</summary>
 public sealed class GuerrillaEffect
 {
 	const float M = 39.37f;
@@ -17,6 +17,8 @@ public sealed class GuerrillaEffect
 	/// <summary>The sound it goes on making; null if it makes none or only one that ends.</summary>
 	public GuerrillaSounds.Cue Cue { get; private set; }
 	public GuerrillaSound Sound { get; private set; }
+	/// <summary>Its particles, once read; null while they aren't, or if it isn't seen.</summary>
+	public EffectVisual Visual { get; private set; }
 	/// <summary>How far its sound is from being heard in full where the listener is, in metres.</summary>
 	public float Away => Place.Position.Distance( SoundSystem.Ear ) / M;
 
@@ -27,13 +29,25 @@ public sealed class GuerrillaEffect
 	/// <summary>Starts one.</summary>
 	/// <param name="goes">Whether it goes on until it is stopped.</param>
 	/// <param name="volume">How loud, times what its sound says.</param>
-	public GuerrillaEffect( EffectLists.Kind kind, Transform place, bool goes, float volume = 1 )
+	/// <param name="seen">Whether its particles are drawn, its up (Guerrilla's y) the place's up.</param>
+	public GuerrillaEffect( EffectLists.Kind kind, Transform place, bool goes, float volume = 1, bool seen = false )
 	{
 		_volume = volume;
 		Kind = kind;
 		Place = place;
 		Goes = goes;
+		_seen = seen && Kind.Visual != "";
 		_ = Begin();
+		if ( _seen ) _ = Show();
+	}
+
+	readonly bool _seen;
+
+	async Task Show()
+	{
+		var look = await EffectLook.Of( Kind.Visual );
+		if ( look is null || Over ) return;
+		Visual = Game.ActiveScene?.GetSystem<EffectDrawer>()?.Start( look, Place, Goes );
 	}
 
 	async Task Begin()
@@ -50,13 +64,17 @@ public sealed class GuerrillaEffect
 			if ( Over ) _loop?.Stop();
 		}
 		// One that only makes a sound that ends is over with it
-		if ( Cue is null && _loop is null && Kind.Visual == "" && !Goes ) Over = true;
+		if ( Cue is null && _loop is null && !_seen && !Goes ) Over = true;
 	}
 
 	/// <summary>Keeps its sound where it is.</summary>
 	public void Update()
 	{
 		if ( Sound is not null && Kind.SoundFollows ) Sound.Place = Place.Position;
+		if ( Visual is null ) return;
+		Visual.Place = Place;
+		// One that ends is over once it is no longer seen and heard
+		if ( !Goes && Visual.Over && Cue is null && _loop is null && Sound is null or { Over: true } ) Over = true;
 	}
 
 	/// <summary>Whether the sound it goes on making is to be heard now.</summary>
@@ -88,5 +106,6 @@ public sealed class GuerrillaEffect
 		Over = true;
 		if ( Cue is not null || Kind.SoundEnds ) Sound?.Stop( Fade );
 		_loop?.Stop();
+		Visual?.Stop();
 	}
 }
