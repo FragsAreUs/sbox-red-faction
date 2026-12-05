@@ -39,7 +39,8 @@ public sealed class GroundMesh
 		_corner = new Vec3( size, 0, 0 );
 	}
 
-	public void Add( List<int> triangles, Vec3[] positions, Vec3[] normals, Func<int, float> shown = null, Func<int, (Vec3 Tangent, Vector2 Uv)> road = null )
+	/// <param name="place">Where on the zone's maps, 0 to 1, when not where the position is.</param>
+	public void Add( List<int> triangles, Vec3[] positions, Vec3[] normals, Func<int, float> shown = null, Func<int, (Vec3 Tangent, Vector2 Uv)> road = null, Func<int, Vector2> place = null )
 	{
 		var numbers = new Dictionary<int, int>();
 		foreach ( int from in triangles )
@@ -56,7 +57,7 @@ public sealed class GroundMesh
 					Position = Units.Point( at - _corner ),
 					Normal = normal,
 					Tangent = new Vector4( along.x, along.y, along.z, -1 ),
-					Place = new Vector2( at.X, at.Z ) / _size,
+					Place = place?.Invoke( from ) ?? new Vector2( at.X, at.Z ) / _size,
 					Road = uv,
 					HeightShown = new Vector2( at.Y, shown is null ? 0 : shown( from ) ),
 				} );

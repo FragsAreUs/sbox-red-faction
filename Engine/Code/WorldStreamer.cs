@@ -80,6 +80,8 @@ public sealed class WorldStreamer : Component
 	readonly Dictionary<string, SceneObject> _far = new();
 	/// <summary>The zones' landmarks (8, the tallest things seen from afar), shown and hidden with their zone's far ground.</summary>
 	readonly Dictionary<string, SceneObject> _landmarks = new();
+	/// <summary>Guerrilla draws its landmarks only from its far clip less 20 m out (455 m), behind all else: never close by.</summary>
+	const float LandmarksFrom = 455;
 	List<(string Name, Vector3 Corner)> _map;
 	BaseGameMount _mount;
 	int _reading;
@@ -313,7 +315,7 @@ public sealed class WorldStreamer : Component
 			if ( _far.TryGetValue( name, out var far ) )
 			{
 				if ( far is not null ) far.RenderingEnabled = !hidden;
-				if ( _landmarks.GetValueOrDefault( name ) is { } landmark ) landmark.RenderingEnabled = !hidden;
+				if ( _landmarks.GetValueOrDefault( name ) is { } landmark ) landmark.RenderingEnabled = !hidden && FarFrom( landmark.Bounds, at, LandmarksFrom );
 				continue;
 			}
 			if ( hidden || watch.Elapsed.TotalMilliseconds > Budget || !BuiltAhead( $"mount://{Edition.Ident}/zones/{name}.vmdl", name ) ) continue;
@@ -322,9 +324,16 @@ public sealed class WorldStreamer : Component
 				var model = Model.Load( $"mount://{Edition.Ident}/zones/{name}.vmdl" );
 				_far[name] = model is null || model.IsError ? null : new SceneObject( Scene.SceneWorld, model, new Transform( corner ) );
 				if ( _mount.GetByPath( $"mount://{Edition.Ident}/landmarks/{name}.vmdl" ) is not null && Model.Load( $"mount://{Edition.Ident}/landmarks/{name}.vmdl" ) is { IsError: false } landmark )
-					_landmarks[name] = new SceneObject( Scene.SceneWorld, landmark, new Transform( corner ) );
+					_landmarks[name] = new SceneObject( Scene.SceneWorld, landmark, new Transform( corner ) ) { RenderingEnabled = false };
 			} );
 		}
+	}
+
+	/// <summary>Whether all of a box is more than so many metres from a place.</summary>
+	static bool FarFrom( BBox box, Vector3 at, float metres )
+	{
+		var nearest = new Vector3( at.x.Clamp( box.Mins.x, box.Maxs.x ), at.y.Clamp( box.Mins.y, box.Maxs.y ), at.z.Clamp( box.Mins.z, box.Maxs.z ) );
+		return nearest.Distance( at ) > metres * 39.37f;
 	}
 
 	bool DrawThings( Zone zone, Stopwatch watch )
