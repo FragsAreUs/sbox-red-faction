@@ -26,6 +26,22 @@ public sealed class GuerrillaVehicle : Component, Component.ICollisionListener
 	VehicleTracks _tracks;
 	float _friction = -1;
 	bool _inertia, _stood;
+	/// <summary>How fast it went and turned before the last step, which is how it came at what it hit.</summary>
+	Vector3 _velocity, _spin;
+	/// <summary>What explosions did to it since the last step, by Guerrilla's axes: kilogram metres a second at its centre of mass, kilogram metres² a second about it.</summary>
+	Vec3 _blasted, _turned;
+	/// <summary>How fast it goes and turns after it broke what it hit, from the next step.</summary>
+	(Vector3 Velocity, Vector3 Spin)? _keeps;
+	/// <summary>What of a crash's energy a prop takes as damage: tweak_table.xtbl's Collision_damage_multiplier (havok_collision_calculate_damage, 0x80F570).</summary>
+	const float CrashDamage = 0.0004f;
+	/// <summary>When it last hit each piece of what is built.</summary>
+	readonly Dictionary<(WorldBuilding, int), float> _rammed = new();
+
+	/// <summary>
+	/// Hits of what is built are taken once each tenth of a second, and from so much energy (rfg_dyn_add_pre_collide_contact, Re-Mars-tered 0x72DDB0;
+	/// the least is read in Armageddon's exe, 0x10FDB74, whose steps are Guerrilla's).
+	/// </summary>
+	const float RamsEvery = 0.1f, RamsFrom = 100;
 
 	/// <summary>Whether he who drives aims its other turrets as well, for testing.</summary>
 	[ConVar( "rfg_vehicle_gunner" )]
@@ -137,6 +153,26 @@ public sealed class GuerrillaVehicle : Component, Component.ICollisionListener
 	/// <summary>How fast it goes, in s&amp;box's units a second.</summary>
 	public Vector3 Velocity => _body.IsValid() ? _body.Velocity : Vector3.Zero;
 
+	/// <summary>The nearest place on its box, which turns with it; null while it isn't loaded.</summary>
+	public Vector3? NearestOnBox( Vector3 from )
+	{
+		if ( !_renderer.IsValid() || _renderer.Model is not { } model ) return null;
+		return WorldTransform.PointToWorld( model.Bounds.ClosestPoint( WorldTransform.PointToLocal( from ) ) );
+	}
+
+	/// <summary>The middle of its box.</summary>
+	public Vector3 Middle => _renderer.IsValid() && _renderer.Model is { } model ? WorldTransform.PointToWorld( model.Bounds.Center ) : WorldPosition;
+
+	/// <summary>
+	/// An explosion pushes it at its centre of mass and turns it, in kilogram metres a second and kilogram metres² a second (vehicle_process_explosion_hit,
+	/// Re-Mars-tered 0xBC2AD0: Havok's linear and angular impulses).
+	/// </summary>
+	public void Blast( Vector3 impulse, Vector3 turn )
+	{
+		_blasted += VehicleShape.ToGame( impulse ) * M;
+		_turned += VehicleShape.SpinToGame( turn );
+	}
+
 	/// <summary>A place on it in the world.</summary>
 	public Transform At( VehicleShape.Tag tag ) => WorldTransform.ToWorld( Bones.Place( tag ) );
 
@@ -201,10 +237,21 @@ public sealed class GuerrillaVehicle : Component, Component.ICollisionListener
 		Dynamics.Forward = VehicleShape.ToGame( turn.Forward ) * M;
 		Dynamics.Velocity = VehicleShape.ToGame( _body.Velocity );
 		Dynamics.Spin = VehicleShape.SpinToGame( _body.AngularVelocity );
+		if ( _keeps is { } keeps )
+		{
+			Dynamics.Velocity = VehicleShape.ToGame( keeps.Velocity );
+			Dynamics.Spin = VehicleShape.SpinToGame( keeps.Spin );
+			_keeps = null;
+		}
+		if ( _blasted != Vec3.Zero || _turned != Vec3.Zero )
+		{
+			Dynamics.Blast( _blasted, _turned );
+			_blasted = _turned = Vec3.Zero;
+		}
 		if ( Dynamics.CanDrive ) Dynamics.Step( Time.Delta, Cast );
 		else Dynamics.Velocity -= Vec3.UnitY * VehicleDynamics.Gravity * Time.Delta;
-		_body.Velocity = VehicleShape.FromGame( Dynamics.Velocity );
-		_body.AngularVelocity = VehicleShape.SpinFromGame( Dynamics.Spin );
+		_body.Velocity = _velocity = VehicleShape.FromGame( Dynamics.Velocity );
+		_body.AngularVelocity = _spin = VehicleShape.SpinFromGame( Dynamics.Spin );
 
 		float friction = 0.03f * Dynamics.BodyFriction;
 		if ( friction != _friction ) _collider.Friction = _friction = friction;
@@ -257,6 +304,46 @@ public sealed class GuerrillaVehicle : Component, Component.ICollisionListener
 		var speed = contact.Speed / M;
 		float along = (speed - contact.Normal * speed.Dot( contact.Normal )).Length;
 		Touched?.Invoke( contact.Point, into, along );
+		Ram( collision );
+	}
+
+	/// <summary>
+	/// What is built that it hits takes the energy of the hit: half its mass times its speed squared, times its Energy_Scale
+	/// (rfg_dyn_compute_point_collision_energy, Re-Mars-tered 0x71C470; what stands has no speed of its own). Loose parts take theirs from their own hits.
+	/// A prop held fixed takes that, without Energy_Scale, times CrashDamage. Guerrilla breaks a piece before the contact is solved
+	/// (rfg_dyn_add_pre_collide_contact, 0x72DDB0), so the vehicle meets it loose, and it drops the contact with a prop it knocks loose: s&amp;box has solved
+	/// the contact by now, so (ours) the vehicle gets back how it went before, less what the piece that came off took of it along the hit.
+	/// </summary>
+	void Ram( Collision collision )
+	{
+		if ( Dynamics is null || !_body.IsValid() || Scene.GetAllComponents<WorldStreamer>().FirstOrDefault() is not { } world ) return;
+		if ( world.PieceOf( collision.Other.Shape ) is not { } held || collision.Other.Body is { BodyType: PhysicsBodyType.Dynamic } ) return;
+		var place = collision.Contact.Point;
+		var speed = (_velocity + Vector3.Cross( _spin, place - _body.PhysicsBody.MassCenter )) / M;
+		float energy = Dynamics.Mass * speed.LengthSquared / 2;
+		var key = (held.Building, held.Piece);
+		if ( _rammed.TryGetValue( key, out float at ) && Time.Now - at < RamsEvery && Time.Now >= at ) return;
+		if ( _rammed.Count > 200 ) _rammed.Clear();
+		if ( held.Building.Thing.Prop is not null )
+		{
+			if ( energy * CrashDamage < 1 ) return;
+			_rammed[key] = Time.Now;
+			bool through = PropDamage.Rammed( world, collision.Other.Shape, energy * CrashDamage, Driver.IsValid() ? Driver.GameObject : null ) == true;
+			if ( PlayerWeapons.Tells ) Log.Info( $"{Data.Name} hit {held.Building.Kind} at {speed.Length:0.0} m/s: damage {energy * CrashDamage:0}{(through ? ", goes through" : "")}" );
+			if ( through ) _keeps = (_velocity, _spin);
+			return;
+		}
+		energy *= Data.Values.Number( "energy_scale", 1 );
+		if ( energy < RamsFrom ) return;
+		_rammed[key] = Time.Now;
+		float off = held.Building.Struck( held.Piece, place, energy, speed.Normal );
+		if ( PlayerWeapons.Tells ) Log.Info( $"{Data.Name} hit {held.Building.Kind} piece {held.Piece} at {speed.Length:0.0} m/s: {energy:0}{(off > 0 ? $", {off:0} kg came off" : "")}" );
+		if ( off <= 0 ) return;
+		// It shares what it had along the hit with what came off, as if five times as heavy from 10 mph on (havok_collide_vehicle_mover_mass_changer,
+		// Re-Mars-tered 0x81B000: the vehicle's inverse mass times 0.2 against a mover that isn't fixed, from 4.4704 m/s at 0x12F8EDC)
+		var normal = collision.Contact.Normal.Normal;
+		float heavy = _velocity.Length / M >= 4.4704f ? 5 : 1;
+		_keeps = (_velocity - normal * _velocity.Dot( normal ) * (off / (Dynamics.Mass * heavy + off)), _spin);
 	}
 }
 

@@ -26,6 +26,7 @@ public static class GuerrillaEdition
 		GuerrillaSounds.Forget();
 		EffectLists.Forget();
 		Explosions.Forget();
+		PropDamage.Forget();
 		HitEffectLists.Forget();
 
 		var scene = Game.ActiveScene;

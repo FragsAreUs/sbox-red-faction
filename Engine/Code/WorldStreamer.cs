@@ -68,6 +68,8 @@ public sealed class WorldStreamer : Component
 		public readonly Dictionary<int, PhysicsBody> Solid = new();
 		public readonly Dictionary<int, WorldBuilding> Buildings = new();
 		public readonly HashSet<int> Reading = new();
+		/// <summary>Props that were fixed and were knocked loose; things that are gone. Both while the zone is loaded.</summary>
+		public readonly HashSet<int> Freed = new(), Gone = new();
 		/// <summary>The loose props that aren't where the file has them, and where they are.</summary>
 		public readonly Dictionary<int, Transform> Moved = new();
 
@@ -414,7 +416,7 @@ public sealed class WorldStreamer : Component
 		for ( int n = 0; n < zone.Data.Things.Count; n++ )
 		{
 			var thing = zone.Data.Things[n];
-			if ( zone.Solid.ContainsKey( n ) || zone.Reading.Contains( n ) || thing.Prop is { Loose: true } || thing.Place.Position.Distance( at ) > near ) continue;
+			if ( zone.Solid.ContainsKey( n ) || zone.Reading.Contains( n ) || thing.Prop is { Loose: true } || zone.Freed.Contains( n ) || zone.Gone.Contains( n ) || thing.Place.Position.Distance( at ) > near ) continue;
 			// Rocks, and buildings drawn whole, are solid as their model is
 			if ( thing.Rock || WholeBuildings )
 			{
@@ -459,7 +461,7 @@ public sealed class WorldStreamer : Component
 		for ( int n = 0; n < zone.Data.Things.Count; n++ )
 		{
 			var thing = zone.Data.Things[n];
-			if ( thing.Prop is not { Loose: true } || zone.Loose.ContainsKey( n ) || !zone.Drawn.TryGetValue( n, out var drawn ) ) continue;
+			if ( thing.Prop is null || !thing.Prop.Loose && !zone.Freed.Contains( n ) || zone.Gone.Contains( n ) || zone.Loose.ContainsKey( n ) || !zone.Drawn.TryGetValue( n, out var drawn ) ) continue;
 			var place = zone.PlaceOf( n );
 			if ( place.Position.Distance( at ) > near || drawn.Model.Physics is not { } physics || physics.Parts.Count == 0 || !Settled( place.Position ) ) continue;
 			int index = n;
@@ -538,6 +540,7 @@ public sealed class WorldStreamer : Component
 			Crowded = () => Crowded,
 			Lying = LooseIn,
 			Kind = thing.Kind,
+			Thing = thing,
 			Breaks = () =>
 			{
 				_structures[(zone.Name, index)] = structure;
@@ -570,6 +573,55 @@ public sealed class WorldStreamer : Component
 	readonly Dictionary<(string, int), Structure> _structures = new();
 
 	bool IsBroken( Zone zone, int index ) => _structures.ContainsKey( (zone.Name, index) );
+
+	/// <summary>A prop held fixed is knocked loose (Guerrilla's dislodging): it is a loose prop from now on, once it is near. Nothing if it is in parts.</summary>
+	public void Loosen( WorldBuilding building )
+	{
+		if ( building.Broken || building.Thing.Prop is null || Holding( building ) is not { } held ) return;
+		var (zone, index) = held;
+		zone.Freed.Add( index );
+		zone.Buildings.Remove( index );
+		zone.Solid.Remove( index );
+		building.Remove();
+	}
+
+	/// <summary>A building or a prop held fixed goes from the world while its zone is loaded.</summary>
+	public void Take( WorldBuilding building )
+	{
+		if ( Holding( building ) is not { } held ) return;
+		var (zone, index) = held;
+		zone.Gone.Add( index );
+		zone.Buildings.Remove( index );
+		zone.Solid.Remove( index );
+		building.Remove();
+		if ( zone.Drawn.Remove( index, out var whole ) ) whole.Delete();
+	}
+
+	/// <summary>A loose prop goes from the world while its zone is loaded.</summary>
+	public void Take( GameObject prop )
+	{
+		foreach ( var zone in _zones.Values )
+		{
+			foreach ( var (index, loose) in zone.Loose )
+			{
+				if ( loose != prop ) continue;
+				zone.Gone.Add( index );
+				zone.Loose.Remove( index );
+				if ( zone.Drawn.Remove( index, out var whole ) ) whole.Delete();
+				prop.Destroy();
+				return;
+			}
+		}
+		prop.Destroy();
+	}
+
+	(Zone Zone, int Index)? Holding( WorldBuilding building )
+	{
+		foreach ( var zone in _zones.Values )
+			foreach ( var (index, its) in zone.Buildings )
+				if ( its == building ) return (zone, index);
+		return null;
+	}
 
 	/// <summary>Whether a box in the world reaches the ground.</summary>
 	bool OnGround( BBox box )

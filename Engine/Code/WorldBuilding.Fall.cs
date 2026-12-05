@@ -271,6 +271,22 @@ public sealed partial class WorldBuilding
 		if ( Structure.Damage( piece, damage, at ) && chunk is null && way is { } goes ) Structure.Knock( piece, damage, Place.NormalToLocal( goes ) );
 	}
 
+	/// <summary>
+	/// Something that isn't of a building, as a vehicle, hit a piece that stands with so much energy, in kilogram metres² a second²: the piece takes it as
+	/// damage, as Guerrilla's object-collision step has it (rfg_dyn_apply_single_object_collision, Re-Mars-tered 0x739DF0, times the level object's
+	/// Damage_Scalar, which is 1 unless it says otherwise; that isn't read here).
+	/// </summary>
+	/// <param name="way">Where it is pushed: the way what hit it went.</param>
+	/// <returns>The mass of what came off with it, in kilograms; 0 if it holds.</returns>
+	public float Struck( int piece, Vector3 place, float energy, Vector3 way )
+	{
+		if ( Structure.PartOf( piece ) != 0 ) return 0;
+		Strike( null, piece, place, way, energy, way );
+		Settle();
+		int part = Structure.PartOf( piece );
+		return part == 0 ? 0 : ChunkOf( part )?.Mass ?? MathF.Max( 1, File.Pieces[piece].Mass );
+	}
+
 	/// <summary>Cuts a loose part in two.</summary>
 	bool Slice( Chunk chunk, Vector3 at )
 	{

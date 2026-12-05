@@ -10,6 +10,8 @@ public sealed class PushedProp : Component, Component.ICollisionListener, IWorld
 	public ZoneData.LooseProp Prop { get; set; }
 	/// <summary>What it is in level_objects.xtbl.</summary>
 	public string Kind { get; set; }
+	/// <summary>What the zone has it as.</summary>
+	public ZoneData.Thing Thing { get; set; }
 	/// <summary>What it counts as for sounds, once that is known.</summary>
 	public (string Material, string Shape)? Surface { get; set; }
 
@@ -22,6 +24,8 @@ public sealed class PushedProp : Component, Component.ICollisionListener, IWorld
 		var pushed = made.AddComponent<PushedProp>();
 		pushed.Prop = thing.Prop;
 		pushed.Kind = thing.Kind;
+		pushed.Thing = thing;
+		made.Scene?.GetSystem<PropDamage>()?.Moved( pushed );
 		return pushed;
 	}
 

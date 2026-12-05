@@ -202,6 +202,13 @@ public sealed class VehicleDynamics
 	Vec3 Centre => Point( CentreOfMass );
 	Vec3 VelocityAt( Vec3 point ) => Velocity + Vec3.Cross( Spin, point - Centre );
 
+	/// <summary>A push at its centre of mass and a turn about it, in kilogram metres a second and kilogram metres² a second.</summary>
+	public void Blast( Vec3 impulse, Vec3 turn )
+	{
+		Velocity += impulse / Mass;
+		Spin += Turned( Local( turn ) / Inertia );
+	}
+
 	void Push( Vec3 impulse, Vec3 at )
 	{
 		Velocity += impulse / Mass;

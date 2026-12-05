@@ -16,14 +16,22 @@ public static class BodyDamage
 	{
 		if ( WorldThing.Of( hit.Object ) is not { } thing ) return false;
 		if ( hit.Weapon.HasProjectile || hit.Weapon.IsThrown ) return true;
-		string whose = thing.Kind == ThingKind.Player ? "player_damage" : "npc_damage";
+		thing.Take( new Hurt( ShotDamage( hit, thing.Kind == ThingKind.Player ), DamagedBy.Bullet, null, hit.Place, hit.Way, hit.Weapon ) );
+		return true;
+	}
+
+	/// <summary>
+	/// A shot's damage by how far it flew: to the player its Player_Damage, to all else that isn't a vehicle its NPC_Damage (weapons_get_bullet_damage,
+	/// Re-Mars-tered 0xBE1AF0).
+	/// </summary>
+	public static float ShotDamage( WeaponHit hit, bool player )
+	{
+		string whose = player ? "player_damage" : "npc_damage";
 		var values = hit.Weapon.Values;
 		float near = values.Number( $"damage_scaling_min/{whose}" ), far = values.Number( $"damage_scaling_max/{whose}", near );
 		float from = values.Number( "damage_scaling_min/threshold" ), to = values.Number( "damage_scaling_max/threshold", from );
 		float away = hit.From is { } at ? at.Distance( hit.Place ) / M : from;
-		float amount = to > from ? MathX.Lerp( near, far, ((away - from) / (to - from)).Clamp( 0, 1 ) ) : near;
-		thing.Take( new Hurt( amount, DamagedBy.Bullet, null, hit.Place, hit.Way, hit.Weapon ) );
-		return true;
+		return to > from ? MathX.Lerp( near, far, ((away - from) / (to - from)).Clamp( 0, 1 ) ) : near;
 	}
 
 	/// <summary>

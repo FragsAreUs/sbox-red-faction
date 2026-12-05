@@ -661,8 +661,12 @@ public sealed partial class PlayerWeapons
 		var points = Points();
 		if ( _lastPoints is not null && _lastPoints.Length == points.Length )
 			for ( int n = 0; n < points.Length; n++ )
-				foreach ( var hit in Scene.Trace.Sphere( _blow.Radius * M, _lastPoints[n], points[n] ).IgnoreGameObjectHierarchy( GameObject ).RunAll() )
+				// Nearest first: what it meets before what stops it is struck, and nothing beyond
+				foreach ( var hit in Scene.Trace.Sphere( _blow.Radius * M, _lastPoints[n], points[n] ).IgnoreGameObjectHierarchy( GameObject ).RunAll().OrderBy( x => x.Fraction ) )
+				{
+					if ( _stopped ) return;
 					Struck( hit, (points[n] - _lastPoints[n]).Normal, false );
+				}
 		_lastPoints = points;
 	}
 
@@ -689,6 +693,7 @@ public sealed partial class PlayerWeapons
 		var on = OnTo( hit );
 		bool through = held ? WorldDamage.Blow( World, blow ) : GoesThrough( hit );
 		BodyDamage.Blow( blow );
+		if ( World is { } world ) PropDamage.Blow( world, blow, WorldRotation.Forward );
 		SwingHit?.Invoke( blow );
 		// One effect a blow, and one of what stops it
 		if ( !_marked || !through ) Scene.GetSystem<HitEffects>()?.Blow( blow, on );

@@ -13,8 +13,9 @@ public sealed class Explosions : GameObjectSystem<Explosions>
 	/// <param name="Knockdown">Within how far it knocks people down; Flinch, makes them flinch.</param>
 	/// <param name="HumanLeast">The damage it does to people at the edge of its radius; HumanMost, at its middle.</param>
 	/// <param name="PlayerTimes">How much of that the player takes.</param>
+	/// <param name="VehicleLeast">The damage it does to vehicles and props at the edge of its crumble radius; VehicleMost, at its middle.</param>
 	public sealed record Kind( string Name, float Radius, float Crumble, float Impulse, float Structural, float VehicleMost, float Duration, float Delay, HashSet<string> Flags,
-		string[] Effects, Dictionary<string, string> MaterialEffects, float Knockdown, float Flinch, float HumanLeast, float HumanMost, float PlayerTimes );
+		string[] Effects, Dictionary<string, string> MaterialEffects, float Knockdown, float Flinch, float HumanLeast, float HumanMost, float PlayerTimes, float VehicleLeast );
 
 	sealed class Waiting
 	{
@@ -59,7 +60,7 @@ public sealed class Explosions : GameObjectSystem<Explosions>
 			string[] List( int n ) => p[n].Split( ',', StringSplitOptions.RemoveEmptyEntries );
 			float radius = F( 1 ), impulse = F( 5 ), structural = F( 6 );
 			kinds.TryAdd( p[0], new Kind( p[0], radius, MathF.Max( radius, F( 2 ) ), impulse, structural < 0 ? impulse : structural, F( 8 ), F( 12, -1000 ) / 1000, F( 13 ) / 1000, List( 17 ).ToHashSet(),
-				List( 18 ), List( 19 ).Select( x => x.Split( '=' ) ).GroupBy( x => x[0] ).ToDictionary( x => x.Key, x => x.First()[1] ), F( 3 ), F( 4 ), F( 9 ), F( 10 ), F( 11, 1 ) ) );
+				List( 18 ), List( 19 ).Select( x => x.Split( '=' ) ).GroupBy( x => x[0] ).ToDictionary( x => x.Key, x => x.First()[1] ), F( 3 ), F( 4 ), F( 9 ), F( 10 ), F( 11, 1 ), F( 7 ) ) );
 		}
 		return kinds;
 	}

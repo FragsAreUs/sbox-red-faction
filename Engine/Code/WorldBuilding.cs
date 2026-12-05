@@ -106,6 +106,8 @@ public sealed partial class WorldBuilding
 	public Func<BBox, IEnumerable<(BBox Box, float Mass)>> Lying { get; init; }
 	/// <summary>What it is in level_objects.xtbl.</summary>
 	public string Kind { get; init; }
+	/// <summary>What the zone has it as; its Prop is set for a prop held fixed (Guerrilla's general_mover), null for what is built (rfg_mover).</summary>
+	public ZoneData.Thing Thing { get; init; }
 	/// <summary>Called when it no longer is drawn whole.</summary>
 	public Action Breaks { get; init; }
 
