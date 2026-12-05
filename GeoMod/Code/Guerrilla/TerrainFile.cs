@@ -272,17 +272,18 @@ public sealed class TerrainMaterial
 
 	/// <param name="at">Where it is.</param>
 	/// <param name="names">Where its textures' names are counted from.</param>
-	public static TerrainMaterial Read( byte[] b, int at, int names )
+	/// <param name="armageddon">Whether it is Armageddon's, whose textures are listed a word further on.</param>
+	public static TerrainMaterial Read( byte[] b, int at, int names, bool armageddon = false )
 	{
 		var material = new TerrainMaterial { Shader = Bytes.U32( b, at + 4 ) };
-		int textures = Bytes.U16( b, at + 0x10 ), constants = Bytes.U8( b, at + 0x12 );
+		int textures = Bytes.U16( b, at + 0x10 ), constants = Bytes.U8( b, at + 0x12 ), first = armageddon ? 0x24 : 0x20;
 		for ( int k = 0; k < textures; k++ )
 		{
-			var name = Bytes.Name( b, names + Bytes.I32( b, at + 0x20 + k * 12 ) );
+			var name = Bytes.Name( b, names + Bytes.I32( b, at + first + k * 12 ) );
 			if ( name.EndsWith( ".tga", StringComparison.OrdinalIgnoreCase ) ) name = name.Substring( 0, name.Length - 4 );
-			material.Textures.Add( (Bytes.U32( b, at + 0x24 + k * 12 ), name) );
+			material.Textures.Add( (Bytes.U32( b, at + first + 4 + k * 12 ), name) );
 		}
-		int hashes = at + 0x20 + textures * 12, values = at + Bytes.Align( 0x20 + textures * 12 + constants * 4, 16 );
+		int hashes = at + first + textures * 12, values = at + Bytes.Align( first + textures * 12 + constants * 4, 16 );
 		for ( int k = 0; k < constants; )
 		{
 			// A matrix's further rows have no name

@@ -28,15 +28,36 @@ public static class ZoneObjects
 		"path_road_flags template warning_num_triangles warning_num_points yellow_triangles warning_triangles yellow_num_points yellow_num_triangles " +
 		"yellow_polygon warning_polygon nav_orient";
 
+	/// <summary>Armageddon's kinds that its description of them names otherwise: buildings and props (its obj_chunk_ref) are written as these.</summary>
+	const string ArmageddonClasses = "rfg_mover general_mover constraint object_squad_spawn_node";
+
+	/// <summary>The properties Armageddon's tools wrote that its description leaves out, besides Guerrilla's.</summary>
+	const string ArmageddonProperties =
+		"lod_props anchor_data logic_handler_buffer anim_rig_fine_aim_snap anim_rig_child_essential bone_strength anim_rig_children " +
+		"object_space_bounding_box_min object_space_bounding_box_max object_spline_data object_spline_flags object_spline_struct";
+
 	/// <summary>The names by their hashes: files have the hashes only. Kinds and properties are hashed in different ways.</summary>
-	public static Dictionary<uint, string> Names( string description )
+	/// <param name="armageddon">Whether the description is Armageddon's: its kinds are named from it too (Guerrilla's are listed here).</param>
+	public static Dictionary<uint, string> Names( string description, bool armageddon = false )
 	{
 		var names = new Dictionary<uint, string>();
 		foreach ( var name in Classes.Split( ' ' ) ) names.TryAdd( ClassHash( name ), name );
 		foreach ( var name in Properties.Split( ' ' ) ) names.TryAdd( Bytes.Hash( name ), name );
-		foreach ( Match word in Regex.Matches( description ?? "", "[A-Za-z_][A-Za-z0-9_]*" ) ) names.TryAdd( Bytes.Hash( word.Value ), word.Value.ToLowerInvariant() );
+		if ( armageddon )
+		{
+			foreach ( var name in ArmageddonClasses.Split( ' ' ) ) names.TryAdd( ClassHash( name ), name );
+			foreach ( var name in ArmageddonProperties.Split( ' ' ) ) names.TryAdd( Bytes.Hash( name ), name );
+		}
+		foreach ( Match word in Regex.Matches( description ?? "", "[A-Za-z_][A-Za-z0-9_]*" ) )
+		{
+			names.TryAdd( Bytes.Hash( word.Value ), word.Value.ToLowerInvariant() );
+			if ( armageddon ) names.TryAdd( ClassHash( word.Value.ToLowerInvariant() ), word.Value.ToLowerInvariant() );
+		}
 		return names;
 	}
+
+	/// <summary>A kind's hash: each letter after turning the hash 6 bits.</summary>
+	public static uint KindHash( string name ) => ClassHash( name.ToLowerInvariant() );
 
 	static uint ClassHash( string name )
 	{
@@ -45,11 +66,11 @@ public static class ZoneObjects
 		return hash;
 	}
 
-	/// <summary>Where the objects begin: in a layer right after the header.</summary>
+	/// <summary>Where the objects begin: in a layer right after the header (Armageddon's say so in their flags).</summary>
 	static int First( byte[] zone, bool layer )
 	{
-		if ( Bytes.U32( zone, 0 ) != 0x454E4F5A || Bytes.U32( zone, 4 ) != 36 ) throw new InvalidDataException( "not a zone (version 36)" );
-		return layer ? 24 : ZoneFile.Objects( zone );
+		ZoneFile.Check( zone );
+		return layer && !ZoneFile.IsArmageddon( zone ) ? 24 : ZoneFile.Objects( zone );
 	}
 
 	/// <summary>

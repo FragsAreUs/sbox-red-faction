@@ -7,7 +7,8 @@ namespace GeoMod.Armageddon;
 /// <summary>
 /// Red Faction: Armageddon: its characters and their variants, with their skeletons and the commonest of their animations (mount://rfa/characters/...), the
 /// textures that lie directly in its archives (mount://rfa/textures/...), its models (see ArmageddonModels.cs: meshes, buildings, rocks, foliage and
-/// vehicles), and as text its texts, fonts, screens, effects and material files (as Guerrilla's).
+/// vehicles), its world (see ArmageddonWorld.cs: zones, their ground and objects) and as text its texts, fonts, screens, effects and material files
+/// (as Guerrilla's).
 /// </summary>
 public partial class ArmageddonMount : CharacterMount
 {
@@ -20,10 +21,10 @@ public partial class ArmageddonMount : CharacterMount
 
 	/// <summary>
 	/// The characters' files are in containers, and so are how their clothes swing, missions' places, effects, decals' and items' material files,
-	/// items, vehicles, screens, the sky and chunks. The world's (world_l0.vpp_pc, the multiplayer maps') are its own part, later.
+	/// items, vehicles, screens, the sky and chunks, and the world's: the campaign's (world_l0.vpp_pc), the multiplayer maps' and Ruin's.
 	/// </summary>
 	protected override bool HasContainers( string archive ) => archive is "humans.vpp_pc" or "cloth_sim.vpp_pc" or "missions.vpp_pc" or "effects.vpp_pc"
-		or "decals.vpp_pc" or "items.vpp_pc" or "vehicles.vpp_pc" or "interface.vpp_pc" or "skybox.vpp_pc" or "chunks.vpp_pc";
+		or "decals.vpp_pc" or "items.vpp_pc" or "vehicles.vpp_pc" or "interface.vpp_pc" or "skybox.vpp_pc" or "chunks.vpp_pc" || HasZones( archive );
 
 	/// <summary>The game's tables of characters.</summary>
 	public CharacterTable Characters { get; private set; }
@@ -40,7 +41,11 @@ public partial class ArmageddonMount : CharacterMount
 	{
 		if ( name.EndsWith( ".ccmesh_pc" ) ) _characters.Add( name );
 		else if ( name.EndsWith( ".cvbm_pc" ) ) _textureFiles.Add( name );
-		else FoundModel( name );
+		else
+		{
+			FoundModel( name );
+			FoundWorld( name );
+		}
 	}
 
 	protected override Task Mount( MountContext context )
@@ -48,6 +53,7 @@ public partial class ArmageddonMount : CharacterMount
 		_characters.Clear();
 		_textureFiles.Clear();
 		ClearModels();
+		ClearWorld();
 		var (read, failed) = ReadArchives();
 		ReadCharacters();
 		Characters = new CharacterTable( ReadTable );
@@ -76,7 +82,8 @@ public partial class ArmageddonMount : CharacterMount
 		var (texts, fonts, screens) = Guerrilla.InterfaceFiles.Add( this, context );
 		var (effects, materials) = Guerrilla.EffectFiles.Add( this, context );
 		var (meshes, buildings, rocks, foliage, vehicles) = AddModels( context );
-		Log.Info( $"{shown} characters ({models} with their variants), {meshes} meshes, {buildings} buildings, {rocks} rocks, {foliage} foliage meshes, {vehicles} vehicles, {tables} tables, {data} data files, {texts} files of texts, {fonts} fonts, {screens} screens, {effects} effects, {materials} material files, {_textureFiles.Count + SharedTextures.Count()} textures in {read} archives; {failed} archives couldn't be read" );
+		var (zones, ground, layers) = AddWorld( context );
+		Log.Info( $"{shown} characters ({models} with their variants), {meshes} meshes, {buildings} buildings, {rocks} rocks, {foliage} foliage meshes, {vehicles} vehicles, {zones} zones, {ground} pieces of ground, {layers} mission layers, {tables} tables, {data} data files, {texts} files of texts, {fonts} fonts, {screens} screens, {effects} effects, {materials} material files, {_textureFiles.Count + SharedTextures.Count()} textures in {read} archives; {failed} archives couldn't be read" );
 
 		IsMounted = true;
 		return Task.CompletedTask;

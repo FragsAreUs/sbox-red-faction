@@ -24,6 +24,12 @@ sealed class GameFiles
 				var archive = new Archive( () => File.OpenRead( path ) );
 				Add( archive );
 				string name = Path.GetFileName( path ).ToLowerInvariant();
+				// Armageddon's world: of its containers' files only the world's own kinds, so the checks of buildings and textures stay as they were
+				if ( name == "world_l0.vpp_pc" || name.StartsWith( "mp_inf" ) || name.StartsWith( "ruin" ) )
+				{
+					foreach ( var container in archive.Files.Where( f => f.Name.EndsWith( ".str2_pc", StringComparison.OrdinalIgnoreCase ) ) ) Add( archive.Container( container ), true );
+					continue;
+				}
 				if ( !name.StartsWith( "terr01_l" ) && name is not ("humans.vpp_pc" or "items.vpp_pc" or "items_mp.vpp_pc" or "cloth_sim.vpp_pc" or "activities.vpp_pc" or "missions.vpp_pc" or "effects.vpp_pc" or "decals.vpp_pc" or "vehicles_r.vpp_pc" or "vehicles.vpp_pc" or "interface.vpp_pc" or "skybox.vpp_pc" or "chunks.vpp_pc") ) continue;
 				foreach ( var container in archive.Files.Where( f => f.Name.EndsWith( ".str2_pc", StringComparison.OrdinalIgnoreCase ) ) ) Add( archive.Container( container ) );
 			}
@@ -31,24 +37,36 @@ sealed class GameFiles
 		}
 	}
 
-	void Add( Archive archive )
+	static readonly string[] s_worldKinds = { ".rfgzone_pc", ".cterrain_pc", ".gterrain_pc", ".ctmesh_pc", ".gtmesh_pc", ".stchlst_pc", ".navdata_pc", ".cstch_pc", ".gstch_pc", ".cfmesh_pc" };
+
+	/// <summary>The texture files in the world's containers, which the index leaves out.</summary>
+	public List<(Archive Archive, ArchiveFile File)> WorldPacks { get; } = new();
+
+	/// <summary>Every file's name, those left out of the index too.</summary>
+	readonly HashSet<string> _everywhere = new();
+
+	void Add( Archive archive, bool world = false )
 	{
 		foreach ( var file in archive.Files )
 		{
 			string name = file.Name.ToLowerInvariant();
+			_everywhere.Add( name );
+			if ( world && name.EndsWith( ".cpeg_pc" ) ) WorldPacks.Add( (archive, file) );
+			if ( world && !s_worldKinds.Any( name.EndsWith ) ) continue;
 			if ( !_index.TryAdd( name, (archive, file) ) && _index[name].Archive.IsBig && archive.Unpacks < _index[name].Archive.Unpacks ) _index[name] = (archive, file);
 		}
 	}
 
 	public IEnumerable<string> Named( string end ) => _index.Keys.Where( k => k.EndsWith( end ) ).Order();
 	public bool Has( string name ) => _index.ContainsKey( name.ToLowerInvariant() );
+	public bool HasAnywhere( string name ) => _everywhere.Contains( name.ToLowerInvariant() );
 	public byte[]? Get( string name ) => _index.TryGetValue( name.ToLowerInvariant(), out var x ) ? x.Archive.Read( x.File ) : null;
 	public string? Text( string name ) => Get( name ) is { } bytes ? Encoding.UTF8.GetString( bytes ) : null;
 	public (Archive Archive, ArchiveFile File) At( string name ) => _index[name.ToLowerInvariant()];
 }
 
 /// <summary>Reads every file of the kinds besides buildings and textures, and counts what is in them.</summary>
-static class Kinds
+static partial class Kinds
 {
 	public static void Read( GameFiles game )
 	{
@@ -75,7 +93,7 @@ static class Kinds
 		int rows = 0;
 		Each( ".xtbl", () => $": {rows} different elements", k => rows += System.Xml.Linq.XDocument.Parse( game.Text( k )!.TrimStart( (char)0xFEFF ) ).Descendants().Select( x => x.Name ).Distinct().Count() );
 		int places2 = 0, nameless = 0;
-		var names = ZoneObjects.Names( game.Text( "rfg_zonex_format.txt" ) ?? "" );
+		var names = ZoneObjects.Names( game.Text( "rfg_zonex_format.txt" ) ?? "", armageddon );
 		var hashes = new Dictionary<string, int>();
 		void Objects( string k, bool layer )
 		{
@@ -93,7 +111,8 @@ static class Kinds
 			triangles += stitch.ObjectOf( 0 )?.Whole.Sum( x => stitch.Submeshes[x.Submesh].Parts.Sum( p => p.Triangles.Count / 3 ) ) ?? 0;
 		} );
 		triangles = 0;
-		Each( ".cterrain_pc", () => $": {rocks} rocks, {far} triangles far off, {heights} with heights (middle {height / Math.Max( heights, 1 ):F3} m), {layers} layers of undergrowth in {patches} patches, {maps} with what they are made of ({string.Join( ", ", ground )})", k =>
+		if ( armageddon ) ArmageddonWorld( game );
+		else Each( ".cterrain_pc", () => $": {rocks} rocks, {far} triangles far off, {heights} with heights (middle {height / Math.Max( heights, 1 ):F3} m), {layers} layers of undergrowth in {patches} patches, {maps} with what they are made of ({string.Join( ", ", ground )})", k =>
 		{
 			var t = Get( k );
 			TerrainFile.Materials( t, out var cliffs );
@@ -126,9 +145,10 @@ static class Kinds
 			foreach ( var thing in ZoneFile.Read( Get( k ) ) )
 			{
 				things++;
-				if ( game.Has( thing.File ) ) drawn++; else lost++;
+				if ( game.HasAnywhere( thing.File ) ) drawn++; else lost++;
 			}
 		} );
+		if ( armageddon ) ArmageddonPlaces( game );
 
 		vertices = triangles = 0;
 		void Character( string k )
@@ -417,5 +437,129 @@ static class Kinds
 			catch ( Exception e ) { setsBad.Add( $"{file}: {e.Message}" ); }
 		}
 		Console.WriteLine( $"times of day: {sets} sets read, {curves} curves; not: {setsBad.Count} ({string.Join( "; ", setsBad.Take( 3 ) )}); blend trees (.blend_treex): {game.Named( ".blend_treex" ).Count()}" );
+	}
+}
+
+/// <summary>Armageddon's world: its terrain files, stitch lists, navigation and conversations, and what its zones place.</summary>
+static partial class Kinds
+{
+	static void Count( GameFiles game, string kind, Func<string> counts, Action<string> read )
+	{
+		int done = 0;
+		var failed = new List<string>();
+		foreach ( string name in game.Named( kind ) )
+		{
+			try { read( name ); done++; }
+			catch ( Exception e ) { failed.Add( $"{name}: {e.Message}" ); }
+		}
+		Console.WriteLine( $"{kind}: {done} read, {failed.Count} not ({string.Join( "; ", failed.Take( 3 ) )}){counts()}" );
+	}
+
+	static byte[] Need( GameFiles game, string name ) => game.Get( name ) ?? throw new InvalidDataException( $"no {name}" );
+
+	static void ArmageddonWorld( GameFiles game )
+	{
+		long grounds = 0, cliffs = 0, far = 0, foliage = 0, walls = 0, occluders = 0, maps = 0, textures = 0, lost = 0;
+		double height = 0;
+		var made = new SortedSet<string>();
+		Count( game, ".cterrain_pc", () => $": {grounds} with ground and heights (middle {height / Math.Max( grounds, 1 ):F3} m), {cliffs} cliffs, {far} triangles far off, {foliage} layers of undergrowth, {walls} invisible walls, {occluders} occluders, {maps} with what they are made of ({string.Join( ", ", made )}); {textures} textures named, {lost} not found", k =>
+		{
+			var t = new ArmageddonTerrain( Need( game, k ) );
+			if ( t.HasGround )
+			{
+				grounds++;
+				height += t.Heights( out _, out _ )!.Average( x => (double)x );
+				far += t.FarMeshes( Need( game, k.Replace( ".cterr", ".gterr" ) ) ).Sum( x => x.Triangles.Count / 3 );
+			}
+			cliffs += t.Cliffs.Count;
+			foliage += t.FoliageLayers;
+			walls += t.InvisibleWalls;
+			occluders += t.Occluders;
+			if ( t.LayerCells is { Length: 0x10000 } ) { maps++; made.UnionWith( t.LayerMaterials ); }
+			foreach ( var material in t.Cliffs.Append( t.Ground ).Append( t.Far ) )
+				foreach ( var (_, name) in material?.Textures ?? new() )
+				{
+					if ( name == "" ) continue;
+					textures++;
+					if ( !game.HasAnywhere( name + ".cvbm_pc" ) && !game.HasAnywhere( name + ".tga" ) && !Packed( game ).Contains( name.ToLowerInvariant() ) ) lost++;
+				}
+		} );
+
+		long pieces = 0, decals = 0, trees = 0, missing = 0;
+		Count( game, ".stchlst_pc", () => $": {pieces} stitch pieces placed ({missing} with no file), {decals} decals, {trees} collision trees", k =>
+		{
+			var list = new StitchList( Need( game, k ) );
+			pieces += list.Pieces.Count;
+			missing += list.Pieces.Count( x => !game.HasAnywhere( x.Name + ".cstch_pc" ) );
+			decals += list.Decals.Count;
+			trees += list.Trees;
+		} );
+
+		long people = 0, vehicles = 0, cells = 0;
+		Count( game, ".navdata_pc", () => $": {people} with a mesh for people, {vehicles} for vehicles, {cells} cells", k =>
+		{
+			var navigation = new NavigationFile( Need( game, k ) );
+			if ( navigation.People is { } walk ) { people++; cells += walk.Cells; }
+			if ( navigation.Vehicles is { } drive ) { vehicles++; cells += drive.Cells; }
+		} );
+
+		long lines = 0, most = 0;
+		Count( game, ".ctdg_pc", () => $": {lines} lines (at most {most} in one)", k =>
+		{
+			var conversation = new ConversationFile( Need( game, k ) );
+			lines += conversation.Lines.Count;
+			most = Math.Max( most, conversation.Lines.Count );
+		} );
+	}
+
+	/// <summary>What the zones of the campaign's plan place, with the stitch pieces, and whether each zone's things lie in its square.</summary>
+	static void ArmageddonPlaces( GameFiles game )
+	{
+		long zones = 0, things = 0, pieces = 0, inside = 0, outside = 0, links = 0;
+		foreach ( string k in game.Named( ".cterrain_pc" ) )
+		{
+			string zone = k.Substring( 0, k.LastIndexOf( '.' ) );
+			if ( !ZoneGrid.ArmageddonCorner( zone, out float x, out float z ) ) continue;
+			zones++;
+			var placed = new List<Placement>();
+			if ( game.Get( zone + ".rfgzone_pc" ) is { } file )
+			{
+				placed.AddRange( ZoneFile.Read( file ) );
+				links += ZoneFile.DestructionLinks( file );
+			}
+			things += placed.Count;
+			if ( game.Get( zone + ".stchlst_pc" ) is { } stitches )
+			{
+				var list = new StitchList( stitches ).Pieces;
+				pieces += list.Count;
+				placed.AddRange( list.Select( p => new Placement( p.Name + ".cstch_pc", 0, true, p.Position, p.Right, p.Up, p.Forward ) ) );
+			}
+			foreach ( var thing in placed )
+			{
+				bool within = thing.Position.X >= x - 1 && thing.Position.X <= x + ZoneGrid.ArmageddonSize + 1 && thing.Position.Z >= z - 1 && thing.Position.Z <= z + ZoneGrid.ArmageddonSize + 1;
+				if ( within ) inside++; else outside++;
+			}
+		}
+		Console.WriteLine( $"Armageddon's plan: {zones} zones on it, placing {things} things and {pieces} stitch pieces, {inside} inside their zone's square, {outside} not; {links} destruction links" );
+	}
+
+	static HashSet<string>? s_packed;
+
+	/// <summary>The names of the textures in all texture files, the world's too.</summary>
+	static HashSet<string> Packed( GameFiles game )
+	{
+		if ( s_packed is not null ) return s_packed;
+		s_packed = new();
+		void Add( byte[] file )
+		{
+			foreach ( var entry in TextureFile.Read( file ) )
+			{
+				var name = entry.Name.ToLowerInvariant().Trim();
+				s_packed.Add( name.EndsWith( ".tga" ) ? name[..^4] : name );
+			}
+		}
+		foreach ( var k in game.Named( ".cpeg_pc" ) ) Add( Need( game, k ) );
+		foreach ( var (archive, file) in game.WorldPacks ) Add( archive.Read( file ) );
+		return s_packed;
 	}
 }

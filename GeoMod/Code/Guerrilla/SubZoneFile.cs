@@ -4,7 +4,7 @@ using Vec3 = System.Numerics.Vector3;
 
 namespace GeoMod.Guerrilla;
 
-/// <summary>One of Guerrilla's version 6 mesh blocks, whose vertices and triangle strips are in another file.</summary>
+/// <summary>One of Guerrilla's version 6 mesh blocks, whose vertices and triangle strips are in another file; or one of Armageddon's version 9 (see <see cref="ModelMesh"/>) read the same way.</summary>
 /// <remarks>
 /// +0x04 a checksum, its size, its buffers' size; +0x10 submeshes, their table, vertices; +0x1C vertex size, format, UV sets; +0x20 where vertices are,
 /// indices, where they are; +0x2C index size, topology (0 strips). The submeshes (44 bytes, how many render blocks first), then the render
@@ -17,21 +17,33 @@ public sealed class MeshBlock
 	readonly byte[] _c, _g;
 	readonly int _at, _data;
 
+	/// <summary>Armageddon's, whose vertices are read where they are.</summary>
+	readonly ModelMesh _nine;
+
 	public int Size => Bytes.I32( _c, _at + 8 );
 	public int DataSize => Bytes.I32( _c, _at + 12 );
 	public int Vertices { get; }
-	public int VertexSize => Bytes.U8( _c, _at + 0x1C );
-	public int Format => Bytes.U8( _c, _at + 0x1D );
+	public int VertexSize => _nine?.VertexSize ?? Bytes.U8( _c, _at + 0x1C );
+	public int Format => _nine?.Format ?? Bytes.U8( _c, _at + 0x1D );
 
 	/// <param name="data">Where its buffers start in g.</param>
 	public MeshBlock( byte[] c, int at, byte[] g, int data )
 	{
 		(_c, _at, _g, _data) = (c, at, g, data);
-		if ( !Is( c, at ) ) throw new InvalidDataException( "not a mesh block (version 6)" );
+		if ( !Is( c, at ) && !ModelMesh.Is( c, at ) ) throw new InvalidDataException( "not a mesh block (version 6 or 9)" );
 		if ( Bytes.U32( g, data ) != Bytes.U32( c, at + 4 ) ) throw new InvalidDataException( "the mesh block's buffers aren't its own" );
+		if ( Bytes.I32( c, at ) == ModelMesh.Version )
+		{
+			_nine = new ModelMesh( c, at, g, data, true );
+			Vertices = _nine.Vertices;
+			return;
+		}
 		Vertices = Bytes.I32( c, at + 0x18 );
 		if ( Vertices is < 0 or > 1_000_000 || Bytes.U8( c, at + 0x2C ) != 2 || Bytes.U8( c, at + 0x2D ) != 0 ) throw new InvalidDataException( "an unexpected mesh block" );
 	}
+
+	/// <summary>Whether a mesh block of the game's version starts here (Armageddon's 9, Guerrilla's 6).</summary>
+	public static bool Is( byte[] c, int at, bool armageddon ) => armageddon ? ModelMesh.Is( c, at ) : Is( c, at );
 
 	/// <summary>Whether a mesh block starts here: it ends with its checksum.</summary>
 	public static bool Is( byte[] c, int at )
@@ -42,11 +54,17 @@ public sealed class MeshBlock
 	}
 
 	/// <summary>Where a vertex is in its buffers.</summary>
-	public int VertexAt( int vertex ) => MeshBuffers.VertexAt( _data, 2, Bytes.I32( _c, _at + 0x24 ) ) + vertex * VertexSize;
+	public int VertexAt( int vertex ) => _nine is not null ? _nine.VertexAt( vertex ) : MeshBuffers.VertexAt( _data, 2, Bytes.I32( _c, _at + 0x24 ) ) + vertex * VertexSize;
 
 	/// <summary>Each render block's material and triangles, the other way round from the game's: s&amp;box's front is anticlockwise.</summary>
 	public List<(int Material, List<int> Triangles)> Parts()
 	{
+		if ( _nine is not null )
+		{
+			var all = new List<(int Material, List<int> Triangles)>();
+			foreach ( var submesh in _nine.Submeshes ) all.AddRange( submesh );
+			return all;
+		}
 		int submeshes = Bytes.I32( _c, _at + 0x10 ), table = MeshBuffers.TableAt( _at ), indices = MeshBuffers.IndexAt( _data ), blocks = 0;
 		for ( int s = 0; s < submeshes; s++ ) blocks += Bytes.I32( _c, table + s * SubmeshSize );
 		var parts = new List<(int, List<int>)>();
@@ -80,8 +98,13 @@ public sealed class Road
 	public TerrainMaterial Material;
 }
 
-/// <summary>The ground of a ninth of one of Guerrilla's zones (.ctmesh_pc with its .gtmesh_pc, "SUBZ" version 31), in the world, in metres.</summary>
+/// <summary>
+/// The ground of a ninth of one of Guerrilla's zones (.ctmesh_pc with its .gtmesh_pc, "SUBZ" version 31) or of Armageddon's (version 42), in the world,
+/// in metres.
+/// </summary>
 /// <remarks>
+/// Armageddon's has a checksum at 0x0C, so its names' size is at 0x14 and they start at 0x18; B has a 1 before it; its mesh blocks are of version 9
+/// (the ground's vertices format 24, its roads' 36, laid out as Guerrilla's 14 and 25); its grid steps are 255/511 m, its zones being 255 m wide.
 /// 0x08 its number; 0x10 its names' size, the names from 0x14, to 4; then (B) its number, origin x, 0, origin z, patches (0: no ground), +0x58 stitch
 /// pieces, +0x60 roads; after the patches the ground's mesh block (a submesh a patch). After it: the stitch pieces, a word and, if it isn't 0, the mesh
 /// of the ground round them, then the roads: their records, and for each its mesh, texture names and material. Each mesh's buffers follow the one's before.
@@ -106,22 +129,24 @@ public sealed class SubZoneFile
 
 	public SubZoneFile( byte[] c, byte[] g )
 	{
-		if ( Bytes.U32( c, 0 ) != 0x5A425553 || Bytes.I32( c, 4 ) != 31 ) throw new InvalidDataException( "not a sub-zone (version 31)" );
-		int b = Bytes.Align( 0x14 + Bytes.I32( c, 0x10 ), 4 );
-		float originX = Bytes.F32( c, b + 4 ), originZ = Bytes.F32( c, b + 12 );
+		if ( Bytes.U32( c, 0 ) != 0x5A425553 || Bytes.I32( c, 4 ) is not (31 or 42) ) throw new InvalidDataException( "not a sub-zone (version 31 or 42)" );
+		bool armageddon = Bytes.I32( c, 4 ) == 42;
+		int b = armageddon ? Bytes.Align( 0x18 + Bytes.I32( c, 0x14 ), 4 ) + 4 : Bytes.Align( 0x14 + Bytes.I32( c, 0x10 ), 4 );
+		if ( armageddon && Bytes.I32( c, b ) != Bytes.I32( c, 8 ) ) throw new InvalidDataException( "the sub-zone's header isn't laid out as expected" );
+		float originX = Bytes.F32( c, b + 4 ), originZ = Bytes.F32( c, b + 12 ), step = armageddon ? ZoneGrid.ArmageddonSize / 511 : 1, size = armageddon ? ZoneGrid.ArmageddonSize : ZoneGrid.Size;
 		if ( Bytes.I32( c, b + 16 ) == 0 ) return;
 
 		int at = b + 0x44;
-		while ( at + 0x30 <= c.Length && !MeshBlock.Is( c, at ) ) at += 4;
+		while ( at + 0x30 <= c.Length && !MeshBlock.Is( c, at, armageddon ) ) at += 4;
 		var block = new MeshBlock( c, at, g, 0 );
-		if ( block.Format != 14 || block.VertexSize != 8 ) throw new InvalidDataException( $"ground of vertex format {block.Format}" );
+		if ( block.Format != (armageddon ? 24 : 14) || block.VertexSize != 8 ) throw new InvalidDataException( $"ground of vertex format {block.Format}" );
 		Positions = new Vec3[block.Vertices];
 		Normals = new Vec3[block.Vertices];
 		Cliff = new float[block.Vertices];
 		for ( int v = 0; v < block.Vertices; v++ )
 		{
 			int p = block.VertexAt( v );
-			Positions[v] = new Vec3( originX + Bytes.U8( g, p + 2 ), Bytes.I16( g, p ) / 64f, originZ + (Bytes.U8( g, p + 3 ) ^ 0x80) );
+			Positions[v] = new Vec3( originX + Bytes.U8( g, p + 2 ) * step, Bytes.I16( g, p ) / 64f, originZ + (Bytes.U8( g, p + 3 ) ^ 0x80) * step );
 			Normals[v] = Direction( g, p + 4 );
 			Cliff[v] = Math.Clamp( Bytes.U8( g, p + 7 ) / 127.5f - 1, 0, 1 );
 		}
@@ -136,7 +161,7 @@ public sealed class SubZoneFile
 			at += Bytes.I32( c, pieces + k * 104 + 4 ) * 32 + Bytes.I32( c, pieces + k * 104 + 12 ) * 4;
 		}
 		var centre = new Vec3( Middle( b + 0x20 ), 0, Middle( b + 0x28 ) );
-		float Middle( int p ) => (MathF.Floor( (Bytes.F32( c, p ) + Bytes.F32( c, p + 12 )) / 2 / ZoneGrid.Size ) + 0.5f) * ZoneGrid.Size;
+		float Middle( int p ) => (MathF.Floor( (Bytes.F32( c, p ) + Bytes.F32( c, p + 12 )) / 2 / size ) + 0.5f) * size;
 		if ( Bytes.I32( c, at ) == 0 ) at += 4;
 		else
 		{
@@ -163,7 +188,7 @@ public sealed class SubZoneFile
 			block = new MeshBlock( c, at, g, data );
 			int names = Bytes.Align( at + block.Size + Bytes.I32( c, records + k * 40 ) * 4, 4 ) + 4;
 			at = Bytes.Align( names + Bytes.I32( c, names - 4 ), 16 ) + 16;
-			Roads.Add( ReadRoad( g, block, ZoneFile.V( c, records + k * 40 + 0x1C ), TerrainMaterial.Read( c, at, names ) ) );
+			Roads.Add( ReadRoad( g, block, ZoneFile.V( c, records + k * 40 + 0x1C ), TerrainMaterial.Read( c, at, names, armageddon ) ) );
 			at += Bytes.I32( c, at );
 			data = Bytes.Align( data + block.DataSize, 16 );
 		}
@@ -202,7 +227,7 @@ public sealed class SubZoneFile
 
 	static Road ReadRoad( byte[] g, MeshBlock block, Vec3 origin, TerrainMaterial material )
 	{
-		if ( block.Format != 25 || block.VertexSize != 24 ) throw new InvalidDataException( $"a road of vertex format {block.Format}" );
+		if ( block.Format is not (25 or 36) || block.VertexSize != 24 ) throw new InvalidDataException( $"a road of vertex format {block.Format}" );
 		int many = block.Vertices;
 		var road = new Road { Positions = new Vec3[many], Normals = new Vec3[many], Tangents = new Vec3[many], Uvs = new Vec2[many], Shown = new float[many], Material = material };
 		for ( int v = 0; v < many; v++ )

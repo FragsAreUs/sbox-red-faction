@@ -13,10 +13,13 @@ public readonly record struct Placement( string File, uint Uid, bool Rock, Vec3 
 /// <param name="Visual">What it looks like (vfx.xtbl), Sound what it sounds like, and Loop the same of one that goes on (foley_alr.xtbl); empty for none.</param>
 public readonly record struct PlacedEffect( string Visual, string Sound, string Loop, bool Goes, Vec3 Position, Vec3 Right, Vec3 Up, Vec3 Forward );
 
-/// <summary>The objects of one of Guerrilla's zones (.rfgzone_pc, "ZONE" version 36) that are drawn from chunk files.</summary>
+/// <summary>The objects of one of Guerrilla's zones (.rfgzone_pc, "ZONE" version 36) or Armageddon's (version 46) that are drawn from chunk files.</summary>
 /// <remarks>
-/// Object count +8, handle count +12, flags +20 (1: no relation table); then the handles, the relation table (87,368 bytes), and
+/// Guerrilla's: object count +8, handle count +12, flags +20 (1: no relation table); then the handles, the relation table (87,368 bytes), and
 /// the objects: 56 bytes (size u16 +34, property count u16 +52), then each property: type u16, size u16, name hash, value, padding to 4.
+/// Armageddon's: object count +8, the objects' size +0x10, the size of what follows them (its destruction links, 40 bytes each) +0x18, its district
+/// and mission (class hashes) +0x1C and +0x20, flags +0x24 (4: no relation table, as in every mission layer); from 0x28 the relation table, then
+/// the objects, as Guerrilla's.
 /// </remarks>
 public static class ZoneFile
 {
@@ -29,7 +32,7 @@ public static class ZoneFile
 
 	public static List<Placement> Read( byte[] zone )
 	{
-		if ( Bytes.U32( zone, 0 ) != 0x454E4F5A || Bytes.U32( zone, 4 ) != 36 ) throw new InvalidDataException( "not a zone (version 36)" );
+		Check( zone );
 		int count = Bytes.I32( zone, 8 ), at = Objects( zone );
 		var list = new List<Placement>();
 		for ( int i = 0; i < count; i++ )
@@ -91,7 +94,25 @@ public static class ZoneFile
 	}
 
 	/// <summary>Where a zone's objects begin.</summary>
-	internal static int Objects( byte[] zone ) => 24 + Bytes.I32( zone, 12 ) * 4 + ((Bytes.U32( zone, 20 ) & 1) == 0 ? RelationTable : 0);
+	internal static int Objects( byte[] zone ) => IsArmageddon( zone )
+		? ArmageddonHeader + ((Bytes.U32( zone, 0x24 ) & 4) == 0 ? RelationTable : 0)
+		: 24 + Bytes.I32( zone, 12 ) * 4 + ((Bytes.U32( zone, 20 ) & 1) == 0 ? RelationTable : 0);
+
+	const int ArmageddonHeader = 0x28;
+
+	/// <summary>Whether it is one of Armageddon's zones or layers (version 46), not Guerrilla's (36).</summary>
+	public static bool IsArmageddon( byte[] zone ) => Bytes.U32( zone, 4 ) == 46;
+
+	/// <summary>Throws if it isn't a zone or layer of either game.</summary>
+	internal static void Check( byte[] zone )
+	{
+		if ( Bytes.U32( zone, 0 ) != 0x454E4F5A || Bytes.U32( zone, 4 ) is not (36 or 46) ) throw new InvalidDataException( "not a zone (version 36 or 46)" );
+		if ( IsArmageddon( zone ) && ArmageddonHeader + (long)Bytes.I32( zone, 0x10 ) + Bytes.I32( zone, 0x18 ) + ((Bytes.U32( zone, 0x24 ) & 4) == 0 ? RelationTable : 0) != zone.Length )
+			throw new InvalidDataException( "the zone's parts don't add up to its size" );
+	}
+
+	/// <summary>An Armageddon zone's destruction links: what joins its breakable objects' pieces, 40 bytes each after the objects.</summary>
+	public static int DestructionLinks( byte[] zone ) => IsArmageddon( zone ) ? Bytes.I32( zone, 0x18 ) / 40 : 0;
 
 	/// <summary>The wind of a zone that has none of its own, in miles an hour.</summary>
 	public const float LeastWind = 75, MostWind = 85;
@@ -137,10 +158,24 @@ public static class ZoneFile
 	public static Vec3 V( byte[] b, int at ) => new( Bytes.F32( b, at ), Bytes.F32( b, at + 4 ), Bytes.F32( b, at + 8 ) );
 }
 
-/// <summary>Where a zone of Guerrilla's campaign map lies: terr01_XX_YY is a 511 m square.</summary>
+/// <summary>Where a zone of Guerrilla's campaign map lies: terr01_XX_YY is a 511 m square. Armageddon's world_XX_YY are 255 m squares on the same plan.</summary>
 public static class ZoneGrid
 {
 	public const float Size = 511f;
+
+	/// <summary>The width of one of Armageddon's zones, in metres.</summary>
+	public const float ArmageddonSize = 255f;
+
+	/// <summary>An Armageddon zone's lowest x and z (world_XX_YY, also dlc04_XX_YY), in metres. False if the name isn't on its grid.</summary>
+	public static bool ArmageddonCorner( string zone, out float x, out float z )
+	{
+		x = z = 0;
+		var parts = zone.Split( '_' );
+		if ( parts.Length != 3 || !int.TryParse( parts[1], out int column ) || !int.TryParse( parts[2], out int row ) ) return false;
+		x = (column - 8) * ArmageddonSize;
+		z = (7 - row) * ArmageddonSize;
+		return true;
+	}
 
 	/// <summary>The zone's lowest x and z, in metres. False if the name isn't a zone's.</summary>
 	public static bool Corner( string zone, out float x, out float z )

@@ -43,10 +43,19 @@ public sealed class ModelMesh
 		return size >= 0x50 && size <= c.Length - at && Bytes.U32( c, at + size - 4 ) == Bytes.U32( c, at + 4 );
 	}
 
+	/// <summary>How many vertices it has.</summary>
+	public int Vertices { get; }
+
+	readonly int _vertexAt;
+
+	/// <summary>Where a vertex is in the buffers: a packed one is for the caller to read.</summary>
+	public int VertexAt( int vertex ) => _vertexAt + vertex * VertexSize;
+
 	/// <param name="at">Where it starts in c.</param>
 	/// <param name="g">The file its buffers are in.</param>
 	/// <param name="data">Where in g the places of the buffers are counted from.</param>
-	public ModelMesh( byte[] c, int at, byte[] g, int data = 0 )
+	/// <param name="packed">Whether its vertices are packed in a way of their own (the ground's 8 bytes): they aren't read here, see <see cref="VertexAt"/>.</param>
+	public ModelMesh( byte[] c, int at, byte[] g, int data = 0, bool packed = false )
 	{
 		if ( !Is( c, at ) ) throw new InvalidDataException( $"no mesh block of version {Version} at 0x{at:X}" );
 		Size = Bytes.I32( c, at + 8 );
@@ -58,7 +67,10 @@ public sealed class ModelMesh
 		int vertexAt = data + Bytes.I32( c, at + 0x3C ), indices = Count( Bytes.I32( c, at + 0x40 ), 30_000_000 ), indexAt = data + Bytes.I32( c, at + 0x44 );
 		int indexSize = Bytes.U8( c, at + 0x48 ), topology = Bytes.U8( c, at + 0x49 ), blocks = Bytes.U16( c, at + 0x4A );
 		if ( indexSize is not (2 or 4) || topology > 1 ) throw new InvalidDataException( $"{indexSize}-byte indices, topology {topology}" );
-		if ( VertexSize < 16 + uvSets * 4 ) throw new InvalidDataException( $"{VertexSize}-byte vertices with {uvSets} UV sets" );
+		Vertices = vertices;
+		_vertexAt = vertexAt;
+		if ( packed ) vertices = 0;
+		else if ( VertexSize < 16 + uvSets * 4 ) throw new InvalidDataException( $"{VertexSize}-byte vertices with {uvSets} UV sets" );
 		int blockAt = table + submeshes * SubmeshSize;
 		if ( blockAt + blocks * BlockSize > at + Size - 4 ) throw new InvalidDataException( "the mesh block's render blocks run past its checksum" );
 
@@ -92,7 +104,7 @@ public sealed class ModelMesh
 				int Index( int i )
 				{
 					int v = indexSize == 2 ? Bytes.U16( g, indexAt + i * 2 ) : Bytes.I32( g, indexAt + i * 4 );
-					return v >= 0 && v < vertices ? v : throw new InvalidDataException( $"vertex {v} of {vertices}" );
+					return v >= 0 && v < Vertices ? v : throw new InvalidDataException( $"vertex {v} of {Vertices}" );
 				}
 				var triangles = new List<int>( many );
 				for ( int i = 0; i + 2 < many; i += topology == 0 ? 1 : 3 )

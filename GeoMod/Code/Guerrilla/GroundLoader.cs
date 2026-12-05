@@ -22,6 +22,7 @@ public struct GroundVertex
 public sealed class GroundMesh
 {
 	readonly Vec3 _corner, _low;
+	readonly float _size;
 	readonly List<GroundVertex> _vertices = new();
 	readonly List<int> _indices = new();
 
@@ -29,10 +30,12 @@ public sealed class GroundMesh
 
 	/// <param name="low">The zone's lowest x and z.</param>
 	/// <param name="local">Whether positions are from there, not in the world.</param>
-	public GroundMesh( Vec3 low, bool local = false )
+	/// <param name="size">How wide a zone is in metres: Guerrilla's 511 unless given (Armageddon's are 255).</param>
+	public GroundMesh( Vec3 low, bool local = false, float size = ZoneGrid.Size )
 	{
 		_low = local ? Vec3.Zero : low;
-		_corner = new Vec3( ZoneGrid.Size, 0, 0 );
+		_size = size;
+		_corner = new Vec3( size, 0, 0 );
 	}
 
 	public void Add( List<int> triangles, Vec3[] positions, Vec3[] normals, Func<int, float> shown = null, Func<int, (Vec3 Tangent, Vector2 Uv)> road = null )
@@ -52,7 +55,7 @@ public sealed class GroundMesh
 					Position = Units.Point( at - _corner ),
 					Normal = normal,
 					Tangent = new Vector4( along.x, along.y, along.z, -1 ),
-					Place = new Vector2( at.X, at.Z ) / ZoneGrid.Size,
+					Place = new Vector2( at.X, at.Z ) / _size,
 					Road = uv,
 					HeightShown = new Vector2( at.Y, shown is null ? 0 : shown( from ) ),
 				} );
