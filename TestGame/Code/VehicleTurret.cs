@@ -74,17 +74,19 @@ public sealed class VehicleTurret
 		_second = shape.Tags.Find( x => x.Name == "mg_effect" && (x.Bone == _top?.Bone || x.Bone == _middle?.Bone) );
 	}
 
-	/// <summary>Its models, which are the mount's weapons'.</summary>
+	/// <summary>Its models.</summary>
 	public async Task Load()
 	{
 		if ( _row.Text( "turretmiddle/item" ) is { } item ) _middleItem = await Load( item );
 		if ( _row.Text( "weapon_thing" ) is { } thing ) _gun = await Load( thing );
 	}
 
+	/// <summary>A thing of items_3d.xtbl: among the weapons if one is made of it, else among the items, where turrets' are.</summary>
 	static async Task<Piece> Load( string thing )
 	{
-		var path = $"mount://{Edition.Ident}/weapons/{thing.ToLowerInvariant()}.vmdl";
 		var mount = await Sandbox.Mounting.Directory.Mount( Edition.Ident );
+		var path = $"mount://{Edition.Ident}/weapons/{thing.ToLowerInvariant()}.vmdl";
+		if ( mount?.GetByPath( path ) is null ) path = $"mount://{Edition.Ident}/items/{thing.ToLowerInvariant()}.vmdl";
 		if ( mount?.GetByPath( path ) is null ) return null;
 		var model = await Model.LoadAsync( path );
 		if ( model is null || model.IsError ) return null;

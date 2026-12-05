@@ -216,7 +216,8 @@ public sealed class GuerrillaVehicle : Component, Component.ICollisionListener
 		var start = VehicleShape.FromGame( from );
 		var hit = Scene.Trace.Sphere( radius * M, start, start + VehicleShape.FromGame( along ) * length ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "player" ).Run();
 		if ( !hit.Hit ) return null;
-		if ( hit.StartedSolid ) return new VehicleDynamics.Ground( 0, from + along * radius, -along, 1 );
+		// Sunk into the ground, which faces up: a wheel that points elsewhere, as one on a car on its roof, stands on none of it
+		if ( hit.StartedSolid ) return new VehicleDynamics.Ground( 0, from + along * radius, Vec3.UnitY, 1 );
 		return new VehicleDynamics.Ground( hit.Fraction, VehicleShape.ToGame( hit.HitPosition ), VehicleShape.ToGame( hit.Normal ) * M, 1 );
 	}
 

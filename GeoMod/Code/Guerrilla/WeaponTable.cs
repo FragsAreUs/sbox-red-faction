@@ -44,13 +44,14 @@ public static class WeaponTable
 	static string FileOf( string element, string name ) => Table.WithoutEnding( Table.First( Table.First( element, name ), "Filename" ) );
 
 	/// <summary>Those held in the campaign: not multiplayer's, turrets', bombs that fall from the air or ones for testing.</summary>
-	public static List<Weapon> Weapons( Func<string, string> read, Dictionary<string, Thing> things )
+	/// <param name="turrets">Instead the turrets' (Category Entries:Turrets), on vehicles and standing; their things are among items/ (see ModelMount).</param>
+	public static List<Weapon> Weapons( Func<string, string> read, Dictionary<string, Thing> things, bool turrets = false )
 	{
 		var weapons = new Dictionary<string, Weapon>();
 		foreach ( var row in Table.Elements( Table.Rows( read( "weapons.xtbl" ) ), "Weapon" ) )
 		{
 			string name = Table.First( row, "Name" ).ToLowerInvariant(), of = Table.First( row, "Category" );
-			if ( of.Contains( "MP " ) || of.Contains( "Turret" ) || of.Contains( "AirBomb" ) || name.EndsWith( "_debug" ) || name.StartsWith( "flag_" ) ) continue;
+			if ( of.Contains( "Turret" ) != turrets || of.Contains( "MP " ) || of.Contains( "AirBomb" ) || name.EndsWith( "_debug" ) || name.StartsWith( "flag_" ) ) continue;
 			if ( things.TryGetValue( Table.First( row, "Item_3d" ).ToLowerInvariant(), out var thing ) ) weapons.TryAdd( name, new Weapon( name, row, thing ) );
 		}
 		return weapons.Values.ToList();

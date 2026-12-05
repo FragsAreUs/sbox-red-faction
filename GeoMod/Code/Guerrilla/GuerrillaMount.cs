@@ -10,7 +10,7 @@ namespace GeoMod.Guerrilla;
 /// Red Faction: Guerrilla (Steam Edition): the buildings that lie in its archives and the campaign map's containers, as models
 /// (mount://rfg/buildings/..., mount://rfg/rocks/...), its people (mount://rfg/characters/...) and vehicles (mount://rfg/vehicles/...), their textures (mount://rfg/textures/...) and the map's zones
 /// (mount://rfg/zones/...), ground with its grass and small rocks (mount://rfg/ground/..., mount://rfg/foliage/...), its sounds (mount://rfg/sounds/...),
-/// its weapons (mount://rfg/weapons/...), every other mesh, item and landmark (see ModelMount.cs) and the pictures of its screens (mount://rfg/pictures/...). mount://rfg/buildings.txt, zones.txt, sounds.txt, vehicles.txt and weapons.txt list them.
+/// its weapons (mount://rfg/weapons/...), every other mesh, item and landmark (see ModelMount.cs) and the pictures of its screens (mount://rfg/pictures/...). mount://rfg/buildings.txt, zones.txt, sounds.txt, vehicles.txt, weapons.txt and turret_weapons.txt (the turrets', as weapons.txt) list them.
 /// </summary>
 public partial class GuerrillaMount : CharacterMount
 {
@@ -135,6 +135,7 @@ public partial class GuerrillaMount : CharacterMount
 			foreach ( var thing in WeaponTable.Models( weapons, things ) )
 				context.Add( ResourceType.Model, $"weapons/{thing.Name}", new WeaponLoader( thing ) );
 			context.Add( ResourceType.Text, "weapons.txt", new TextLoader( WeaponTable.Listing( ReadTable, weapons ) ) );
+			context.Add( ResourceType.Text, "turret_weapons.txt", new TextLoader( WeaponTable.Listing( ReadTable, WeaponTable.Weapons( ReadTable, things, true ) ) ) );
 			many = weapons.Count;
 
 			var sheets = new Dictionary<string, (string File, TextureEntry Entry)>();

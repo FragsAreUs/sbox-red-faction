@@ -169,7 +169,10 @@ public sealed class VehicleDriver : Component
 	/// <summary>Begins the next step, if there is one.</summary>
 	void Next()
 	{
-		if ( !_ahead.TryDequeue( out _step ) )
+		// A door that is open already, as getting out leaves it, isn't opened again
+		do _step = _ahead.TryDequeue( out var step ) ? step : null;
+		while ( _step is { Kind: "open door", Door: { } door } && Vehicle.Bones.Doors.GetValueOrDefault( door.Bone ) >= 1 );
+		if ( _step is null )
 		{
 			if ( _doing == Steps.In )
 			{
