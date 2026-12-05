@@ -71,8 +71,8 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 	static readonly Vector2 MeterAt = new( 461, 63 ), MeterSize = new( 358, 6 );
 
 	/// <summary>
-	/// Guerrilla's health (rfg_ui_hud_health.lua, health_change): blood from the screen's four corners (ui_hud_blood_gradient, its
-	/// group at the screen's middle scaled 2.02) as much as health is missing; the meter at the top only while hurt, red (as red as
+	/// Guerrilla's health (rfg_ui_hud_health.lua, health_change): dark red blood from the screen's four corners (ui_hud_blood_gradient,
+	/// its group at the screen's middle scaled 2.02) as much as health is missing; the meter at the top only while hurt, red (as red as
 	/// what is missing, at least half), blinking at 60 % and below; in a vehicle its health in orange, blinking at 30 % and below.
 	/// </summary>
 	void DrawHealth( ref Painter painter, GuerrillaPlayer player )
@@ -84,7 +84,9 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 		{
 			var quarter = new Vector2( 320, 192 ) * 2.02f * unit;
 			var middle = Screen.Size / 2;
-			var tint = Color.White.WithAlpha( (1 - health).Clamp( 0, 1 ) );
+			// The picture is a pale gradient: Guerrilla tints its group (health_bar_main) 0.22, 0.03, 0.03 for blood, and 1, 1, 1
+			// only while it swaps the picture for ui_hud_radiation (rfg_ui_hud_health.lua, health_change)
+			var tint = new Color( 0.22f, 0.03f, 0.03f, (1 - health).Clamp( 0, 1 ) );
 			foreach ( var (x, y) in new[] { (-1, -1), (1, -1), (-1, 1), (1, 1) } )
 				Flipped( ref painter, blood, new Rect( middle + new Vector2( x < 0 ? -quarter.x : 0, y < 0 ? -quarter.y : 0 ), quarter ), x > 0, y > 0, tint );
 		}
