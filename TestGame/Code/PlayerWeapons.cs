@@ -8,7 +8,8 @@ namespace RfgMountTest;
 /// <param name="Shape">What shape of it, as the world's buildings have no object.</param>
 /// <param name="Second">Whether it is a blow's second part, that reaches ahead of the weapon.</param>
 /// <param name="Times">How much of its damage it does.</param>
-public sealed record WeaponHit( WeaponData Weapon, WeaponData.Blow Blow, Vector3 Place, Vector3 Normal, Vector3 Way, GameObject Object, PhysicsShape Shape, bool Second = false, float Times = 1 );
+/// <param name="From">Where it was fired from, for its damage by the distance; unknown, it does the most.</param>
+public sealed record WeaponHit( WeaponData Weapon, WeaponData.Blow Blow, Vector3 Place, Vector3 Normal, Vector3 Way, GameObject Object, PhysicsShape Shape, bool Second = false, float Times = 1, Vector3? From = null );
 
 /// <summary>
 /// The player's weapons: what is in the hand and in the slots, how they come to hand and are reloaded, and how the body is held for them, by Guerrilla's

@@ -124,6 +124,7 @@ public class CharacterLoader : ResourceLoader<CharacterMount>
 			// s&box's documentation says from its parent, but its skin is made from where the bone is in the model
 			builder.AddBone( own, Point( bone.Position ), Rotation.Identity, bone.Parent < 0 ? null : names[bone.Parent] );
 		}
+		Ragdoll.Add( builder, bones, names, Point, _character.Scale );
 
 		foreach ( var shown in file.Parts.Where( x => _character.Parts?.Contains( x.Part ) ?? true ) )
 			foreach ( var part in file.Submeshes[shown.Submesh] )

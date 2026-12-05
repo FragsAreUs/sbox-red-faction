@@ -57,6 +57,7 @@ public static class GuerrillaSounds
 	{
 		StopAll();
 		s_lists = null;
+		s_voices = null;
 		s_known = new();
 		s_files.Clear();
 	}
@@ -152,6 +153,11 @@ public static class GuerrillaSounds
 		cue.Last = wave;
 		var path = $"mount://{Edition.Ident}/sounds/{cue.Name}.vsnd";
 		if ( wave > 0 ) path += $"/wave_{wave}.vsnd";
+		return await Start( cue, group, path, place, follow, volume, after, from, rises, away );
+	}
+
+	static async Task<GuerrillaSound> Start( Cue cue, Group group, string path, Vector3? place, GameObject follow, float volume, float after, float from, float rises, float away )
+	{
 		if ( !s_files.TryGetValue( path, out var file ) || !file.IsValid() )
 		{
 			file = SoundFile.Load( path );
@@ -187,6 +193,50 @@ public static class GuerrillaSounds
 		}
 		Playing.Add( sound );
 		return sound;
+	}
+
+	static Task<Dictionary<string, List<(string Name, Cue Cue)>>> s_voices;
+
+	/// <summary>
+	/// Says one of a persona's lines (rfg_voice_lines.xtbl's, as voc_pain), one of the ways it has at random, at a place and following something.
+	/// Null if it has none. The mount's voices.txt lists them: persona, the way's name (the line, then _2, _3 for the others), its gain, distances and group.
+	/// </summary>
+	public static async Task<GuerrillaSound> Say( string persona, string line, Vector3 place, GameObject follow = null )
+	{
+		if ( string.IsNullOrEmpty( persona ) || string.IsNullOrEmpty( line ) ) return null;
+		var voices = await (s_voices ??= ReadVoices());
+		if ( !voices.TryGetValue( $"{persona}/{line}".ToLowerInvariant(), out var ways ) || ways.Count == 0 ) return null;
+		var (name, cue) = ways[Game.Random.Int( 0, ways.Count - 1 )];
+		var lists = await (s_lists ??= Read());
+		float away = place.Distance( SoundSystem.Ear ) / M;
+		if ( cue.Max > 0 && away > cue.Max ) return null;
+		return await Start( cue, lists.Groups.GetValueOrDefault( cue.Group, s_noGroup ), $"mount://{Edition.Ident}/voices/{persona}/{name}.vsnd", place, follow, 1, 0, 0, 0, away );
+	}
+
+	static async Task<Dictionary<string, List<(string Name, Cue Cue)>>> ReadVoices()
+	{
+		var voices = new Dictionary<string, List<(string, Cue)>>();
+		var mount = await Sandbox.Mounting.Directory.Mount( Edition.Ident );
+		if ( mount?.GetByPath( $"mount://{Edition.Ident}/voices.txt" ) is not { } loader || await loader.GetOrCreate() is not string text ) return voices;
+		var all = new List<(string Persona, string Name, Cue Cue)>();
+		foreach ( var line in text.Split( '\n' ) )
+		{
+			var parts = line.TrimEnd( '\r' ).Split( '\t' );
+			if ( parts.Length < 6 ) continue;
+			float F( int n ) => float.TryParse( parts[n], NumberStyles.Float, CultureInfo.InvariantCulture, out float value ) ? value : 0;
+			all.Add( (parts[0], parts[1], new Cue( parts[1], 1, F( 2 ), 0, F( 3 ), F( 4 ), 0, 0, false, 0, false, false, (int)F( 5 ) )) );
+		}
+		var names = all.Select( x => $"{x.Persona}/{x.Name}" ).ToHashSet();
+		foreach ( var (persona, name, cue) in all )
+		{
+			// The other ways of a line are it with _2, _3, ...
+			var key = $"{persona}/{name}";
+			int under = name.LastIndexOf( '_' );
+			if ( under > 0 && int.TryParse( name.AsSpan( under + 1 ), out int n ) && n > 1 && names.Contains( $"{persona}/{name[..under]}" ) ) key = $"{persona}/{name[..under]}";
+			if ( !voices.TryGetValue( key, out var ways ) ) voices[key] = ways = new();
+			ways.Add( (name, cue) );
+		}
+		return voices;
 	}
 
 	/// <summary>"rfg_sound mov_male_jump" plays a sound five metres before the camera; without a name it stops them all.</summary>

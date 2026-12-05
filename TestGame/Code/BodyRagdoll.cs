@@ -1,0 +1,158 @@
+namespace RfgMountTest;
+
+/// <summary>
+/// A person gone limp: the ragdoll its model has (the mount's Ragdoll, Guerrilla's 12 parts) moves its bones instead of its animations. Knocked down
+/// it stays down a while (human_ragdoll_set_knockdown_timer, Re-Mars-tered 0xA31480) and then gets up; dead it stays. As in Guerrilla at most 8 lie
+/// about at once, the oldest dead one going, and a dead one goes after 210 to 240 s (RFA-Mod's notes, "People: Guerrilla's ragdoll").
+/// </summary>
+public sealed class BodyRagdoll : Component
+{
+	const float M = 39.37f;
+	const int Most = 8;
+	/// <summary>What is limp has this tag: what the player moves through.</summary>
+	public const string Tag = "ragdoll";
+
+	public SkinnedModelRenderer Body { get; set; }
+	public bool Dead { get; private set; }
+	/// <summary>Until when it stays down (Time.Now).</summary>
+	public float DownUntil { get; set; }
+	/// <summary>It may get up: where its hips are on the ground, its heading, and whether it lies on its back.</summary>
+	public Action<Vector3, float, bool> Rise { get; set; }
+
+	ModelPhysics _physics;
+	float _since, _goneAt = float.MaxValue;
+	readonly Dictionary<PhysicsBody, (Vector3 Velocity, float Heard)> _was = new();
+
+	/// <summary>Makes a body limp where its bones are now; the same one if it already is.</summary>
+	public static BodyRagdoll Start( SkinnedModelRenderer body, bool dead, float down )
+	{
+		if ( !body.IsValid() || body.Model is not { } model || model.Physics is null ) return null;
+		var ragdoll = body.GameObject.GetOrAddComponent<BodyRagdoll>();
+		ragdoll.Body = body;
+		ragdoll.Dead |= dead;
+		ragdoll.DownUntil = MathF.Max( ragdoll.DownUntil, Time.Now + down );
+		if ( ragdoll.Dead ) ragdoll._goneAt = Time.Now + Game.Random.Float( 210, 240 );
+		if ( !ragdoll._physics.IsValid() ) ragdoll.GoLimp();
+		ragdoll.Crowd();
+		return ragdoll;
+	}
+
+	public bool Limp => _physics.IsValid();
+
+	void GoLimp()
+	{
+		if ( GetComponent<MixedAnimation>() is { } mixed ) mixed.Enabled = false;
+		// Ours: the player walks through what lies about instead of being stopped by it
+		GameObject.Tags.Add( Tag );
+		_physics = GameObject.AddComponent<ModelPhysics>( false );
+		_physics.Model = Body.Model;
+		_physics.Renderer = Body;
+		_physics.Enabled = true;
+		_physics.CopyBonesFrom( Body, true );
+		_since = 0;
+		_was.Clear();
+	}
+
+	/// <summary>Too many lie about: the oldest dead goes.</summary>
+	void Crowd()
+	{
+		var all = Scene.GetAllComponents<BodyRagdoll>().Where( x => x.Limp ).ToList();
+		if ( all.Count <= Most ) return;
+		var oldest = all.Where( x => x.Dead && x != this && x.GetComponent<GuerrillaPlayer>() is null ).OrderBy( x => x._goneAt ).FirstOrDefault();
+		oldest?.GameObject.Destroy();
+	}
+
+	/// <summary>Its parts' bodies, in the model's order (the mount's Ragdoll: the head, then the hips).</summary>
+	IEnumerable<PhysicsBody> Parts => _physics.IsValid() ? _physics.Bodies.Select( x => x.Component?.PhysicsBody ).Where( x => x is not null ) : Enumerable.Empty<PhysicsBody>();
+
+	PhysicsBody Part( int index ) => _physics.IsValid() && index < _physics.Bodies.Count ? _physics.Bodies[index].Component?.PhysicsBody : null;
+
+	/// <summary>Pushes it where it was struck: the part nearest gets it.</summary>
+	/// <param name="impulse">In kilogram metres a second.</param>
+	public void Push( Vector3 place, Vector3 impulse )
+	{
+		var part = Parts.OrderBy( x => x.Position.DistanceSquared( place ) ).FirstOrDefault();
+		part?.ApplyImpulseAt( place, impulse * M );
+	}
+
+	/// <summary>Moves the part nearest where it was struck, in metres a second.</summary>
+	public void Nudge( Vector3 place, Vector3 velocity )
+	{
+		if ( Parts.OrderBy( x => x.Position.DistanceSquared( place ) ).FirstOrDefault() is { } part ) part.Velocity += velocity * M;
+	}
+
+	/// <summary>
+	/// Throws all of it, in metres a second, and turns its middle, in radians a second: Guerrilla turns only the head, hips, upper body and thighs
+	/// (havok_ragdoll_apply_angular_velocity's mask 0x3B, Re-Mars-tered 0x81DAB0), and the arms and shins trail after them.
+	/// </summary>
+	public void Throw( Vector3 velocity, Vector3 spin )
+	{
+		if ( !_physics.IsValid() ) return;
+		for ( int i = 0; i < _physics.Bodies.Count; i++ )
+		{
+			if ( _physics.Bodies[i].Component?.PhysicsBody is not { } part ) continue;
+			part.Velocity += velocity * M;
+			if ( (Turned >> i & 1) != 0 ) part.AngularVelocity += spin;
+		}
+	}
+
+	/// <summary>The parts an explosion turns, by the mount's Ragdoll's order (Guerrilla's enum ragdoll_part).</summary>
+	const int Turned = 0x3B;
+
+	/// <summary>Where its hips are.</summary>
+	public Vector3 Hips => Part( 1 )?.Position ?? WorldPosition;
+
+	/// <summary>Its animations take over again.</summary>
+	public void Stop()
+	{
+		if ( _physics.IsValid() ) _physics.Destroy();
+		_physics = null;
+		GameObject.Tags.Remove( Tag );
+		if ( GetComponent<MixedAnimation>( true ) is { } mixed ) mixed.Enabled = true;
+	}
+
+	protected override void OnFixedUpdate()
+	{
+		if ( !Limp ) return;
+		_since += Time.Delta;
+		Hear();
+		if ( Dead )
+		{
+			if ( Time.Now > _goneAt ) GameObject.Destroy();
+			return;
+		}
+		if ( Time.Now < DownUntil || Rise is null ) return;
+		// It gets up once it lies still, or after a while whatever it does
+		if ( Parts.Any( x => x.Velocity.Length > 0.5f * M ) && _since < 6 ) return;
+		var hips = Part( 1 )?.Transform ?? WorldTransform;
+		var ground = Scene.Trace.Ray( hips.Position + Vector3.Up * 0.5f * M, hips.Position + Vector3.Down * 3 * M ).IgnoreGameObjectHierarchy( GameObject ).Run();
+		var at = ground.Hit ? ground.EndPosition : hips.Position;
+		// The hips' forward is the body's up: which way it faces, and whether that is up
+		var facing = hips.Rotation.Forward;
+		bool onBack = facing.z > 0;
+		var head = Part( 0 )?.Position ?? at;
+		float heading = (onBack ? hips.Position - head : head - hips.Position).WithZ( 0 ).EulerAngles.yaw;
+		Stop();
+		Rise( at, heading, onBack );
+	}
+
+	/// <summary>A part that strikes something is heard, as a prop is (HitEffects.Collide, as flesh).</summary>
+	void Hear()
+	{
+		if ( Scene.GetSystem<HitEffects>() is not { } hits || Scene.GetAllComponents<WorldStreamer>().FirstOrDefault() is not { } world ) return;
+		foreach ( var part in Parts )
+		{
+			var now = part.Velocity / M;
+			if ( !_was.TryGetValue( part, out var was ) ) was = (now, -1);
+			_was[part] = (now, was.Heard);
+			// What it lost along the way it went is what it struck
+			var lost = was.Velocity - now;
+			if ( _since < 0.1f || was.Velocity.LengthSquared < 1 || lost.Dot( was.Velocity.Normal ) < 1 || _since - was.Heard < 0.25f ) continue;
+			_was[part] = (now, _since);
+			var down = Scene.Trace.Ray( part.Position, part.Position + lost.Normal * 0.5f * M ).IgnoreGameObjectHierarchy( GameObject ).Run();
+			var on = down.Hit ? world.SurfaceOf( down ) : ("terrain", "solid");
+			float against = lost.LengthSquared;
+			hits.Collide( ("flesh", "solid"), on, part.Position, part.Mass, 0.5f, against, 0, part.AngularVelocity.LengthSquared, true, 0, true, 0, this );
+		}
+	}
+}

@@ -374,7 +374,7 @@ public sealed partial class PlayerWeapons
 			bool built = World?.PieceOf( hit.Shape ) is not null;
 			object thing = built ? hit.Shape : hit.GameObject.IsValid() ? hit.GameObject : hit.Body;
 			if ( thing is not null && !struck.Add( thing ) ) continue;
-			var shot = new WeaponHit( data, null, hit.HitPosition, hit.Normal, way, hit.GameObject, hit.Shape );
+			var shot = new WeaponHit( data, null, hit.HitPosition, hit.Normal, way, hit.GameObject, hit.Shape, From: muzzle );
 			Scene.GetSystem<HitEffects>()?.Shot( shot, OnTo( hit ) );
 			ShotHit?.Invoke( shot );
 			// One whose bullets explode where they hit, as the nano rifle's swarm does
@@ -688,6 +688,7 @@ public sealed partial class PlayerWeapons
 		var blow = new WeaponHit( Current.Data, _blow, hit.HitPosition, hit.Normal, way, hit.GameObject, hit.Shape, second, times );
 		var on = OnTo( hit );
 		bool through = held ? WorldDamage.Blow( World, blow ) : GoesThrough( hit );
+		BodyDamage.Blow( blow );
 		SwingHit?.Invoke( blow );
 		// One effect a blow, and one of what stops it
 		if ( !_marked || !through ) Scene.GetSystem<HitEffects>()?.Blow( blow, on );

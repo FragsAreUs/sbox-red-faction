@@ -91,7 +91,7 @@ public partial class GuerrillaMount : CharacterMount
 		context.Add( ResourceType.Text, "sounds.txt", new SoundListLoader() );
 		foreach ( var (persona, cue) in Voices )
 			context.Add( ResourceType.Sound, $"voices/{persona}/{cue.Name}", new SoundLoader( cue ) );
-		context.Add( ResourceType.Text, "voices.txt", new TextLoader( string.Join( '\n', Voices.Select( x => $"{x.Persona}\t{x.Cue.Name}" ) ) ) );
+		context.Add( ResourceType.Text, "voices.txt", new TextLoader( string.Join( '\n', Voices.Select( x => FormattableString.Invariant( $"{x.Persona}\t{x.Cue.Name}\t{x.Cue.Gain}\t{x.Cue.Min}\t{x.Cue.Max}\t{x.Cue.Group}" ) ) ) ) );
 		context.Add( ResourceType.Text, "music.txt", new MusicListLoader() );
 		context.Add( ResourceType.Text, "footsteps.txt", new FootstepLoader() );
 		context.Add( ResourceType.Text, "effects.txt", new EffectListLoader() );

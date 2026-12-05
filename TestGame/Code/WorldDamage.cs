@@ -48,6 +48,7 @@ public static class WorldDamage
 	/// <summary>An explosion's push on what lies about, and what else it sets off.</summary>
 	public static void Push( Scene scene, Vector3 at, Explosions.Kind kind, GameObject owner )
 	{
+		BodyDamage.Explode( scene, at, kind, owner );
 		foreach ( var prop in scene.GetAllComponents<PushedProp>().ToList() )
 		{
 			if ( prop.GetComponent<Rigidbody>() is not { } body ) continue;
@@ -71,6 +72,7 @@ public static class WorldDamage
 	/// <summary>A shot hit something. What flies does its damage by its explosion.</summary>
 	public static void Shot( WorldStreamer world, WeaponHit hit )
 	{
+		if ( BodyDamage.Shot( hit ) ) return;
 		if ( hit.Weapon.HasProjectile || hit.Weapon.IsThrown || world.PieceOf( hit.Shape ) is not { } held ) return;
 		var (building, structure) = (held.Building, held.Building.Structure);
 		int part = structure.PartOf( held.Piece );

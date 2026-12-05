@@ -116,7 +116,7 @@ public sealed class VehicleGuns : GameObjectSystem<VehicleGuns>
 		var hit = Scene.Trace.Ray( from, from + way * reach * M ).IgnoreGameObjectHierarchy( owner ).UseHitboxes().Run();
 		if ( hit.Hit )
 		{
-			var shot = new WeaponHit( data, null, hit.HitPosition, hit.Normal, way, hit.GameObject, hit.Shape );
+			var shot = new WeaponHit( data, null, hit.HitPosition, hit.Normal, way, hit.GameObject, hit.Shape, From: from );
 			Scene.GetSystem<HitEffects>()?.Shot( shot, On( hit ) );
 			if ( World is { } world ) WorldDamage.Shot( world, shot );
 			if ( data.Explosion is { Length: > 0 } explosion )

@@ -84,12 +84,33 @@ public sealed class GuerrillaPlayer : Component
 	{
 		Home = WorldPosition;
 		_camera = GetOrAddComponent<GuerrillaCamera>();
+		Thing = GetOrAddComponent<WorldThing>();
+		Thing.Kind = ThingKind.Player;
+		Thing.Team = "Guerilla";
+		Thing.Died += ( _, hurt ) => Die( hurt );
+		Thing.Hurted += ( _, _ ) => Cry( "voc_pain_pc" );
+		GuerrillaHud.Health ??= player => (player.Thing?.Share ?? 1, null);
 		_ = Dress();
 	}
+
+	/// <summary>His hit points and what hurts him.</summary>
+	public WorldThing Thing { get; private set; }
+	/// <summary>Whether he lies limp: knocked down or dead.</summary>
+	public bool Down => GetComponent<BodyRagdoll>()?.Limp ?? false;
+	/// <summary>When he comes back after dying (Time.Now).</summary>
+	float _backAt = -1;
+	/// <summary>How long after dying he comes back where he started, in seconds. Ours: Guerrilla's death screen and safehouses are still to come.</summary>
+	const float DeadFor = 6;
 
 	async Task Dress()
 	{
 		await Sandbox.Mounting.Directory.Mount( Edition.Ident );
+		// His hit points are character.xtbl's for him
+		if ( (await PeopleTables.Get()).Characters.GetValueOrDefault( Character ) is { } him && Thing.IsValid() )
+		{
+			Thing.MostHealth = Thing.Health = him.Health;
+			_persona = him.Personas.FirstOrDefault();
+		}
 		var model = await Model.LoadAsync( $"mount://{Edition.Ident}/characters/{Character}.vmdl" );
 		if ( !this.IsValid() || model is null || model.IsError ) return;
 		_body = AddComponent<SkinnedModelRenderer>();
@@ -131,6 +152,12 @@ public sealed class GuerrillaPlayer : Component
 		if ( Flying ) return;
 
 		float delta = MathF.Min( Time.Delta, 0.05f );
+		if ( Thing.Dead || Down )
+		{
+			if ( Thing.Dead && _backAt >= 0 && Time.Now >= _backAt ) ComeBack();
+			_camera.Follow( this, delta );
+			return;
+		}
 		if ( Waiting ) WaitForGround( delta );
 		else
 		{
@@ -411,7 +438,7 @@ public sealed class GuerrillaPlayer : Component
 
 	SceneTraceResult Body( Vector3 from, Vector3 to )
 	{
-		var trace = Scene.Trace.Capsule( new Capsule( Vector3.Up * (Radius + Lift) * M, Vector3.Up * (Height - Radius) * M, Radius * M ), from, to );
+		var trace = Scene.Trace.Capsule( new Capsule( Vector3.Up * (Radius + Lift) * M, Vector3.Up * (Height - Radius) * M, Radius * M ), from, to ).WithoutTags( BodyRagdoll.Tag );
 		var hit = trace.Run();
 		if ( !hit.StartedSolid ) return hit;
 		// He doesn't fall through what came down on him
@@ -438,7 +465,7 @@ public sealed class GuerrillaPlayer : Component
 		var middle = place + Vector3.Up * Height / 2 * M;
 		var away = Vector3.Zero;
 		var seen = new HashSet<PhysicsBody>();
-		foreach ( var hit in Scene.Trace.Capsule( new Capsule( Vector3.Zero, Vector3.Up * (Height - 2 * Radius - Lift) * M, Radius * M ), from, from + Vector3.Up * 0.01f ).RunAll() )
+		foreach ( var hit in Scene.Trace.Capsule( new Capsule( Vector3.Zero, Vector3.Up * (Height - 2 * Radius - Lift) * M, Radius * M ), from, from + Vector3.Up * 0.01f ).WithoutTags( BodyRagdoll.Tag ).RunAll() )
 		{
 			var body = hit.Body;
 			if ( !hit.StartedSolid || !body.IsValid() || body.BodyType != PhysicsBodyType.Dynamic || !seen.Add( body ) ) continue;
@@ -573,6 +600,7 @@ public sealed class GuerrillaPlayer : Component
 		if ( State == States.Fall || (State == States.Jump && _stateFor > 0.1f) )
 		{
 			Impact = _speedDown;
+			Landed( Impact );
 			State = States.Standard;
 			_stateFor = 0;
 			// He lands low and stands up if there is room
@@ -581,6 +609,76 @@ public sealed class GuerrillaPlayer : Component
 			StandUp();
 		}
 		_air = _speedDown = 0;
+	}
+
+	string _persona;
+	float _painAgain;
+
+	/// <summary>
+	/// Falling faster than Player_safe_fall_speed hurts him, in a straight line up to all his hit points at Player_fatal_fall_speed, times the
+	/// difficulty's (human_move_fall_do_landing_damage, Re-Mars-tered 0xAD4D90).
+	/// </summary>
+	void Landed( float speed )
+	{
+		if ( PeopleTables.Now is not { } tables || speed <= tables.PlayerSafeFall ) return;
+		float share = ((speed - tables.PlayerSafeFall) / MathF.Max( 0.01f, tables.PlayerFatalFall - tables.PlayerSafeFall )).Clamp( 0, 1 );
+		Thing.Take( new Hurt( share * Thing.MostHealth * tables.Hard( PeopleTables.Falling ), DamagedBy.None, null, WorldPosition, Vector3.Down ) );
+	}
+
+	/// <summary>Knocks him down: he goes limp 1.5 s (human_ragdoll_set_knockdown_timer) and gets up. Null if he can't.</summary>
+	public BodyRagdoll KnockDown( Hurt hurt )
+	{
+		if ( Flying || Thing.Dead ) return null;
+		var ragdoll = BodyRagdoll.Start( _body, false, 1.5f );
+		if ( ragdoll is null ) return null;
+		if ( _weapons.IsValid() ) _weapons.Away = true;
+		ragdoll.Rise = GetUp;
+		if ( hurt is { Push: > 0 } ) ragdoll.Push( hurt.Place, hurt.Way * hurt.Push );
+		return ragdoll;
+	}
+
+	void GetUp( Vector3 at, float heading, bool onBack )
+	{
+		WorldPosition = at;
+		WorldRotation = Rotation.FromYaw( heading );
+		Velocity = _moving = Vector3.Zero;
+		State = States.Standard;
+		if ( _weapons.IsValid() ) _weapons.Away = false;
+		Mixer?.Act( onBack ? "back getup" : "fwd getup" );
+	}
+
+	void Die( Hurt hurt )
+	{
+		Cry( "voc_death_pc" );
+		if ( _weapons.IsValid() ) _weapons.Away = true;
+		var ragdoll = BodyRagdoll.Start( _body, true, 0 );
+		if ( ragdoll is not null && hurt.Push > 0 ) ragdoll.Push( hurt.Place, hurt.Way * hurt.Push );
+		_backAt = Time.Now + DeadFor;
+	}
+
+	/// <summary>Back where he started, whole.</summary>
+	void ComeBack()
+	{
+		_backAt = -1;
+		if ( GetComponent<BodyRagdoll>() is { } ragdoll )
+		{
+			ragdoll.Stop();
+			ragdoll.Destroy();
+		}
+		Thing.Heal();
+		if ( _weapons.IsValid() ) _weapons.Away = false;
+		PutAt( Home );
+	}
+
+	/// <summary>His voice, pain at most every 2 s (human_play_pain_sound).</summary>
+	void Cry( string line )
+	{
+		if ( line.StartsWith( "voc_pain" ) )
+		{
+			if ( Time.Now < _painAgain ) return;
+			_painAgain = Time.Now + 2;
+		}
+		_ = GuerrillaSounds.Say( _persona, line, WorldPosition + Vector3.Up * 1.6f * M, GameObject );
 	}
 
 	void Turn( float delta )
@@ -600,12 +698,14 @@ public sealed class GuerrillaPlayer : Component
 	/// <summary>What he may play soon, to have it loaded.</summary>
 	static readonly string[] s_states = { "stand", "run", "crouch", "crouch walk", "stand jump start", "run jump start", "calm fall state", "calm fall run state" };
 	static readonly string[] s_landings = { "land normal", "land normal stop", "land run", "land run stop", "land hard", "land light" };
+	/// <summary>What he does getting up after he was knocked down: loaded before, as an action not loaded when it is asked for isn't done.</summary>
+	static readonly string[] s_getUps = { "back getup", "fwd getup" };
 
 	/// <summary>Fades between what he does, by Guerrilla's rules.</summary>
 	void Animate( float delta )
 	{
 		if ( _mixed?.Mixer is not { } mixer ) return;
-		if ( !_loaded ) _loaded = mixer.Load( s_states, s_landings );
+		if ( !_loaded ) _loaded = mixer.Load( s_states, s_landings ) & mixer.Load( Array.Empty<string>(), s_getUps );
 		float speed = Velocity.WithZ( 0 ).Length;
 
 		bool jumping = _jumpIn >= 0 || State == States.Jump, falling = State == States.Fall;
