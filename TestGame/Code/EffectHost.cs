@@ -77,21 +77,37 @@ public sealed class EffectHost
 	public void Run( Slot slot, string effect )
 	{
 		slot.Effect?.Stop();
-		slot.Effect = !slot.Dead && effect is not null && _lists.Kinds.TryGetValue( effect, out var kind ) ? new GuerrillaEffect( kind, PlaceOf( slot ), true ) : null;
+		slot.Effect = !slot.Dead && effect is not null && _lists.Kinds.TryGetValue( effect, out var kind ) ? new GuerrillaEffect( kind, PlaceOf( slot ), true, seen: true ) : null;
 	}
 
 	/// <summary>Starts all that run from the start.</summary>
 	public void Start( bool night )
 	{
 		for ( int n = 0; n < Slots.Count; n++ )
+			if ( Starts( n ) && (!NightOnly( Slots[n] ) || night) ) Run( Slots[n], Slots[n].On.Effect );
+	}
+
+	/// <summary>Night came or went: those that run only at night start or stop.</summary>
+	public void SetNight( bool night )
+	{
+		for ( int n = 0; n < Slots.Count; n++ )
 		{
 			var slot = Slots[n];
-			if ( slot.On.Effect == "" || (slot.On.Flags & EffectLists.PointFlags.NightOnly) != 0 && !night ) continue;
-			// The second of these runs while someone is at it
-			if ( Thing.Kind == "miss_comp_adv_a" && n == 1 ) continue;
-			if ( Thing.Kind == "tank_fire01_a" && Place.Rotation.Up.z < Upright ) continue;
-			Run( slot, slot.On.Effect );
+			if ( !NightOnly( slot ) || slot.Dead || !Starts( n ) ) continue;
+			if ( !night ) Run( slot, null );
+			else if ( slot.Effect is null ) Run( slot, slot.On.Effect );
 		}
+	}
+
+	static bool NightOnly( Slot slot ) => (slot.On.Flags & EffectLists.PointFlags.NightOnly) != 0;
+
+	/// <summary>Whether one runs from the start, night or not.</summary>
+	bool Starts( int n )
+	{
+		if ( Slots[n].On.Effect == "" ) return false;
+		// The second of these runs while someone is at it
+		if ( Thing.Kind == "miss_comp_adv_a" && n == 1 ) return false;
+		return Thing.Kind != "tank_fire01_a" || Place.Rotation.Up.z >= Upright;
 	}
 
 	/// <param name="where">Where it is now.</param>
@@ -126,7 +142,10 @@ public sealed class EffectHost
 		}
 	}
 
-	/// <summary>What it stands on broke: what is at a piece that came off goes with it, the rest once most of it is gone.</summary>
+	/// <summary>
+	/// What it stands on broke: what is at a piece that came off goes with it, the rest once most of it is gone. One at a named place
+	/// (a kiosk's screen) goes too once the piece there came off, though it isn't destroyed by itself: a toppled kiosk is loose, not gone.
+	/// </summary>
 	public void Check( Structure structure, EffectSystem effects )
 	{
 		if ( structure is not { Touched: true } || structure.File.Pieces.Count == 0 ) return;
@@ -136,6 +155,7 @@ public sealed class EffectHost
 			if ( slot.Dead ) continue;
 			bool dies = Destroyed;
 			if ( slot.On.IsPoint ) dies = structure.PartOf( structure.PieceAt( slot.Local.Position ) ) != 0;
+			else if ( slot.On.Point != "" ) dies |= structure.PartOf( structure.PieceAt( slot.Local.Position ) ) != 0;
 			if ( !dies ) continue;
 			slot.Dead = true;
 			Run( slot, null );

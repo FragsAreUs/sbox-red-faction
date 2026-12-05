@@ -18,6 +18,15 @@ public sealed class EffectLook
 
 	sealed record Parts( byte[] Bytes, string[] Lines, EffectSummary Summary );
 
+	/// <summary>
+	/// How far off it is seen, in metres, from vfx.xtbl's LOD: it fades from Fading_start to Fading_end (0 without), whether it comes back
+	/// once nearer again (Restore), and how far off it may start at all (Spawning's Distance, 0 without).
+	/// </summary>
+	public sealed record Reach( float Start, float End, bool Restore, float Spawns );
+
+	/// <summary>Its reach; null for one whose vfx.xtbl entry has no LOD.</summary>
+	public Reach Seen { get; private init; }
+
 	public string Name { get; }
 	public byte[] Bytes { get; }
 	/// <summary>By emitter: null for one whose texture can't be read.</summary>
@@ -39,6 +48,7 @@ public sealed class EffectLook
 	static readonly Dictionary<string, Task<EffectLook>> s_looks = new();
 	static readonly Dictionary<string, Texture> s_textures = new();
 	static Task<Dictionary<string, string>> s_files;
+	static readonly Dictionary<string, Reach> s_reaches = new();
 	static string s_edition;
 
 	/// <summary>Reads them all again when next asked for: what was read is kept by the editor between plays, and through code reloads.</summary>
@@ -46,6 +56,7 @@ public sealed class EffectLook
 	{
 		s_looks.Clear();
 		s_textures.Clear();
+		s_reaches.Clear();
 		s_files = null;
 	}
 
@@ -83,6 +94,11 @@ public sealed class EffectLook
 		{
 			if ( Inside( entry, "Name" ) is not { Length: > 0 } visual || Inside( entry, "Filename" ) is not { Length: > 0 } file ) continue;
 			files.TryAdd( visual, file.EndsWith( ".effectx" ) ? file[..^8] : file );
+			if ( Inside( entry, "LOD" ) is not { } lod ) continue;
+			static float Number( string text ) => float.TryParse( text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float value ) ? value : 0;
+			var spawning = Inside( lod, "Spawning" );
+			s_reaches.TryAdd( visual, new Reach( Number( Inside( lod, "Fading_start" ) ), Number( Inside( lod, "Fading_end" ) ), Inside( lod, "Restore" ) != "false",
+				spawning is null ? 0 : Number( Inside( spawning, "Distance" ) ) ) );
 		}
 		return files;
 	}
@@ -122,7 +138,7 @@ public sealed class EffectLook
 			if ( line.Length < 3 || Load( mount, line[0] ) is not { } texture ) continue;
 			sprites[n] = new Sprite( texture, Math.Max( 1, int.Parse( line[1] ) ), Math.Max( 1, int.Parse( line[2] ) ) );
 		}
-		return new EffectLook( name, parts.Bytes, sprites, hidden );
+		return new EffectLook( name, parts.Bytes, sprites, hidden ) { Seen = s_reaches.GetValueOrDefault( visual ) };
 	}
 
 	/// <summary>A texture by its name, or null.</summary>

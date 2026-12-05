@@ -40,9 +40,30 @@ public sealed partial class GuerrillaMap
 	/// <summary>Screen pixels a pixel of the world picture.</summary>
 	float PictureScale => Screen.Height / (ViewMetres / ZoneMetres * ZonePixels);
 
+	/// <summary>
+	/// The game's time while the world map is open: as good as stopped, so nothing moves, steps its physics or thinks, while the map
+	/// goes on in real time. Not s&amp;box's 0: that makes a frame's time 0, which the game's code divides by in places (turning,
+	/// spines, vehicle sounds, cloth); a millionth keeps those finite, and a physics step comes once in hours of the map open.
+	/// </summary>
+	const float Paused = 1e-6f;
+
+	/// <summary>The game's time scale before the world map opened, given back when it closes.</summary>
+	float _timeScaleWas = 1;
+
+	/// <summary>The game's sounds the world map paused when it opened: only its own are heard while it is open.</summary>
+	readonly List<GuerrillaSound> _hushed = new();
+
 	void OpenMap( GuerrillaPlayer player )
 	{
 		Open = true;
+		_timeScaleWas = Scene.TimeScale;
+		Scene.TimeScale = Paused;
+		foreach ( var sound in GuerrillaSounds.Playing )
+		{
+			if ( !sound.Handle.IsValid() || sound.Handle.Paused ) continue;
+			sound.Handle.Paused = true;
+			_hushed.Add( sound );
+		}
 		_centre = PictureAt( PlaceOf( player ) );
 		_zoom = ZoomLeast;
 		_miniZoom.Set( false );
@@ -54,6 +75,15 @@ public sealed partial class GuerrillaMap
 	void Close( bool sound )
 	{
 		Open = false;
+		Scene.TimeScale = _timeScaleWas;
+		foreach ( var hushed in _hushed )
+		{
+			if ( !hushed.Handle.IsValid() ) continue;
+			hushed.Handle.Paused = false;
+			// Kept on as it was, should it have been taken for over while paused
+			if ( !GuerrillaSounds.Playing.Contains( hushed ) ) GuerrillaSounds.Playing.Add( hushed );
+		}
+		_hushed.Clear();
 		_zoomIn.Set( false );
 		_zoomOut.Set( false );
 		_scroll.Set( false );
@@ -66,7 +96,8 @@ public sealed partial class GuerrillaMap
 
 	void FullMapKeys( GuerrillaPlayer player )
 	{
-		float delta = Time.Delta;
+		// In real time: the game's is paused
+		float delta = RealTime.Delta;
 		var pan = new Vector2( (Input.Down( "right" ) ? 1 : 0) - (Input.Down( "left" ) ? 1 : 0), (Input.Down( "backward" ) ? 1 : 0) - (Input.Down( "forward" ) ? 1 : 0) );
 		_centre += pan * PanPerSecond * (ViewMetres / ZoneMetres * ZonePixels) * delta;
 		_scroll.Set( pan != Vector2.Zero );

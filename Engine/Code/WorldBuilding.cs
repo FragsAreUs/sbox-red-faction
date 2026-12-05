@@ -533,6 +533,7 @@ public sealed partial class WorldBuilding
 	public void Update( WorldStreamer world, float delta )
 	{
 		SwitchOffAhead();
+		Grow( delta );
 		foreach ( var chunk in Chunks.ToList() )
 		{
 			if ( !chunk.Body.IsValid() )

@@ -106,6 +106,7 @@ public sealed class GuerrillaEffect
 		Over = true;
 		if ( Cue is not null || Kind.SoundEnds ) Sound?.Stop( Fade );
 		_loop?.Stop();
-		Visual?.Stop();
+		if ( Kind.KillsParticles ) Visual?.Kill( Kind.KillFade );
+		else Visual?.Stop();
 	}
 }

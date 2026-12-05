@@ -40,6 +40,7 @@ public sealed partial class PlayerWeapons
 		// Which key it is is this game's choice
 		if ( Input.Pressed( "use" ) && GetComponent<VehicleDriver>() is not { Uses: true } ) Blow( data.IsMelee ? "tertiary" : "primary" );
 
+		Cool( data );
 		bool pressed = Input.Pressed( "attack1" ), held = Input.Down( "attack1" );
 		if ( !held ) StopLoop();
 		if ( !held || _spunWith != data ) SpinDown();
@@ -84,6 +85,82 @@ public sealed partial class PlayerWeapons
 		return to > from && float.TryParse( text.AsSpan( from + 7, to - from - 7 ), NumberStyles.Float, CultureInfo.InvariantCulture, out float value ) ? value : otherwise;
 	}
 
+	/// <summary>How hot what overheats is, 0 to 1, and whether it overheated: then it doesn't fire until it has cooled.</summary>
+	float _heat;
+	bool _overheated;
+	GuerrillaEffect _overheat;
+
+	/// <summary>
+	/// Each shot of one that overheats heats it by its Overheat_Percent_Per_Shot (the repair tool's 0.1); at full, weapon::set_overheat_percent
+	/// marks it overheated and runs its Overheated_effect at the muzzle. It cools by all of it in Overheat_Cool_Down_Time seconds and fires
+	/// again once cool: both guesses, what cools Guerrilla's isn't read (set_overheat_percent's callers are turrets').
+	/// </summary>
+	void Heat( WeaponData data )
+	{
+		_heat = MathF.Min( 1, _heat + data.Values.Number( "overheat_percent_per_shot" ) );
+		if ( _heat < 1 || _overheated ) return;
+		_overheated = true;
+		StopLoop();
+		if ( data.Values.Text( "visuals/overheated_effect" ) is { Length: > 0 } name ) _overheat = Scene.GetSystem<EffectSystem>()?.Run( name, Muzzle, goes: true );
+	}
+
+	void Cool( WeaponData data )
+	{
+		if ( _overheat is not null ) _overheat.Place = Muzzle;
+		if ( _heat <= 0 ) return;
+		_heat = MathF.Max( 0, _heat - Time.Delta / MathF.Max( data.Values.Number( "overheat_cool_down_time", 2 ), 0.1f ) );
+		if ( _heat > 0 || !_overheated ) return;
+		_overheated = false;
+		_overheat?.Stop();
+		_overheat = null;
+	}
+
+	static Task<float> s_repairRange, s_repairRadius;
+
+	/// <summary>A tweak_table number once it is read, what Guerrilla's exe starts with until then.</summary>
+	static float Tuned( ref Task<float> read, string name, float otherwise )
+	{
+		read ??= Tweak( name, otherwise );
+		return read.IsCompletedSuccessfully ? read.Result : otherwise;
+	}
+
+	/// <summary>
+	/// The repair tool's shot (weapon::fire_repair, RM 0xBE2310): what of a building stands within tweak_table's Repair_radius (1.6 m; the exe's
+	/// own 1) of a place is repaired. Each link there gets back the weapon's Default_Refire_Delay in milliseconds × 45: fire_repair hands
+	/// rfg_dyn_repair_sphere the delay × 1000 (parse_weapon_info keeps it in seconds), and rfg_dyn_apply_repair multiplies it by a number of
+	/// Guerrilla's own at 0x16502F8 (RM 0x7340D6). The repair tool's 200 ms come to 9,000 a shot, against a link's area × LinkStrength × 1,000.
+	/// </summary>
+	void Repair( WeaponData data, Vector3 at )
+	{
+		float radius = Tuned( ref s_repairRadius, "Repair_radius", 1 ) * M, amount = data.RefireTime * 1000 * 45;
+		if ( World is not { } world ) return;
+		foreach ( var (building, _) in world.BuildingsNear( at, radius ) ) building.Repair( at, radius, amount );
+	}
+
+	/// <summary>One of upgrades.xtbl's values at its first level, what Guerrilla gives before any is bought.</summary>
+	internal static async Task<float> Upgrade( string name, float otherwise )
+	{
+		var mount = await Sandbox.Mounting.Directory.Mount( Edition.Ident );
+		if ( mount?.GetByPath( $"mount://{Edition.Ident}/tables/upgrades.xtbl" ) is not { } loader || await loader.GetOrCreate() is not string text ) return otherwise;
+		int at = text.IndexOf( $"<Name>{name}</Name>", StringComparison.OrdinalIgnoreCase );
+		int from = at < 0 ? -1 : text.IndexOf( "<Value>", at, StringComparison.OrdinalIgnoreCase );
+		int to = from < 0 ? -1 : text.IndexOf( "</Value>", from, StringComparison.OrdinalIgnoreCase );
+		return to > from && float.TryParse( text.AsSpan( from + 7, to - from - 7 ), NumberStyles.Float, CultureInfo.InvariantCulture, out float value ) ? value : otherwise;
+	}
+
+	static Task<float> s_charges;
+
+	/// <summary>
+	/// Whether he may throw another remote charge: can_fire_charge refuses once he has as many out as upgrade_get_max_charges,
+	/// upgrades.xtbl's remote_charge_count (2 before any upgrade).
+	/// </summary>
+	bool MayThrowCharge()
+	{
+		s_charges ??= Upgrade( "remote_charge_count", 2 );
+		float most = s_charges.IsCompletedSuccessfully ? s_charges.Result : 2;
+		return _thrown.Count( x => x.IsValid() && x.Weapon.Class == "thrown_charge" ) < most;
+	}
+
 	void Play( string cue )
 	{
 		if ( !string.IsNullOrEmpty( cue ) ) _ = GuerrillaSounds.Play( cue, WorldPosition, GameObject, true );
@@ -107,6 +184,11 @@ public sealed partial class PlayerWeapons
 		if ( !pressed && !(held && data.Trigger != "single") && !_delayed ) return;
 		// The grinder's spinning up paces it
 		if ( Equipping || Reloading || Striking || _refire > 0 && data.Trigger != "charge" ) return;
+		if ( _overheated )
+		{
+			StopLoop();
+			return;
+		}
 		if ( _player.SprintLeft > 0 )
 		{
 			_delayed = false;
@@ -209,7 +291,7 @@ public sealed partial class PlayerWeapons
 		var eye = Scene.Camera.WorldPosition;
 		// From beside him on, not from the camera behind
 		var from = eye + ahead * (WorldPosition - eye).WithZ( 0 ).Length;
-		float reach = data.Class is "repair" ? 3 : 250;
+		float reach = 250;
 		if ( !Current.Model.Tag( "muzzle_flash", out var muzzle ) ) muzzle = new Transform( from );
 		Flash( data, muzzle.Position, ahead );
 		if ( data.HasProjectile )
@@ -223,6 +305,16 @@ public sealed partial class PlayerWeapons
 				Launch( data, muzzle.Position, way * data.Values.Number( "projectile_info/start_speed" ) + aside );
 				Fired?.Invoke( data, muzzle.Position, way );
 			}
+		}
+		else if ( data.Class == "repair" )
+		{
+			// weapon::fire repairs Repair_range ahead of the muzzle the way he aims (RM 0xBEBEB8), and process_repair has the swarm (Special_Effect)
+			// there (RM 0xBEC388): Guerrilla keeps one going and moves it, here one each shot
+			var at = muzzle.Position + ahead * Tuned( ref s_repairRange, "Repair_range", 3 ) * M;
+			Fired?.Invoke( data, muzzle.Position, ahead );
+			if ( data.Values.Text( "visuals/special_effect" ) is { Length: > 0 } swarm ) Scene.GetSystem<EffectSystem>()?.Run( swarm, new Transform( at, Rotation.LookAt( ahead ) ) );
+			Repair( data, at );
+			Heat( data );
 		}
 		else if ( data.Class == "arc_welder" )
 		{
@@ -401,6 +493,7 @@ public sealed partial class PlayerWeapons
 			DryFired?.Invoke( data );
 			return;
 		}
+		if ( data.Class == "thrown_charge" && !MayThrowCharge() ) return;
 		bool places = data.ProjectileFlag( "placeable" );
 		var centre = WorldPosition + Vector3.Up * (_player.Crouching ? 0.6f : 0.9f) * M;
 		_atWall = places && Scene.Trace.Ray( centre, centre + WorldRotation.Forward * 2 * M ).IgnoreGameObjectHierarchy( GameObject ).Run().Hit;
@@ -456,13 +549,20 @@ public sealed partial class PlayerWeapons
 		}
 	}
 
-	/// <summary>Sets off the charges he has thrown.</summary>
+	/// <summary>
+	/// Sets off the charges he has thrown that have stuck, one every 250 ms (detonate_charges, RM 0x1694728); those still in the air stay.
+	/// </summary>
 	void Detonate()
 	{
 		if ( Equipping || Striking || Throwing ) return;
 		_mixed.Mixer.Do( "stand fire", 0, true );
+		float after = 0;
 		foreach ( var thrown in _thrown.ToArray() )
-			if ( thrown.IsValid() && thrown.Weapon.Class == "thrown_charge" ) thrown.End( null );
+		{
+			if ( !thrown.IsValid() || thrown.Weapon.Class != "thrown_charge" || !thrown.Stuck || thrown.Going ) continue;
+			thrown.EndIn( after );
+			after += 0.25f;
+		}
 	}
 
 	/// <summary>Strikes with the weapon.</summary>

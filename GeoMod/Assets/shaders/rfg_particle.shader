@@ -19,7 +19,7 @@ struct VS_INPUT
 	float2 vUv : TEXCOORD0 < Semantic( None ); >;
 	// The particle's colour and alpha, which may be over 1
 	float4 vColor : TEXCOORD1 < Semantic( None ); >;
-	// x: how much it is added (0 laid over by its alpha, 1 added), y: how many times as bright, z: its saturation (0 grey)
+	// x: how much it is added (0 laid over by its alpha, 1 added), y: how many times as bright, z: its texture's saturation (0 grey, 1 as it is)
 	float4 vBlend : TEXCOORD2 < Semantic( None ); >;
 };
 
@@ -60,7 +60,7 @@ SamplerState g_sParticle < Filter( MIN_MAG_MIP_LINEAR ); AddressU( CLAMP ); Addr
 // The haze, as on the world (see rfg_surface)
 float4 g_vRfgFogDist < Attribute( "RfgFogDist" ); Default4( 0, 0, 0, 0 ); >;
 float3 g_vRfgFogColor < Attribute( "RfgFogColor" ); Default3( 0, 0, 0 ); >;
-// The colours are the screen's, the world's lit: times the sky's brightness (EffectDrawer.cs)
+// 1 as Guerrilla's (EffectDrawer.cs): its particles are added after its tone mapping (rl_hdr pass 19), as the world's colours here already are
 float g_flRfgParticleBrightness < Attribute( "RfgParticleBrightness" ); Default( 1 ); >;
 
 float RfgFog( float3 positionWs )
@@ -80,15 +80,18 @@ struct PS_OUTPUT
 {
 	PS_OUTPUT o;
 	float4 texel = g_tParticle.Sample( g_sParticle, i.vUv );
-	float3 color = texel.rgb * i.vColor.rgb;
-	color = lerp( dot( color, float3( 0.3, 0.59, 0.11 ) ).xxx, color, saturate( i.vBlend.z ) );
+	// As Guerrilla's (rl_particle_standard_billboard, its pixel shader): the texture saturated by itself, past 1 more vivid, below 0 none
+	// left, then times the particle's colour (into which the emitter's colour matrix is baked)
+	float3 tex = lerp( dot( texel.rgb, float3( 0.3, 0.59, 0.11 ) ).xxx, texel.rgb, i.vBlend.z );
+	float3 color = max( tex, 0 ) * i.vColor.rgb;
 	float alpha = saturate( texel.a * i.vColor.a );
 	// Below 0 it keeps less of what is behind than its alpha says, laid over taken on past added: a guess, Guerrilla's own blend for it is not read
 	float added = min( i.vBlend.x, 1 );
 	float fog = RfgFog( i.vPositionWs );
 	// What is laid over is hazed like the world; what is added the haze takes away
-	float3 light = max( color, 0 ) * g_flRfgParticleBrightness * alpha * max( i.vBlend.y, 1 ) * (1 - fog);
+	float3 light = color * g_flRfgParticleBrightness * max( i.vBlend.y, 1 ) * alpha * (1 - fog);
 	float3 haze = g_vRfgFogColor * fog * alpha * (1 - added);
-	o.vColor = float4( light + haze, saturate( alpha * (1 - added) ) );
+	// What it gives, times its alpha, clamped to 0-1 as Guerrilla's (mul_sat)
+	o.vColor = float4( saturate( light + haze ), saturate( alpha * (1 - added) ) );
 	return o;
 }

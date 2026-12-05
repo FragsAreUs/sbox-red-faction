@@ -25,6 +25,9 @@ public sealed class EffectVisual
 	/// <summary>Seconds since it started.</summary>
 	internal float Clock;
 	public bool Over => !Simulation.Emitting && Simulation.Particles.Count == 0;
+	/// <summary>How much of it shows: less as it fades out once killed.</summary>
+	public float Opacity { get; private set; } = 1;
+	float _fade, _fading;
 
 	internal EffectVisual( EffectLook look, Transform place, bool loops, int seed )
 	{
@@ -38,6 +41,28 @@ public sealed class EffectVisual
 	{
 		Simulation.Loop = false;
 		Simulation.StopEmitting();
+	}
+
+	/// <summary>
+	/// It sends no more, and what it sent goes, faded out over so many seconds: Guerrilla's object_effect::stop with vfx_kill_particles (RM 0x7465A0),
+	/// which then each frame sets the visual's opacity to the time left over the fade's (0x74A3E0) and destroys it at the end.
+	/// </summary>
+	public void Kill( float fade )
+	{
+		Stop();
+		if ( _fading > 0 ) return;
+		_fade = _fading = MathF.Max( fade, 1e-4f );
+		Fade( 0 );
+	}
+
+	internal void Fade( float delta )
+	{
+		if ( _fading <= 0 ) return;
+		_fading -= delta;
+		Opacity = MathF.Max( _fading / _fade, 0 );
+		if ( _fading > 0 ) return;
+		Simulation.Particles.Clear();
+		Tails.Clear();
 	}
 }
 
@@ -54,8 +79,13 @@ public sealed class EffectDrawer : GameObjectSystem<EffectDrawer>
 
 	/// <summary>"rfg_effects_seen 0" shows no effect's particles.</summary>
 	[ConVar( "rfg_effects_seen" )] public static bool Seen { get; set; } = true;
-	/// <summary>How bright they are, times the sky's brightness (rfg_sky_brightness): their colours are the screen's, the world's are lit.</summary>
+	/// <summary>
+	/// How bright they are: 1 as Guerrilla's, whose particles are added to the picture after its tone mapping, each clamped to 0-1 (rl_hdr pass 19,
+	/// mul_sat): as bright on the screen as their colours, as the world's colours already are here (rfg_surface's exposure).
+	/// </summary>
 	[ConVar( "rfg_effect_brightness" )] public static float Brightness { get; set; } = 1;
+	/// <summary>The opacity of the one being drawn.</summary>
+	float _opacity = 1;
 
 	/// <summary>A vertex as rfg_particle.shader reads it.</summary>
 	[StructLayout( LayoutKind.Sequential )]
@@ -78,6 +108,8 @@ public sealed class EffectDrawer : GameObjectSystem<EffectDrawer>
 	}
 
 	readonly List<EffectVisual> _running = new();
+	/// <summary>Those too far off to be drawn this frame.</summary>
+	readonly HashSet<EffectVisual> _far = new();
 	readonly List<Piece> _pieces = new();
 	readonly List<(Texture Texture, int Start, int Count)> _batches = new();
 	readonly List<RenderAttributes> _attributes = new();
@@ -123,16 +155,48 @@ public sealed class EffectDrawer : GameObjectSystem<EffectDrawer>
 			Log.Info( $"  {group.Count()} × {group.Key}" );
 	}
 
+	/// <summary>
+	/// "rfg_effect_reach": how far off, in metres, one that goes on and whose vfx.xtbl entry gives no distance is still worked out and drawn.
+	/// A guess: Guerrilla's own for those isn't read.
+	/// </summary>
+	[ConVar( "rfg_effect_reach" )] public static float DefaultReach { get; set; } = 150;
+
+	/// <summary>
+	/// Whether one is too far off to be drawn: past its Fading_end, or its Spawning distance, or <see cref="DefaultReach"/> for one that goes on.
+	/// It isn't faded in between yet. One that goes on and is out of reach isn't worked out either; one whose LOD doesn't Restore stops for good.
+	/// </summary>
+	static bool OutOfReach( EffectVisual visual, Vector3 eye )
+	{
+		var reach = visual.Look.Seen;
+		float end = reach is { End: > 0 } ? reach.End : reach is { Spawns: > 0 } ? reach.Spawns : visual.Simulation.Loop ? DefaultReach : 0;
+		if ( end <= 0 || visual.Place.Position.Distance( eye ) / M <= end ) return false;
+		if ( reach is { Restore: false } && visual.Simulation.Loop )
+		{
+			visual.Stop();
+			visual.Simulation.Particles.Clear();
+		}
+		return true;
+	}
+
 	void Update()
 	{
 		if ( Scene.IsEditor || !Scene.Camera.IsValid() ) return;
 		float delta = MathF.Min( Time.Delta, 0.1f );
+		var eye = Scene.Camera.WorldPosition;
+		_far.Clear();
 		for ( int n = _running.Count - 1; n >= 0; n-- )
 		{
 			var visual = _running[n];
+			if ( OutOfReach( visual, eye ) )
+			{
+				_far.Add( visual );
+				// One that ends still runs its course
+				if ( visual.Simulation.Loop ) continue;
+			}
 			Follow( visual );
 			visual.Simulation.Step( delta );
 			visual.Clock += delta;
+			visual.Fade( delta );
 			KeepTails( visual );
 			if ( visual.Over || !Seen ) _running.RemoveAt( n );
 		}
@@ -141,7 +205,13 @@ public sealed class EffectDrawer : GameObjectSystem<EffectDrawer>
 		var turn = Scene.Camera.WorldRotation;
 		(_right, _up, _ahead) = (turn.Right, turn.Up, turn.Forward);
 		_pieces.Clear();
-		foreach ( var visual in _running ) Add( visual );
+		foreach ( var visual in _running )
+		{
+			if ( _far.Contains( visual ) ) continue;
+			_opacity = visual.Opacity;
+			Add( visual );
+		}
+		_opacity = 1;
 		Draw();
 	}
 
@@ -211,7 +281,8 @@ public sealed class EffectDrawer : GameObjectSystem<EffectDrawer>
 	static Vector4 BlendOf( EmitterSettings e, float life )
 	{
 		float added = e.UseAdditive ? e.Additive.At( life ) : 0;
-		float saturation = e.UseSaturation ? Math.Clamp( e.Saturation.At( life ), 0, 1 ) : 1;
+		// Not clamped: Guerrilla's shader takes 2 (more vivid, the kiosks' news) and -0.5 (the Enforcer's tracer) as they are
+		float saturation = e.UseSaturation ? e.Saturation.At( life ) : 1;
 		return new Vector4( MathF.Min( 1, added ), MathF.Max( 1, added ), saturation, 0 );
 	}
 
@@ -330,6 +401,8 @@ public sealed class EffectDrawer : GameObjectSystem<EffectDrawer>
 		Vector4 first, Vector4 last, Vector4 blend )
 	{
 		if ( (centre - _eye).Dot( _ahead ) <= 1 ) return;
+		first = new Vector4( first.x, first.y, first.z, first.w * _opacity );
+		last = new Vector4( last.x, last.y, last.z, last.w * _opacity );
 		_pieces.Add( new Piece
 		{
 			Depth = (centre - _eye).LengthSquared,
@@ -404,11 +477,10 @@ public sealed class EffectDrawer : GameObjectSystem<EffectDrawer>
 		_drawn.RenderingEnabled = true;
 		_drawn.Bounds = new BBox( low, high );
 		while ( _attributes.Count < _batches.Count ) _attributes.Add( new RenderAttributes() );
-		float brightness = RedFaction.WorldLook.SkyBrightness * Brightness;
 		for ( int n = 0; n < _batches.Count; n++ )
 		{
 			_attributes[n].Set( "RfgParticleTexture", _batches[n].Texture );
-			_attributes[n].Set( "RfgParticleBrightness", brightness );
+			_attributes[n].Set( "RfgParticleBrightness", Brightness );
 		}
 	}
 

@@ -3,7 +3,7 @@ using System.Threading.Tasks;
 namespace RfgMountTest;
 
 /// <summary>
-/// Fires vehicles' turrets (VehicleTurret.Trigger) with their weapons, the rows of the mount's turret_weapons.txt: bullets that hit at once,
+/// Fires vehicles' turrets (VehicleTurret.Pull) with their weapons, the rows of the mount's turret_weapons.txt: bullets that hit at once,
 /// with their tracers, or projectiles that explode where they end (their Explosion), each shot with its muzzle flash and sound, as often as
 /// Default_Refire_Delay lets. One whose Trigger_Type is automatic fires while the trigger is held, another each time it is pressed.
 /// Blanks (the artillery gun's), flame and electricity (cut turrets') don't fire yet.
@@ -18,10 +18,12 @@ public sealed class VehicleGuns : GameObjectSystem<VehicleGuns>
 	readonly Dictionary<(VehicleTurret, string), float> _ready = new();
 	readonly Dictionary<(VehicleTurret, string), int> _shots = new();
 	readonly Dictionary<(VehicleTurret, string), (GuerrillaLoop Loop, float Until)> _loops = new();
+	/// <summary>Pressed before the weapons were read: fired as pressed once they are, if still held.</summary>
+	readonly HashSet<(VehicleTurret, string)> _early = new();
 
 	public VehicleGuns( Scene scene ) : base( scene )
 	{
-		VehicleTurret.Trigger = ( turret, weapon, muzzle, pressed ) => turret.Vehicle.Scene?.GetSystem<VehicleGuns>()?.Fire( turret, weapon, muzzle, pressed );
+		_ = Weapons();
 		Listen( Stage.StartUpdate, 10, StopLoops, "Stop turrets' sounds" );
 	}
 
@@ -41,10 +43,18 @@ public sealed class VehicleGuns : GameObjectSystem<VehicleGuns>
 
 	WorldStreamer World => Scene.GetAllComponents<WorldStreamer>().FirstOrDefault();
 
-	void Fire( VehicleTurret turret, string name, Transform muzzle, bool pressed )
+	/// <summary>Asked each frame a turret's trigger is held, with the name of the weapon (as in weapons.xtbl, in lower case), its muzzle in the world
+	/// (its forward is the way) and whether the trigger has just been pressed.</summary>
+	public void Fire( VehicleTurret turret, string name, Transform muzzle, bool pressed )
 	{
-		if ( Weapons() is not { IsCompletedSuccessfully: true } list || list.Result?.Weapons.GetValueOrDefault( name ) is not { } data ) return;
 		var key = (turret, name);
+		if ( Weapons() is not { IsCompleted: true } list )
+		{
+			if ( pressed ) _early.Add( key );
+			return;
+		}
+		pressed |= _early.Remove( key );
+		if ( !list.IsCompletedSuccessfully || list.Result?.Weapons.GetValueOrDefault( name ) is not { } data ) return;
 		if ( !pressed && data.Trigger != "automatic" || _ready.GetValueOrDefault( key ) > Time.Now ) return;
 		_ready[key] = Time.Now + MathF.Max( data.RefireTime, 0.05f );
 

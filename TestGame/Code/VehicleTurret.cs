@@ -3,16 +3,10 @@ using System.Threading.Tasks;
 
 namespace RfgMountTest;
 
-/// <summary>A vehicle's turret: turns to what it is aimed at, as fast and as far as Guerrilla's. Its weapon is fired by who sets <see cref="Trigger"/>.</summary>
+/// <summary>A vehicle's turret: turns to what it is aimed at, as fast and as far as Guerrilla's. Its weapons are fired by its scene's <see cref="VehicleGuns"/>.</summary>
 public sealed class VehicleTurret
 {
 	const float M = VehicleShape.M;
-
-	/// <summary>
-	/// Fires: asked each frame a trigger is held, with the turret, the name of the weapon (as in weapons.xtbl, in lower case), its muzzle in the world (its
-	/// forward is the way) and whether the trigger has just been pressed.
-	/// </summary>
-	public static Action<VehicleTurret, string, Transform, bool> Trigger { get; set; }
 
 	/// <summary>A model of it that isn't the vehicle's own, and the places on it.</summary>
 	sealed class Piece
@@ -42,6 +36,7 @@ public sealed class VehicleTurret
 	float _turnedAt = -1;
 
 	public GuerrillaVehicle Vehicle { get; }
+	public VehicleData.Mount Mount => _mount;
 	/// <summary>The place of who fires it: "driver", "passenger_1" or "none".</summary>
 	public string Seat => _mount.Seat;
 	public string Weapon { get; }
@@ -237,11 +232,12 @@ public sealed class VehicleTurret
 		else loop?.Stop();
 	}
 
-	/// <summary>Asks for its weapons to be fired.</summary>
+	/// <summary>Asks for its weapons to be fired: each frame a trigger is held, saying whether it has just been pressed.</summary>
 	public void Pull( bool first, bool firstPressed, bool second, bool secondPressed )
 	{
-		if ( first && Weapon is not null ) Trigger?.Invoke( this, Weapon, Muzzle, firstPressed );
-		if ( second && SecondWeapon is not null ) Trigger?.Invoke( this, SecondWeapon, SecondMuzzle, secondPressed );
+		var guns = Vehicle.Scene?.GetSystem<VehicleGuns>();
+		if ( first && Weapon is not null ) guns?.Fire( this, Weapon, Muzzle, firstPressed );
+		if ( second && SecondWeapon is not null ) guns?.Fire( this, SecondWeapon, SecondMuzzle, secondPressed );
 	}
 
 	public void Pose( SceneWorld world )

@@ -88,12 +88,13 @@ public sealed class VehicleDriver : Component
 		if ( Vehicle.IsValid() && Vehicle.Driver == this ) Vehicle.Driver = null;
 	}
 
+	/// <summary>The nearest one he can drive: not one without wheels (walkers, flyers, the Tharsis gun), which nothing steers yet.</summary>
 	GuerrillaVehicle Nearest()
 	{
 		GuerrillaVehicle nearest = null;
 		float least = Near;
 		foreach ( var vehicle in Scene.GetAllComponents<GuerrillaVehicle>() )
-			if ( vehicle.Dynamics is not null && !vehicle.Driver.IsValid() && vehicle.Distance( WorldPosition ) is var away && away < least ) (nearest, least) = (vehicle, away);
+			if ( vehicle.Dynamics is { CanDrive: true } && !vehicle.Driver.IsValid() && vehicle.Distance( WorldPosition ) is var away && away < least ) (nearest, least) = (vehicle, away);
 		return nearest;
 	}
 
@@ -265,10 +266,18 @@ public sealed class VehicleDriver : Component
 		var camera = Scene.Camera;
 		var from = camera.WorldPosition;
 		var hit = Scene.Trace.Ray( from, from + _camera.Turned.Forward * 300 * M ).IgnoreGameObjectHierarchy( Vehicle.GameObject ).WithoutTags( "player" ).Run();
+		// As Guerrilla's (set_enter_complete, Player_vehicle_turret_override): he mans his seat's guns, and if it has none, a first mount on
+		// passenger_1, as the scout car's and the APC's roof guns. Those aim by themselves unless it is a tank (turret::should_autoaim): at an
+		// enemy near where they point, else 50 m straight on (turret::autoaim); there are no enemies yet. rfg_vehicle_gunner gives him every gun,
+		// aimed where he looks.
+		var mounts = Vehicle.Data.Mounts;
+		var roof = mounts.FirstOrDefault() is { } first && string.Equals( first.Seat, "passenger_1", StringComparison.OrdinalIgnoreCase )
+			&& !mounts.Any( x => x.Seat == "driver" ) ? first : null;
+		var ahead = Vehicle.WorldPosition + Vehicle.WorldRotation.Forward * 50 * M;
 		foreach ( var turret in Vehicle.Turrets )
 		{
-			bool his = turret.Seat == "driver" || GuerrillaVehicle.Gunner;
-			turret.Aim = his ? hit.EndPosition : null;
+			bool his = turret.Seat == "driver" || turret.Mount == roof || GuerrillaVehicle.Gunner;
+			turret.Aim = !his ? null : Vehicle.Data.IsTank || GuerrillaVehicle.Gunner ? hit.EndPosition : ahead;
 			if ( his ) turret.Pull( Input.Down( "attack1" ), Input.Pressed( "attack1" ), Input.Down( "attack2" ), Input.Pressed( "attack2" ) );
 		}
 		Vehicle.GetComponent<VehicleSounds>()?.Horn( Input.Down( "run" ) );
@@ -361,6 +370,12 @@ public sealed class VehicleDriver : Component
 				foreach ( var step in way ) _ahead.Enqueue( step );
 				break;
 			}
+		// Without a way out he leaves from the seat, so is put on top
+		if ( _ahead.Count == 0 )
+		{
+			Leave();
+			return;
+		}
 		LoadAnimations();
 		if ( _walking.IsValid() ) _walking.Heading = _camera.Turned.Yaw();
 		_doing = Steps.Out;

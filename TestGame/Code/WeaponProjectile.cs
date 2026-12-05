@@ -83,7 +83,12 @@ public sealed class WeaponProjectile : Component
 			{
 				if ( _on.IsValid() ) WorldTransform = _on.WorldTransform.ToWorld( _from ).WithScale( WorldScale );
 				else if ( _shape is not null ) WorldTransform = _shape.Body.Transform.ToWorld( _from ).WithScale( WorldScale );
-				if ( IsMine ) Watch();
+				if ( _goesAt >= 0 )
+				{
+					if ( _time >= _goesAt ) End( null );
+				}
+				else if ( IsMine ) Watch();
+				else if ( IsSingularity ) Implode( delta );
 				return;
 			}
 		}
@@ -144,7 +149,13 @@ public sealed class WeaponProjectile : Component
 		var effects = Scene.GetSystem<EffectSystem>();
 		var name = Named( "attached_effect" );
 		// A charge's or mine's light (Attached_Effect2) once it has stuck: "effect should start once attached", the mine's "like the remote charge"
-		if ( Weapon.Class is "thrown_charge" or "thrown_mine" ) name = Stuck ? Named( "attached_effect2" ) : name;
+		if ( Weapon.Class is "thrown_charge" or "thrown_mine" or "singularity_bomb" ) name = Stuck ? Named( "attached_effect2" ) : name;
+		// The singularity bomb's implosion (Attached_Effect4) once its pull starts
+		if ( IsSingularity && !_caught && ms >= Number( "time_until_propelled" ) )
+		{
+			_caught = true;
+			if ( Named( "attached_effect4" ) is { } implosion ) effects?.Run( implosion, WorldTransform );
+		}
 		else if ( IsRocket )
 		{
 			var (lit, gone) = Fuel;
@@ -240,11 +251,6 @@ public sealed class WeaponProjectile : Component
 	void Watch()
 	{
 		if ( _stuckSince < 0 ) _stuckSince = _time;
-		if ( _goesAt >= 0 )
-		{
-			if ( _time >= _goesAt ) End( null );
-			return;
-		}
 		if ( !_armed )
 		{
 			if ( (_time - _stuckSince) * 1000 < MineTweak( 0 ) ) return;
@@ -263,7 +269,7 @@ public sealed class WeaponProjectile : Component
 			if ( at.Distance( WorldPosition ) > MineTweak( driving ? 3 : 1 ) * M ) continue;
 			float wait = MineTweak( 2 );
 			if ( driving ) wait = MathX.Lerp( wait, MineTweak( 4 ), vehicle.Velocity.Length / M / MathF.Max( MineTweak( 5 ), 0.01f ) );
-			_goesAt = _time + wait / 1000;
+			EndIn( wait / 1000 );
 			Sound( "sounds/special_sound" );
 			return;
 		}
@@ -273,6 +279,46 @@ public sealed class WeaponProjectile : Component
 	{
 		if ( Weapon.Values.Text( path ) is { Length: > 0 } cue ) _ = GuerrillaSounds.Play( cue, WorldPosition );
 	}
+
+	/// <summary>The singularity bomb: Guerrilla's singularity_bomb class.</summary>
+	bool IsSingularity => Weapon.Class == "singularity_bomb";
+
+	/// <summary>
+	/// The singularity bomb once down: from Time_Until_Propelled (5000 ms after it is thrown) it pulls, at Time_Until_Drop (9300) it goes off.
+	/// Armageddon's port of it, its cut singularity_bomb projectile, has the same: wait 5000, Vacuum, 4300, Detonate.
+	/// </summary>
+	void Implode( float delta )
+	{
+		float ms = _time * 1000;
+		if ( ms >= Number( "time_until_drop", 9300 ) ) End( null );
+		else if ( ms >= Number( "time_until_propelled" ) ) Vacuum( delta );
+	}
+
+	/// <summary>
+	/// singularity_bomb_vacuum (RM 0xAD69F0): what lies loose within 8 m gets a push toward it each frame of (8.5 m less how far it is) times 0.3,
+	/// times Singularity_bomb_vacuum_multiplier (1) and a number its caller gives, not read: taken as one a frame at Guerrilla's 30 a second.
+	/// It pulls to a point 1.5 m above it, Armageddon's port's Destination_Y_Offset. People (a ragdoll push) and vehicles aren't pulled yet,
+	/// nor are buildings torn at: it casts rays at random into them and damages what they hit (RM 0xAD7338 to 0xAD748E).
+	/// </summary>
+	void Vacuum( float delta )
+	{
+		var to = WorldPosition + Vector3.Up * 1.5f * M;
+		foreach ( var body in Scene.GetAllComponents<Rigidbody>().ToList() )
+		{
+			if ( !body.MotionEnabled || body.GetComponentInParent<GuerrillaVehicle>() is not null || body.GetComponentInParent<GuerrillaPlayer>() is not null ) continue;
+			float away = body.WorldPosition.Distance( WorldPosition ) / M;
+			if ( away > 8 ) continue;
+			var way = to - body.WorldPosition;
+			if ( way.Length < 0.01f ) continue;
+			body.Velocity += way.Normal * (8.5f - away) * 0.3f * 30 * delta * M;
+		}
+	}
+
+	/// <summary>Whether it is set to go off.</summary>
+	public bool Going => _goesAt >= 0;
+
+	/// <summary>Has it go off where it is after a while, in seconds, if it is stuck by then.</summary>
+	public void EndIn( float seconds ) => _goesAt = _time + seconds;
 
 	/// <summary>Ends it where it is.</summary>
 	public void End( SceneTraceResult? hit )

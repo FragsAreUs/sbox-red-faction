@@ -429,13 +429,21 @@ public sealed partial class WorldBuilding
 			return;
 		}
 		_toppling = true;
-		var copy = Structure.Copy();
-		var links = await GameTask.RunInThreadAsync( () => copy.Tears( lies ) );
-		await GameTask.MainThread();
-		_toppling = false;
-		if ( _removed ) return;
-		Structure.Learn( copy );
-		Structure.Tear( links );
+		// Whatever goes wrong on the worker, it may topple again after
+		try
+		{
+			var copy = Structure.Copy();
+			var links = await GameTask.RunInThreadAsync( () => copy.Tears( lies ) );
+			await GameTask.MainThread();
+			_toppling = false;
+			if ( _removed ) return;
+			Structure.Learn( copy );
+			Structure.Tear( links );
+		}
+		finally
+		{
+			_toppling = false;
+		}
 		if ( !_toppleAgain ) return;
 		_toppleAgain = false;
 		_ = Topple( LiesOnIt() );

@@ -5,7 +5,8 @@ namespace GeoMod.Guerrilla;
 /// <summary>
 /// Guerrilla's effects and what they run on, for game code: mount://rfg/effects.txt. A line each, its parts with tabs between, the first what it is:
 ///   effect, name, what it looks like (vfx.xtbl), what it sounds like, the same of one that goes on (foley_alr.xtbl), flags: 1 its sound ends with it,
-///     2 its sound moves with it, 4 it ends with what it is on
+///     2 its sound moves with it, 4 it ends with what it is on, 8 its particles go when it is stopped (vfx_kill_particles); and over how many
+///     seconds they fade (vfx_kill_particles_fade_time)
 ///   object, the name in level_objects.xtbl of what has an effect on it, the effect, the named place it is at (empty: the object's own)
 ///   point, the same of a named place: the object, the place, its effect, the one before it dies, that one's delay from and to in milliseconds, the one
 ///     when it dies, hit points, and its flags (s_flags)
@@ -36,7 +37,8 @@ public class EffectListLoader : ResourceLoader<GuerrillaMount>
 		{
 			string look = Table.First( row, "visual" ), sound = Table.First( row, "sound" ), loop = Table.First( row, "sound_alr" );
 			if ( look + sound + loop != "" )
-				Line( "effect", Table.First( row, "Name" ), look, sound, loop, (Is( row, "kill_sound_when_done" ) ? 1 : 0) | (Is( row, "sound_follows_effect" ) ? 2 : 0) | (Is( row, "stop_when_host_destroyed" ) ? 4 : 0) );
+				Line( "effect", Table.First( row, "Name" ), look, sound, loop, (Is( row, "kill_sound_when_done" ) ? 1 : 0) | (Is( row, "sound_follows_effect" ) ? 2 : 0) | (Is( row, "stop_when_host_destroyed" ) ? 4 : 0)
+					| (Is( row, "vfx_kill_particles" ) ? 8 : 0), Table.First( row, "vfx_kill_particles_fade_time" ) );
 		}
 		foreach ( var row in Rows( "level_objects.xtbl", "Level_Object" ) )
 		{

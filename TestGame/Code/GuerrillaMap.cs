@@ -6,7 +6,7 @@ namespace RfgMountTest;
 /// Guerrilla's maps (its "cartographer"): the minimap at the bottom left and the world map Tab opens, both from Guerrilla's own map pictures:
 /// terr01_map, the whole world (12 x 12 zones of 511 m, 85 1/3 pixels a zone, north up), and each zone's own terr01_&lt;column&gt;_&lt;row&gt;_map
 /// (a metre a pixel). Columns run east and rows south, 2 to 13 (RFA-Mod's port, docs/game-notes.md, "Guerrilla's minimap and world map").
-/// The world map holds the player's keys and mouse while it is open; Guerrilla paused its game too, which this one doesn't yet.
+/// The world map holds the player's keys and mouse while it is open, and pauses the game as Guerrilla did (<see cref="Paused"/>).
 /// </summary>
 public sealed partial class GuerrillaMap : GameObjectSystem<GuerrillaMap>
 {
@@ -46,7 +46,7 @@ public sealed partial class GuerrillaMap : GameObjectSystem<GuerrillaMap>
 	}
 
 	/// <summary>The player walking or driving, or null while the camera flies.</summary>
-	GuerrillaPlayer Player() => Scene.GetAllComponents<GuerrillaPlayer>().FirstOrDefault( x => !x.Flying );
+	GuerrillaPlayer Player() => GuerrillaHud.Player( Scene );
 
 	/// <summary>Where the player is: his vehicle while he drives.</summary>
 	static Vector3 PlaceOf( GuerrillaPlayer player ) => player.GetComponent<VehicleDriver>() is { Drives: true, Vehicle: { } vehicle } && vehicle.IsValid() ? vehicle.WorldPosition : player.WorldPosition;

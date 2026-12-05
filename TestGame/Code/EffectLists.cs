@@ -8,7 +8,10 @@ public sealed class EffectLists
 {
 	/// <param name="Visual">What it looks like, Sound what it sounds like, and Loop the same of one that goes on; empty for none.</param>
 	/// <param name="SoundEnds">Whether its sound ends with it.</param>
-	public sealed record Kind( string Name, string Visual, string Sound, string Loop, bool SoundEnds, bool SoundFollows, bool EndsWithHost );
+	/// <param name="KillsParticles">Whether its particles go when it is stopped, fading over <paramref name="KillFade"/> seconds, instead of dying out:
+	/// effects.xtbl's vfx_kill_particles, "for computer screens", and Guerrilla's object_effect::stop (RM 0x7465A0, its do frame 0x74A39D).</param>
+	public sealed record Kind( string Name, string Visual, string Sound, string Loop, bool SoundEnds, bool SoundFollows, bool EndsWithHost,
+		bool KillsParticles = false, float KillFade = 0 );
 
 	[Flags]
 	public enum PointFlags
@@ -66,7 +69,8 @@ public sealed class EffectLists
 			switch ( parts[0] )
 			{
 				case "effect":
-					lists.Kinds.TryAdd( parts[1], new Kind( parts[1], parts[2], parts[3], parts[4], ((int)F( 5 ) & 1) != 0, ((int)F( 5 ) & 2) != 0, ((int)F( 5 ) & 4) != 0 ) );
+					lists.Kinds.TryAdd( parts[1], new Kind( parts[1], parts[2], parts[3], parts[4], ((int)F( 5 ) & 1) != 0, ((int)F( 5 ) & 2) != 0, ((int)F( 5 ) & 4) != 0,
+						((int)F( 5 ) & 8) != 0, parts.Length > 6 ? F( 6 ) : 0 ) );
 					break;
 				case "object":
 					Add( parts[1], new On( parts[2], parts[3] ) );

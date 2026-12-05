@@ -28,10 +28,25 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 	/// <summary>A point of the layout on the screen; one anchored at the right keeps its distance from the right edge.</summary>
 	public static Vector2 At( Vector2 layout, bool right = false ) => right ? new Vector2( Screen.Width - (LayoutWidth - layout.x) * Unit, layout.y * Unit ) : layout * Unit;
 
+	/// <summary>
+	/// The player walking or driving, or null while the camera flies. A driver's player component is off while he drives
+	/// (<see cref="VehicleDriver"/>), so he is found through his driving then.
+	/// </summary>
+	public static GuerrillaPlayer Player( Scene scene )
+	{
+		var walking = scene.GetAllComponents<GuerrillaPlayer>().FirstOrDefault( x => !x.Flying );
+		if ( walking.IsValid() ) return walking;
+		var driver = scene.GetAllComponents<VehicleDriver>().FirstOrDefault( x => x.Drives );
+		return driver.IsValid() ? driver.GetComponent<GuerrillaPlayer>( true ) : null;
+	}
+
+	/// <summary>Whether the player drives: Guerrilla shows no reticle or ammunition then.</summary>
+	static bool Drives( GuerrillaPlayer player ) => player.GetComponent<VehicleDriver>() is { Drives: true };
+
 	void Draw()
 	{
 		if ( Scene.IsEditor || Edition.Ident is not ("rfg" or "rfgr") || !Scene.Camera.IsValid() ) return;
-		var player = Scene.GetAllComponents<GuerrillaPlayer>().FirstOrDefault( x => !x.Flying );
+		var player = Player( Scene );
 		if ( !player.IsValid() ) return;
 		var map = Scene.GetSystem<GuerrillaMap>();
 		var painter = Scene.Camera.BeginHud();
@@ -43,7 +58,7 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 				return;
 			}
 			DrawHealth( ref painter, player );
-			if ( player.GetComponent<WeaponHud>() is { } weapon ) weapon.Draw( ref painter );
+			if ( !Drives( player ) && player.GetComponent<WeaponHud>() is { } weapon ) weapon.Draw( ref painter );
 			map?.DrawMinimap( ref painter, player );
 		}
 		finally

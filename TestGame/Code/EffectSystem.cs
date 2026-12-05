@@ -24,8 +24,13 @@ public sealed class EffectSystem : GameObjectSystem<EffectSystem>
 	string _edition;
 	float _since;
 
-	/// <summary>Whether what only runs at night does.</summary>
-	public bool Night { get; set; }
+	/// <summary>
+	/// Whether it is night, when what only runs at night does: 18:00 to 06:00, Guerrilla's game_clock_get_time_of_day (RM 0x7C15E0) on the hour,
+	/// here the world's <see cref="WorldLook.Hour"/>.
+	/// </summary>
+	public bool Night { get; private set; }
+
+	static bool IsNight( float hour ) => hour >= 18 || hour < 6;
 
 	public EffectSystem( Scene scene ) : base( scene )
 	{
@@ -37,6 +42,12 @@ public sealed class EffectSystem : GameObjectSystem<EffectSystem>
 		if ( Scene.IsEditor || !Game.IsPlaying ) return;
 		if ( _edition != Edition.Ident ) _ = Read();
 		if ( _lists is null ) return;
+		// Night-only ones start as night comes and stop as it goes
+		if ( IsNight( WorldLook.Hour ) != Night )
+		{
+			Night = !Night;
+			foreach ( var host in _started ) host.SetNight( Night );
+		}
 		var world = Scene.GetAllComponents<WorldStreamer>().FirstOrDefault();
 		var there = world.IsValid() ? world.Zones.ToList() : new();
 		foreach ( var (name, zone) in _zones.ToList() )
@@ -97,7 +108,7 @@ public sealed class EffectSystem : GameObjectSystem<EffectSystem>
 			if ( effects is not null || thing.Kiosk ) zone.Hosts.Add( new EffectHost( _lists, name, n, thing, effects ?? new() ) );
 		}
 		foreach ( var effect in data.Effects )
-			zone.Placed.Add( new GuerrillaEffect( new EffectLists.Kind( effect.Visual, effect.Visual, effect.Sound, effect.Loop, true, true, true ), effect.Place, effect.Goes ) );
+			zone.Placed.Add( new GuerrillaEffect( new EffectLists.Kind( effect.Visual, effect.Visual, effect.Sound, effect.Loop, true, true, true ), effect.Place, effect.Goes, seen: true ) );
 		return zone;
 	}
 
