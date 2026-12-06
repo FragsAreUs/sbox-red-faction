@@ -219,7 +219,7 @@ public partial class ArmageddonMount
 }
 
 /// <summary>
-/// One of Armageddon's zones for game code, laid out as Guerrilla's .zone (see ZoneLoader.cs; version 4), in s&amp;box's inches and axes: its heights
+/// One of Armageddon's zones for game code, laid out as Guerrilla's .zone (see ZoneLoader.cs; version 5), in s&amp;box's inches and axes: its heights
 /// (512 across, 255/511 m apart; none in a zone without ground), what it places (its buildings and props by their chunk files and uids, and as rocks
 /// the stitch pieces its stitch list places), its effects, its wind, and what its ground is made of (512 rows of 512 cells over its 255 m).
 /// </summary>
@@ -248,7 +248,7 @@ public class ArmageddonZoneLoader : ResourceLoader<ArmageddonMount>
 		var corner = Host.CornerOf( _zone );
 		var heights = terrain.Heights( out int samples, out float step );
 		I( 0x5A474652 );
-		I( 4 );
+		I( 5 );
 		I( heights is null ? 0 : samples );
 		F( step * Units.Inches );
 		V( Units.Point( new Vec3( corner.X + ZoneGrid.ArmageddonSize, 0, corner.Z ) ) );
@@ -275,6 +275,7 @@ public class ArmageddonZoneLoader : ResourceLoader<ArmageddonMount>
 		{
 			I( thing.Rock ? 1 : 0 );
 			I( unchecked((int)thing.Uid) );
+			I( unchecked((int)thing.Handle) );
 			S( thing.File.Substring( 0, thing.File.LastIndexOf( '.' ) ) );
 			V( Units.Point( thing.Position ) );
 			V( Units.Direction( thing.Forward ) );

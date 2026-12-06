@@ -67,6 +67,14 @@ public sealed class WorldStreamer : Component
 		public int Next;
 		public readonly Dictionary<int, PhysicsBody> Solid = new();
 		public readonly Dictionary<int, WorldBuilding> Buildings = new();
+		/// <summary>What holds up its buildings' pieces (ZoneLinks), what each building holds up, and its things' numbers, all by handle (not uid: many share one).</summary>
+		public Dictionary<uint, List<ZoneLinks.Link>> Links = new();
+		/// <summary>What its buildings are in gameplay_properties.xtbl, by handle.</summary>
+		public Dictionary<uint, string> Uses = new();
+		/// <summary>The pieces its buildings hold on to the world by (ZoneLinks.Anchors), by handle.</summary>
+		public Dictionary<uint, int[]> Anchors = new();
+		public readonly Dictionary<uint, List<uint>> Holds = new();
+		public readonly Dictionary<uint, int> Index = new();
 		public readonly HashSet<int> Reading = new();
 		/// <summary>Props that were fixed and were knocked loose; things that are gone. Both while the zone is loaded.</summary>
 		public readonly HashSet<int> Freed = new(), Gone = new();
@@ -152,8 +160,19 @@ public sealed class WorldStreamer : Component
 		{
 			var loader = _mount.GetByPath( $"mount://{Edition.Ident}/zones/{zone.Name}.zone" );
 			zone.Data = await GameTask.RunInThreadAsync( async () => new ZoneData( (byte[])await loader.GetOrCreate() ) );
+			if ( _mount.GetByPath( $"mount://{Edition.Ident}/zones/{zone.Name}.objects" ) is { } listing )
+				(zone.Links, zone.Uses, zone.Anchors) = await GameTask.RunInThreadAsync( async () =>
+					await listing.GetOrCreate() is string text ? (ZoneLinks.Read( text ), ZoneLinks.Uses( text ), ZoneLinks.Anchors( text )) : (new(), new(), new()) );
 			await GameTask.MainThread();
 			if ( !this.IsValid() ) return;
+			for ( int n = 0; n < zone.Data.Things.Count; n++ )
+				if ( zone.Data.Things[n].Handle != 0 ) zone.Index.TryAdd( zone.Data.Things[n].Handle, n );
+			foreach ( var (held, links) in zone.Links )
+				foreach ( var link in links )
+				{
+					if ( !zone.Holds.TryGetValue( link.By, out var holds ) ) zone.Holds[link.By] = holds = new();
+					if ( !holds.Contains( held ) ) holds.Add( held );
+				}
 			var at = Where;
 			using var slow = Slow.Time( "zone order" );
 			// The nearest first
@@ -542,18 +561,24 @@ public sealed class WorldStreamer : Component
 		if ( !this.IsValid() || !_zones.ContainsValue( zone ) ) return;
 		var slow = Slow.Time( "solidify" );
 		var body = NewBody( thing.Place );
-		if ( !_structures.TryGetValue( (zone.Name, index), out var structure ) ) structure = new Structure( file ?? PieceFile.None, box => OnGround( box.Transform( thing.Place ) ) );
+		if ( !_structures.TryGetValue( (zone.Name, index), out var structure ) )
+		{
+			structure = new Structure( file ?? PieceFile.None, box => OnGround( box.Transform( thing.Place ) ), AnchorsOf( zone, thing, file ) );
+			Tie( zone, thing, structure );
+		}
 		var building = new WorldBuilding( Scene, structure, thing.Name, thing.Uid, thing.Place, body, _held )
 		{
 			Crowded = () => Crowded,
 			Lying = LooseIn,
 			Kind = thing.Kind,
 			Thing = thing,
+			Use = zone.Uses.GetValueOrDefault( thing.Handle ),
 			Breaks = () =>
 			{
 				_structures[(zone.Name, index)] = structure;
 				if ( zone.Drawn.Remove( index, out var whole ) ) whole.Delete();
-			}
+			},
+			Fell = () => Shake( zone, thing.Handle )
 		};
 		slow.Dispose();
 		building.Lost = LetGo;
@@ -576,6 +601,69 @@ public sealed class WorldStreamer : Component
 		zone.Buildings[index] = building;
 		zone.Reading.Remove( index );
 		if ( IsBroken( zone, index ) ) _ = building.Restore();
+		// What held it up may have fallen before it was solid
+		structure.Recheck();
+		building.Settle();
+	}
+
+	/// <summary>Ties a building's pieces to the pieces of the buildings that hold them up (ZoneLinks).</summary>
+	void Tie( Zone zone, ZoneData.Thing thing, Structure structure )
+	{
+		if ( !zone.Links.TryGetValue( thing.Handle, out var links ) ) return;
+		foreach ( var link in links )
+		{
+			if ( !zone.Index.TryGetValue( link.By, out int by ) ) continue;
+			int piece = link.ByPiece;
+			var held = link.Piece >= 0 && link.Piece < structure.File.Pieces.Count ? structure.File.Pieces[link.Piece].Box : default;
+			var place = thing.Place;
+			structure.Tie( link.Piece, link.Area, () => Holds( zone, by, piece, place, held ) );
+		}
+	}
+
+	/// <summary>How far from a tied piece, in metres, a building tied as a whole must still stand. Ours.</summary>
+	const float TieReach = 0.5f;
+
+	/// <summary>
+	/// Where a building's standing piece holds a tied one, in the tied one's building, or null once it has fallen. One not yet solid holds
+	/// at the tied piece's middle. A tie to a whole building (no piece, -1) holds by its nearest standing piece, while that is within reach
+	/// of the tied one (ours: Guerrilla's way of holding by a whole mover wasn't read). Ours: where they come nearest is where it holds.
+	/// </summary>
+	/// <param name="place">Where the tied piece's building is.</param>
+	/// <param name="held">The tied piece's box, in its building.</param>
+	Vector3? Holds( Zone zone, int index, int piece, Transform place, BBox held )
+	{
+		if ( zone.Gone.Contains( index ) ) return null;
+		var other = zone.Buildings.TryGetValue( index, out var building ) ? building.Structure : _structures.GetValueOrDefault( (zone.Name, index) );
+		if ( other is null ) return held.Center;
+		if ( piece >= other.File.Pieces.Count ) return null;
+		var there = zone.Data.Things[index].Place;
+		var middle = there.PointToLocal( place.PointToWorld( held.Center ) );
+		float best = float.MaxValue;
+		Vector3 near = default;
+		for ( int n = piece >= 0 ? piece : 0; n < (piece >= 0 ? piece + 1 : other.File.Pieces.Count); n++ )
+		{
+			if ( other.PartOf( n ) != 0 ) continue;
+			var point = other.File.Pieces[n].Box.ClosestPoint( middle );
+			float away = point.Distance( middle );
+			if ( away < best ) (best, near) = (away, point);
+		}
+		if ( best == float.MaxValue ) return null;
+		var local = place.PointToLocal( there.PointToWorld( near ) );
+		var contact = held.ClosestPoint( local );
+		if ( piece < 0 && contact.Distance( local ) > TieReach * 39.37f ) return null;
+		return contact;
+	}
+
+	/// <summary>Something of a building fell: what it held up looks again at what stands.</summary>
+	void Shake( Zone zone, uint handle )
+	{
+		if ( !zone.Holds.TryGetValue( handle, out var held ) ) return;
+		foreach ( uint each in held )
+		{
+			if ( !zone.Index.TryGetValue( each, out int n ) || !zone.Buildings.TryGetValue( n, out var building ) ) continue;
+			building.Structure.Recheck();
+			building.Settle();
+		}
 	}
 
 	/// <summary>What was broken, by its zone and number: it stays so.</summary>
@@ -706,10 +794,28 @@ public sealed class WorldStreamer : Component
 		return null;
 	}
 
-	/// <summary>Whether a box in the world reaches the ground.</summary>
-	bool OnGround( BBox box )
+	/// <summary>
+	/// The pieces a building holds on to the world by, as Guerrilla's: those its zone lists (ZoneLinks.Anchors). One that lists none finds
+	/// them as it loads, where it touches the world (rfg_mover::find_anchor_points 0x726540: subpiece_collector::set_as_anchor 0x73D540 anchors
+	/// a piece to the world, or links it to a building it touches): ours, its pieces within <see cref="GroundTouch"/> of the ground. One that
+	/// touches no ground and is tied to other buildings stands by its ties alone. Null for its own lowest pieces (Structure): a prop's, Armageddon's,
+	/// and one that neither touches the ground nor is tied (Guerrilla links it to what it touches as it loads; ours doesn't yet).
+	/// </summary>
+	List<int> AnchorsOf( Zone zone, ZoneData.Thing thing, PieceFile file )
 	{
-		const float reach = 4;
+		if ( Edition.IsArmageddon || thing.Prop is not null || file is null ) return null;
+		if ( zone.Anchors.TryGetValue( thing.Handle, out var listed ) ) return listed.Where( x => x < file.Pieces.Count ).ToList();
+		var touching = Enumerable.Range( 0, file.Pieces.Count ).Where( n => OnGround( file.Pieces[n].Box.Transform( thing.Place ), GroundTouch ) ).ToList();
+		return touching.Count > 0 || zone.Links.ContainsKey( thing.Handle ) ? touching : null;
+	}
+
+	/// <summary>How near the ground a piece of a building that lists no anchors must be to hold on to it, in inches: ours, half a metre (the ground
+	/// here is its height grid, not Guerrilla's mesh).</summary>
+	const float GroundTouch = 0.5f * 39.37f;
+
+	/// <summary>Whether a box in the world reaches the ground: its lowest point within reach of it, in inches.</summary>
+	bool OnGround( BBox box, float reach = 4 )
+	{
 		foreach ( var at in new[] { box.Center, box.Mins, box.Maxs, new Vector3( box.Mins.x, box.Maxs.y ), new Vector3( box.Maxs.x, box.Mins.y ) } )
 			if ( HeightAt( at ) is { } height && box.Mins.z < height + reach ) return true;
 		return false;
@@ -850,7 +956,7 @@ public sealed class WorldStreamer : Component
 	/// <summary>Where a zone's thing is, and what it moves with while it is loose. Null if it is there no more.</summary>
 	public (Transform Place, GameObject Loose)? WhereIs( string zone, int thing )
 	{
-		if ( !_zones.TryGetValue( zone, out var its ) || !its.Ready ) return null;
+		if ( !_zones.TryGetValue( zone, out var its ) || !its.Ready || its.Gone.Contains( thing ) ) return null;
 		if ( !its.Loose.TryGetValue( thing, out var loose ) ) return (its.PlaceOf( thing ), null);
 		return loose.IsValid() ? (loose.WorldTransform, loose) : null;
 	}

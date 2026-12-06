@@ -12,7 +12,7 @@ namespace GeoMod.Guerrilla;
 ///   "RFGP", version 3, groups, pieces, links, materials; a material: its name (length, bytes), as "steel"
 ///   a group: first piece, how many
 ///   a piece: its group, centre (3), box from (3), to (3), kilograms, its links' strength a square metre, flags,
-///     its material's number, that one's density and its flags (1 shots damage it, 2 blows do, 4 it shatters), 1 if it can be drawn, hulls; for each hull its corners and then each corner (3) from the centre
+///     its material's number, that one's density and its flags (1 shots damage it, 2 blows do, 4 it shatters, 8 nothing breaks it), 1 if it can be drawn, hulls; for each hull its corners and then each corner (3) from the centre
 ///   a link: piece, piece, square metres
 /// Piece n is drawn with &lt;name&gt;.vmdl/piece_n.vmdl, centred on the piece, and group n, while whole, with
 /// &lt;name&gt;.vmdl/group_n.vmdl, at the building's origin.
@@ -84,8 +84,9 @@ public class PiecesLoader : ResourceLoader<GuerrillaMount>
 			var material = solid( piece.Material );
 			F( piece.Mass > 0.004f ? piece.Mass * material.Density : piece.Mass );
 			F( material.Strength );
-			// Guerrilla marks the pieces that shatter as it loads them
-			I( piece.Flags | ((material.Flags & 4) != 0 ? 0x42 : 0) );
+			// Guerrilla marks the pieces that shatter as it loads them, and those of an indestructible material as it works out their links'
+			// strength (rfg_shape_calc_link_strength 0x720320: the piece's flags +0x3F get 0x20)
+			I( piece.Flags | ((material.Flags & 4) != 0 ? 0x42 : 0) | ((material.Flags & 8) != 0 ? 0x20 : 0) );
 			I( materials.IndexOf( material.Effect ) );
 			F( material.Density );
 			I( material.Flags );
@@ -111,7 +112,7 @@ public class PiecesLoader : ResourceLoader<GuerrillaMount>
 /// <summary>One of Guerrilla's materials (rfg_materials.xtbl).</summary>
 /// <param name="Effect">What it counts as for sounds and effects, in lower case.</param>
 /// <param name="Strength">How strongly a square metre of it holds: its LinkStrength × 1,000, as the game stores it.</param>
-/// <param name="Flags">1 shots damage it, 2 blows do.</param>
+/// <param name="Flags">1 shots damage it, 2 blows do, 4 it shatters, 8 nothing breaks it ("indestructible": Indestructo, Stone-Indestructo).</param>
 public sealed record SolidMaterial( string Effect, float Strength, float Density, int Flags )
 {
 	public static readonly SolidMaterial Default = new( "terrain", 200_000f, 2000f, 0 );
@@ -126,7 +127,8 @@ public sealed record SolidMaterial( string Effect, float Strength, float Density
 			var flags = Table.Elements( Table.First( row, "Flags" ), "Flag" ).ToList();
 			var effect = Table.First( row, "EffectMaterial" ) is { Length: > 0 } its ? its.ToLowerInvariant() : Default.Effect;
 			all[Bytes.Hash( Table.First( row, "Name" ) )] = new SolidMaterial( effect, Number( "LinkStrength", 200 ) * 1000, Number( "Density", Default.Density ),
-				(flags.Contains( "bullet_damage" ) ? 1 : 0) | (flags.Contains( "melee_damage" ) ? 2 : 0) | (flags.Contains( "shatter" ) ? 4 : 0) );
+				(flags.Contains( "bullet_damage" ) ? 1 : 0) | (flags.Contains( "melee_damage" ) ? 2 : 0) | (flags.Contains( "shatter" ) ? 4 : 0) |
+				(flags.Contains( "indestructible" ) ? 8 : 0) );
 		}
 		return all;
 	}

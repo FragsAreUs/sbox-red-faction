@@ -56,7 +56,7 @@ public sealed partial class Structure
 		var layers = new List<List<int>>();
 		var first = new List<int>();
 		for ( int n = 0; n < count; n++ )
-			if ( _part[n] == 0 && _anchored[n] )
+			if ( _part[n] == 0 && (_anchored[n] || Tied( n )) )
 			{
 				layer[n] = 0;
 				first.Add( n );
@@ -90,6 +90,7 @@ public sealed partial class Structure
 			}
 			Share( layers[l], l, layer, loads, breaks, strains );
 		}
+		if ( layers.Count > 0 ) HangOnTies( layers[0], loads );
 		foreach ( int link in breaks ) Break( link );
 		return strains;
 	}
@@ -137,6 +138,12 @@ public sealed partial class Structure
 		var least = Vector3.Max( piece.Box.Mins, holder.Box.Mins );
 		var most = Vector3.Min( piece.Box.Maxs, holder.Box.Maxs );
 		var contact = least.x <= most.x && least.y <= most.y && least.z <= most.z ? (least + most) / 2 : Leaves( holder, load );
+		return Lever( contact, load );
+	}
+
+	/// <summary>The turning arm of a load about where it's held: its distance out from there, less as it stands right above.</summary>
+	static float Lever( Vector3 contact, Vector3 load )
+	{
 		var way = load - contact;
 		float away = way.Length;
 		if ( away < 0.001f ) return 0;

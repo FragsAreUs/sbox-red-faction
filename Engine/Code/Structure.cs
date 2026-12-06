@@ -36,7 +36,8 @@ public sealed partial class Structure
 	int _parts;
 
 	/// <param name="stands">Whether a piece's box is on the ground; its lowest pieces are anyway.</param>
-	public Structure( PieceFile file, Func<BBox, bool> stands = null )
+	/// <param name="anchors">The pieces that hold on to the world, where that is known (WorldStreamer.AnchorsOf): then only those.</param>
+	public Structure( PieceFile file, Func<BBox, bool> stands = null, IEnumerable<int> anchors = null )
 	{
 		File = file;
 		_left = new float[file.Links.Count];
@@ -53,10 +54,12 @@ public sealed partial class Structure
 		}
 		// A building's origin is at the ground; its foundations go below
 		float ground = file.Pieces.Count == 0 ? 0 : MathF.Max( 0f, file.Pieces.Min( x => x.Box.Mins.z ) );
+		var holds = anchors?.ToHashSet();
 		for ( int n = 0; n < _anchored.Length; n++ )
 		{
 			var piece = file.Pieces[n];
-			_anchored[n] = (piece.Flags & NeverAnchored) == 0 && (piece.Box.Mins.z < ground + GroundReach || piece.Box.Mins.z < ground + SlopeReach && stands?.Invoke( piece.Box ) == true);
+			_anchored[n] = holds is not null ? holds.Contains( n )
+				: (piece.Flags & NeverAnchored) == 0 && (piece.Box.Mins.z < ground + GroundReach || piece.Box.Mins.z < ground + SlopeReach && stands?.Invoke( piece.Box ) == true);
 			var size = piece.Box.Size / M;
 			_hold[n] = (piece.Flags & Unbreakable) != 0 ? float.MaxValue : piece.Strength * size.x * size.y;
 		}
@@ -150,6 +153,7 @@ public sealed partial class Structure
 			_hit[n] = at;
 			bool cut = false;
 			foreach ( int link in piece.Links ) cut |= Break( link );
+			cut |= CutTies( n );
 			if ( cut && push > 0 ) _push[n] += (near - at).Normal * push * Push * (MathF.Max( 1, piece.Mass ) / MathF.Max( 1, piece.Density )).Clamp( 0, 1 ) * (1 - away / radius);
 		}
 		return reached;
@@ -197,10 +201,11 @@ public sealed partial class Structure
 				_anchored[n] = false;
 				_broken.Add( _part[n] );
 				foreach ( int link in piece.Links ) Break( link );
+				CutTies( n );
 				return true;
 			}
 		}
-		bool broke = false;
+		bool broke = WearTies( n, damage );
 		float across = MathF.Max( 1, piece.Box.Size.LengthSquared );
 		foreach ( int link in piece.Links )
 		{
@@ -286,6 +291,7 @@ public sealed partial class Structure
 			_anchored[n] = false;
 			_broken.Add( part );
 			foreach ( int link in piece.Links ) Break( link );
+			CutTies( n );
 			float size = ((1 - piece.Centre.Distance( at ) / radius) * push).Clamp( piece.Mass, piece.Mass * 10 );
 			_push[n] += ((piece.Centre - at).Normal + way) * size * Game.Random.Float( 0.75f, 1.25f );
 		}
@@ -363,7 +369,7 @@ public sealed partial class Structure
 		var seen = new bool[_part.Length];
 		if ( part == 0 )
 			for ( int n = 0; n < _part.Length; n++ )
-				if ( _part[n] == 0 && _anchored[n] && !seen[n] ) Walk( n, seen );
+				if ( _part[n] == 0 && (_anchored[n] || Tied( n )) && !seen[n] ) Walk( n, seen );
 		var found = new List<List<int>>();
 		for ( int n = 0; n < _part.Length; n++ )
 			if ( _part[n] == part && !seen[n] ) found.Add( Walk( n, seen ) );

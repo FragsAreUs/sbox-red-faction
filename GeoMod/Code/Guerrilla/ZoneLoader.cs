@@ -6,9 +6,9 @@ namespace GeoMod.Guerrilla;
 
 /// <summary>
 /// A zone of the campaign map for game code: mount://rfg/zones/&lt;zone&gt;.zone. Little-endian, in s&amp;box's inches and axes, in the world:
-///   "RFGZ", version 4, samples across its heights (0: it has none, as the scenery round the map), the step between them, its corner (3: lowest x and y; z 0)
+///   "RFGZ", version 5, samples across its heights (0: it has none, as the scenery round the map), the step between them, its corner (3: lowest x and y; z 0)
 ///   the heights, row by row along y, each row along x (float)
-///   how many things it places; for each: 0 building or prop / 1 rock, its uid, its name (length, bytes), position (3), forward (3), up (3),
+///   how many things it places; for each: 0 building or prop / 1 rock, its uid, its handle (0 for a rock), its name (length, bytes), position (3), forward (3), up (3),
 ///     what it is in level_objects.xtbl (length, bytes), flags (1 a loose prop, 2 it lies loose from the start, 4 people push it, 8 a news kiosk), and a loose prop's kilograms, friction, bounce, and damping of moving and turning
 ///   how many effects it places by themselves; for each: what it looks like, sounds like and goes on sounding like (length, bytes each), 1 if it goes on,
 ///     position (3), forward (3), up (3)
@@ -39,7 +39,7 @@ public class ZoneLoader : ResourceLoader<GuerrillaMount>
 		Host.ReadTexturesAhead( _zone );
 		var ground = Host.ReadGround( _zone );
 		I( 0x5A474652 );
-		I( 4 );
+		I( 5 );
 		I( ground.Samples );
 		F( ground.Step );
 		V( ground.Corner );
@@ -62,6 +62,7 @@ public class ZoneLoader : ResourceLoader<GuerrillaMount>
 		{
 			I( thing.Rock ? 1 : 0 );
 			I( unchecked((int)thing.Uid) );
+			I( unchecked((int)thing.Handle) );
 			S( thing.File.Substring( 0, thing.File.LastIndexOf( '.' ) ) );
 			V( Units.Point( thing.Position ) );
 			V( Units.Direction( thing.Forward ) );

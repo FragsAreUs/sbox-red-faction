@@ -108,8 +108,14 @@ public sealed partial class WorldBuilding
 	public string Kind { get; init; }
 	/// <summary>What the zone has it as; its Prop is set for a prop held fixed (Guerrilla's general_mover), null for what is built (rfg_mover).</summary>
 	public ZoneData.Thing Thing { get; init; }
+	/// <summary>What it is in gameplay_properties.xtbl (its gameplay_props); null if nothing.</summary>
+	public string Use { get; init; }
+	/// <summary>Called for each part that comes off what of a building stands, with where its middle is: Guerrilla's salvage may come of it.</summary>
+	public static Action<WorldBuilding, Vector3> CameOff { get; set; }
 	/// <summary>Called when it no longer is drawn whole.</summary>
 	public Action Breaks { get; init; }
+	/// <summary>Some of what stands came off: what it holds up of other buildings looks again (WorldStreamer.Shake).</summary>
+	public Action Fell { get; init; }
 	/// <summary>Called with pieces that came off what stands, as they begin to fall: what stood on them may go too.</summary>
 	public Action<WorldBuilding, List<int>> Lost { get; set; }
 
@@ -391,8 +397,16 @@ public sealed partial class WorldBuilding
 	{
 		using var slow = Slow.Time( "settling" );
 		// The biggest first, as they don't all come loose in one frame
+		bool fell = false;
 		foreach ( var (part, was, pieces) in Structure.Settle().OrderByDescending( x => x.Pieces.Count ) )
 		{
+			fell |= was == 0;
+			if ( was == 0 && pieces.Count > 0 && CameOff is { } off )
+			{
+				var middle = Vector3.Zero;
+				foreach ( int n in pieces ) middle += File.Pieces[n].Centre;
+				off( this, Place.PointToWorld( middle / pieces.Count ) );
+			}
 			_waiting.Add( (part, was) );
 			// What is loose but not there yet isn't in the way
 			foreach ( int n in pieces )
@@ -401,6 +415,7 @@ public sealed partial class WorldBuilding
 						if ( shape.IsValid() ) shape.EnableSolidCollisions = false;
 		}
 		if ( _waiting.Count > 0 && !_making ) _ = MakeLoose();
+		if ( fell ) Fell?.Invoke();
 	}
 
 	async Task MakeLoose()
@@ -551,6 +566,15 @@ public sealed partial class WorldBuilding
 		(chunk.Body.Velocity, chunk.Body.AngularVelocity) = (velocity, spin);
 	}
 
+	/// <summary>The name of a material's colour texture, as the mount has it (textures/(name).vtex); null if it has none.</summary>
+	static string TextureName( Material material )
+	{
+		var path = material?.GetTexture( "g_tColor" )?.ResourcePath;
+		if ( string.IsNullOrEmpty( path ) ) return null;
+		int start = path.LastIndexOf( '/' ) + 1, end = path.LastIndexOf( '.' );
+		return end > start ? path[start..end] : null;
+	}
+
 	/// <summary>Glass that comes loose is in shards at once.</summary>
 	/// <param name="place">Where the part is.</param>
 	void Shatter( int part, List<int> pieces, Transform place )
@@ -562,7 +586,8 @@ public sealed partial class WorldBuilding
 			var push = place.Rotation * Structure.TakePush( new[] { n } );
 			var material = _pieceModels.GetValueOrDefault( n )?.Materials.FirstOrDefault();
 			var at = place.PointToWorld( Structure.HitAt( n ) );
-			if ( HitEffectLists.Now is { } lists ) Hits?.Happens( piece.Material, "shatter", lists.SizeOf( piece.Material, "shatter", MathF.Max( piece.Box.Size.x, MathF.Max( piece.Box.Size.y, piece.Box.Size.z ) ) / M ), null, at );
+			if ( HitEffectLists.Now is { } lists ) Hits?.Happens( piece.Material, "shatter", lists.SizeOf( piece.Material, "shatter", MathF.Max( piece.Box.Size.x, MathF.Max( piece.Box.Size.y, piece.Box.Size.z ) ) / M ), null, at,
+					texture: TextureName( material ) );
 			foreach ( var hull in piece.Hulls ) GlassShards.Shatter( Scene, place.ToWorld( new Transform( piece.Centre ) ), hull, material, at, push );
 			if ( _pieces.Remove( n, out var drawn ) ) drawn.Delete();
 		}
