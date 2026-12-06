@@ -124,6 +124,31 @@ public static class WeaponTable
 		return string.Join( '\n', lines );
 	}
 
+	/// <summary>A row's values as Listing names them (damage_scaling_min/npc_damage), the first of each; flags/flag is "flags/flag:(its name)".</summary>
+	public static Dictionary<string, string> Values( string row )
+	{
+		var values = new Dictionary<string, string>();
+		foreach ( var (path, value) in Leaves( row, "" ) )
+			values.TryAdd( path == "flags/flag" ? $"{path}:{value.ToLowerInvariant()}" : path, value );
+		return values;
+	}
+
+	/// <summary>A blow's row of melee.xtbl, by its name, as Listing has it: the player's own values start with "set/". Null if there is none.</summary>
+	public static Dictionary<string, string> Blow( Func<string, string> read, string name )
+	{
+		foreach ( var move in Table.Elements( Table.Rows( read( "melee.xtbl" ) ), "MeleeMove" ) )
+		{
+			var own = Table.Without( move, "MoveDataList" );
+			if ( !string.Equals( Table.First( own, "Name" ).Trim(), name, StringComparison.OrdinalIgnoreCase ) ) continue;
+			var values = Values( own );
+			foreach ( var set in Table.Elements( move, "AnimSet" ) )
+				if ( Table.First( set, "AnimSetName" ).ToLowerInvariant() == "player.xtbl" )
+					foreach ( var (path, value) in Leaves( set, "set/" ) ) values.TryAdd( path, value );
+			return values;
+		}
+		return null;
+	}
+
 	/// <summary>The elements that have no others in them, with those they are in.</summary>
 	static IEnumerable<(string Path, string Value)> Leaves( string text, string under )
 	{

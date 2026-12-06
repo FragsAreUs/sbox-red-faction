@@ -32,6 +32,11 @@ TestGame/Assets/shaders/
 RfaTest/Code/GeoMod/
 RfaTest/Code/Engine/
 RfaTest/Assets/shaders/
+SandboxTest/Code/GeoMod/
+SandboxTest/Assets/shaders/
+
+# Pictures the editor makes of the games' assets
+*/Mounts/
 
 # Exported / standalone games
 Exports/

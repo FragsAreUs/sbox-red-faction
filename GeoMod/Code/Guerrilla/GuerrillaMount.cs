@@ -132,8 +132,16 @@ public partial class GuerrillaMount : CharacterMount
 		{
 			var things = WeaponTable.Things( ReadTable, HasFile );
 			var weapons = WeaponTable.Weapons( ReadTable, things );
+			var models = new Dictionary<string, WeaponLoader>();
 			foreach ( var thing in WeaponTable.Models( weapons, things ) )
-				context.Add( ResourceType.Model, $"weapons/{thing.Name}", new WeaponLoader( thing ) );
+				context.Add( ResourceType.Model, $"weapons/{thing.Name}", models[thing.Name] = new WeaponLoader( thing ) );
+			// Those s&box's weapons can be, for games such as Sandbox
+			foreach ( var weapon in weapons.Where( WeaponPrefabLoader.Makes ) )
+			{
+				var prefab = new WeaponPrefabLoader( weapon, models[weapon.Thing.Name] );
+				prefab.Tags.Add( "weapon" );
+				context.Add( ResourceType.PrefabFile, $"entities/weapons/{weapon.Name}.prefab", prefab );
+			}
 			context.Add( ResourceType.Text, "weapons.txt", new TextLoader( WeaponTable.Listing( ReadTable, weapons ) ) );
 			context.Add( ResourceType.Text, "turret_weapons.txt", new TextLoader( WeaponTable.Listing( ReadTable, WeaponTable.Weapons( ReadTable, things, true ) ) ) );
 			many = weapons.Count;

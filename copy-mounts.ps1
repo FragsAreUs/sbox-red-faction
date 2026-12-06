@@ -13,3 +13,11 @@ foreach ($game in 'TestGame', 'RfaTest') {
 	New-Item -ItemType Directory -Force $shaders | Out-Null
 	Copy-Item (Join-Path $root 'GeoMod\Assets\shaders\*') -Destination $shaders -Force
 }
+# SandboxTest runs the mount alone under s&box's Sandbox, as sbox-mounts' projects do: its code is the mount's, Assembly.cs and all
+$code = Join-Path $root 'SandboxTest\Code\GeoMod'
+if (Test-Path $code) { Remove-Item $code -Recurse -Force }
+New-Item -ItemType Directory -Force (Join-Path $root 'SandboxTest\Code') | Out-Null
+Copy-Item (Join-Path $root 'GeoMod\Code') -Destination $code -Recurse -Exclude 'obj', 'bin', 'Properties', '*.csproj'
+$shaders = Join-Path $root 'SandboxTest\Assets\shaders'
+New-Item -ItemType Directory -Force $shaders | Out-Null
+Copy-Item (Join-Path $root 'GeoMod\Assets\shaders\*') -Destination $shaders -Force

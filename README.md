@@ -49,6 +49,7 @@ s&box's [contribution guidelines](https://github.com/Facepunch/sbox-public/blob/
   `Explosions`), effects and their particles (`EffectSystem`, `EffectDrawer`, `HitEffects`), sounds (`GuerrillaSounds`, `PersonSounds`, `Wind`),
   news kiosks (`Kiosks`), the HUD and maps (`GuerrillaHud`, `GuerrillaMap`), and an Armageddon alien that walks (`AlienWalker`).
 - `RfaTest/`: Armageddon's first level, Mission_01A, streamed round a fly camera (`RfaStart`).
+- `SandboxTest/`: the mounts alone under s&box's own Sandbox gamemode, set up as sbox-mounts' projects are: its README says what to try.
 - `Check/`: compiles the projects against your installed s&box, runs s&box's code rules over them and reads every kind of file the
   mounts use. s&box isn't started. `Check/Editor/` has scripts for an open editor.
 
@@ -73,7 +74,8 @@ You need s&box and at least one of the games, installed through Steam.
 4. For Armageddon, open `RfaTest/rfa_mount_test.sbproj` instead. In play mode you fly over its first level with the same keys as F above;
    `rfa_start` takes you back to where the mission starts.
 
-To work on the mounts alone, open `GeoMod/.sbproj`.
+To work on the mounts alone, open `GeoMod/.sbproj`. To see them in Sandbox with all three games, open `SandboxTest/.sbproj`
+(`SandboxTest/README.md`).
 
 ## Check your changes
 

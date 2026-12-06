@@ -15,10 +15,10 @@ AssemblyLoadContext.Default.Resolving += ( context, name ) =>
 };
 
 int problems = 0;
-// The mount; the engine with the mount, as nothing of it may need a game's code; each game with its copies of both (copy-mounts.ps1)
+// The mount; the engine with the mount, as nothing of it may need a game's code; each game with its copies of both, and SandboxTest with its copy of the mount (copy-mounts.ps1)
 problems += Checker.Compile( managed, "GeoMod", Path.Combine( project, "GeoMod", "Code" ) );
 problems += Checker.Compile( managed, "Engine", Path.Combine( project, "Engine", "Code" ), Path.Combine( project, "GeoMod", "Code" ) );
-foreach ( string name in new[] { "TestGame", "RfaTest" } ) problems += Checker.Compile( managed, name, Path.Combine( project, name, "Code" ) );
+foreach ( string name in new[] { "TestGame", "RfaTest", "SandboxTest" } ) problems += Checker.Compile( managed, name, Path.Combine( project, name, "Code" ) );
 
 // The mount's readers on the real archives: every building, and the textures its materials name
 var game = new GameFiles( args[1] );
