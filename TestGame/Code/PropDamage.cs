@@ -112,8 +112,9 @@ public sealed class PropDamage : GameObjectSystem<PropDamage>
 		if ( PropOf( world, hit.Object, hit.Shape ) is not { } prop ) return false;
 		if ( hit.Weapon.HasProjectile || hit.Weapon.IsThrown ) return true;
 		float damage = BodyDamage.ShotDamage( hit, false );
-		world.Scene.GetSystem<PropDamage>()?.Damage( world, prop.Holder, prop.Thing, damage, DamagedBy.Bullet, null );
-		Push( prop.Holder, hit.Place, -hit.Normal * damage * ShotPush, "shot" );
+		var props = world.Scene.GetSystem<PropDamage>();
+		props?.Damage( world, prop.Holder, prop.Thing, damage, DamagedBy.Bullet, null );
+		Push( props?.HolderOf( prop.Thing ) ?? prop.Holder, hit.Place, -hit.Normal * damage * ShotPush, "shot" );
 		return true;
 	}
 
@@ -128,10 +129,11 @@ public sealed class PropDamage : GameObjectSystem<PropDamage>
 		if ( PropOf( world, hit.Object, hit.Shape ) is not { } prop ) return;
 		var row = hit.Blow.Row;
 		float damage = row.Number( "set/damage/structuredamage", row.Number( "set/damage/defaultdamage", row.Number( "defaultdamage/playerdamage" ) ) ) * hit.Times;
-		world.Scene.GetSystem<PropDamage>()?.Damage( world, prop.Holder, prop.Thing, damage, DamagedBy.Melee, null );
+		var props = world.Scene.GetSystem<PropDamage>();
+		props?.Damage( world, prop.Holder, prop.Thing, damage, DamagedBy.Melee, null );
 		// Ours: the way of the blow is the way he swings; Guerrilla turns the move's HitDirection by him
 		float force = row.Number( "set/impactforce", row.Number( "impactforce" ) ), away = row.Number( "set/awayimpulsescale", row.Number( "awayimpulsescale" ) );
-		Push( prop.Holder, hit.Place, (hit.Way + facing * away) * force, "blow" );
+		Push( props?.HolderOf( prop.Thing ) ?? prop.Holder, hit.Place, (hit.Way + facing * away) * force, "blow" );
 	}
 
 	/// <summary>Pushes a prop that moves where it was struck, in kilogram metres a second; one held fixed doesn't move.</summary>
@@ -181,7 +183,13 @@ public sealed class PropDamage : GameObjectSystem<PropDamage>
 		return through;
 	}
 
-	/// <summary>Takes damage off a prop (general_mover::apply_damage).</summary>
+	/// <summary>What a prop that was struck is now: knocked loose, the PushedProp.</summary>
+	object HolderOf( ZoneData.Thing thing ) => _lives.GetValueOrDefault( thing )?.Holder;
+
+	/// <summary>
+	/// Takes damage off a prop (general_mover::apply_damage). One knocked loose moves at once, so what knocked it loose pushes it: Guerrilla
+	/// pushes a prop after its damage (object_mover_process_explosion_hit 0xAA2770, object_mover::process_bullet_hit 0xAA2610).
+	/// </summary>
 	public void Damage( WorldStreamer world, object holder, ZoneData.Thing thing, float amount, DamagedBy by, GameObject from )
 	{
 		if ( by < DamagedBy.Car || by > DamagedBy.Melee ) return;
@@ -199,7 +207,7 @@ public sealed class PropDamage : GameObjectSystem<PropDamage>
 		if ( (life.Kind.Damaged & bit) != 0 ) life.Health -= Math.Min( damage, life.Health );
 		if ( (life.Kind.Dislodged & bit) != 0 ) life.Dislodge -= Math.Min( damage, life.Dislodge );
 		if ( !wasDead && life.Health <= 0 ) Dies( life, from );
-		if ( wasHeld && life.Dislodge <= 0 && holder is WorldBuilding building ) world.Loosen( building );
+		if ( wasHeld && life.Dislodge <= 0 && holder is WorldBuilding building ) world.Loosen( building, true );
 	}
 
 	void Dies( Life life, GameObject from )

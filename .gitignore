@@ -28,7 +28,8 @@ launchSettings.json
 # Copied from GeoMod and Engine by copy-mounts.ps1
 TestGame/Code/GeoMod/
 TestGame/Code/Engine/
-TestGame/Assets/shaders/
+TestGame/Assets/shaders/*
+!TestGame/Assets/shaders/rfg_voxel_ground.shader
 RfaTest/Code/GeoMod/
 RfaTest/Code/Engine/
 RfaTest/Assets/shaders/

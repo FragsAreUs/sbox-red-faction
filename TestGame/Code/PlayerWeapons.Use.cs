@@ -245,6 +245,8 @@ public sealed partial class PlayerWeapons
 		{
 			_spunWith = data;
 			Play( data.Values.Text( "sounds/special_sound" ) );
+			// Its Secondary_Camera_Shake (the grinder's weapon_rev_grinder); that it is for spinning up is ours
+			CameraShakes.Start( Scene, data.Values.Text( "visuals/secondary_camera_shake" ) );
 			if ( data.Values.Text( "visuals/special_effect" ) is { Length: > 0 } up ) _spin = Scene.GetSystem<EffectSystem>()?.Run( up, Muzzle, goes: true );
 		}
 		_charge += 3 * Time.Delta;
@@ -276,6 +278,7 @@ public sealed partial class PlayerWeapons
 		var data = Current.Data;
 		_refire = data.RefireTime;
 		if ( !Current.Endless ) Current.Magazine--;
+		CameraShakes.Start( Scene, data.Shake );
 		SetReady( 15 );
 		_aim = MathF.Max( _aim, 3 );
 		_mixed.Mixer.Do( _set?.Action( Stance.Fire ) is not null ? Stance.Fire : "stand fire", 0, true );
@@ -302,7 +305,7 @@ public sealed partial class PlayerWeapons
 				// The grinder's discs go up a little
 				var way = data.Class == "grinder" ? (one + Vector3.Up * 0.02f).Normal : one;
 				var aside = _player.Velocity - way * _player.Velocity.Dot( way );
-				Launch( data, muzzle.Position, way * data.Values.Number( "projectile_info/start_speed" ) + aside );
+				Launch( data, muzzle.Position, way * data.Values.Number( "projectile_info/start_speed" ) + aside, muzzle.Position + way * seen.EndPosition.Distance( muzzle.Position ) );
 				Fired?.Invoke( data, muzzle.Position, way );
 			}
 		}
@@ -403,13 +406,14 @@ public sealed partial class PlayerWeapons
 		return cue ?? data.Values.Text( "sounds/special_sound" );
 	}
 
-	void Launch( WeaponData data, Vector3 from, Vector3 velocity )
+	/// <param name="aim">Where it was aimed: a rocket turns to it as its fuel catches.</param>
+	void Launch( WeaponData data, Vector3 from, Vector3 velocity, Vector3? aim = null )
 	{
 		var thing = new GameObject( true, data.Projectile ?? data.Name );
 		thing.WorldPosition = from;
 		_ = Show( thing.AddComponent<ModelRenderer>(), $"mount://{Edition.Ident}/weapons/{data.Projectile}.vmdl" );
 		var projectile = thing.AddComponent<WeaponProjectile>();
-		(projectile.Weapon, projectile.Owner, projectile.Velocity) = (data, GameObject, velocity);
+		(projectile.Weapon, projectile.Owner, projectile.Velocity, projectile.AimedAt) = (data, GameObject, velocity, aim);
 		projectile.Ended = ( one, hit ) =>
 		{
 			_thrown.Remove( one );
@@ -689,6 +693,8 @@ public sealed partial class PlayerWeapons
 		object thing = hit.GameObject.IsValid() ? hit.GameObject : hit.Body;
 		bool held = World?.PieceOf( hit.Shape ) is not null;
 		if ( thing is null || !_struck.Add( thing ) && !held ) return;
+		// It shakes the camera on what it hits first; that it is only the first is ours
+		if ( _hits == 0 ) CameraShakes.Start( Scene, _blow.Shake, 1, hit.HitPosition );
 		// The more it has hit the less it does, down to a fifth
 		float times = MathX.Lerp( 1, 0.2f, (_hits++ / 100f).Clamp( 0, 1 ) );
 		var blow = new WeaponHit( Current.Data, _blow, hit.HitPosition, hit.Normal, way, hit.GameObject, hit.Shape, second, times );

@@ -26,6 +26,8 @@ public static class GuerrillaEdition
 		GuerrillaSounds.Forget();
 		EffectLists.Forget();
 		Explosions.Forget();
+		Decals.Forget();
+		Salvage.Forget();
 		PropDamage.Forget();
 		HitEffectLists.Forget();
 

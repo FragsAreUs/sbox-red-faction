@@ -284,7 +284,7 @@ public sealed class LockerOpener : Component
 		WorldPosition = locker.Stand;
 		WorldRotation = locker.Facing;
 		_player.Stick = Vector2.Zero;
-		if ( GetComponent<PlayerWeapons>() is { } weapons ) weapons.Away = true;
+		if ( GetComponent<PlayerWeapons>() is { } weapons ) weapons.PutAway( this, true );
 		WeaponLockers.Doors( locker, true );
 		// The locker's sound, as he uses it (player_use_action_node 0xABE6FB, for a node with weapon_cabinet: game_audio.xtbl's Weapon_cabinet_open)
 		_ = GuerrillaSounds.Play( "HUD_SAFE_CABINET_OPEN", null );
@@ -384,7 +384,7 @@ public sealed class LockerOpener : Component
 		_mixed = null;
 		foreach ( var mixed in GetComponents<MixedAnimation>( true ) ) mixed.Enabled = true;
 		if ( _player.IsValid() ) _player.Stick = null;
-		if ( GetComponent<PlayerWeapons>() is { } weapons ) weapons.Away = false;
+		if ( GetComponent<PlayerWeapons>() is { } weapons ) weapons.PutAway( this, false );
 		_doing = Steps.None;
 		_locker = null;
 		_acting = null;

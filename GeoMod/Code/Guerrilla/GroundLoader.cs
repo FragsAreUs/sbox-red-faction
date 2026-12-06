@@ -124,10 +124,10 @@ public class GroundLoader : ResourceLoader<GuerrillaMount>
 }
 
 /// <summary>A zone's ground as Guerrilla draws it far off, in one colour map; below it, its ninths (far_n.vmdl).</summary>
-/// <summary>A far ground's loader whose mesh can be read on another thread ahead of its model being made on the main thread.</summary>
+/// <summary>A loader whose meshes can be read on another thread ahead of its model being made on the main thread: a far ground's, a building part's.</summary>
 public interface IMadeAhead
 {
-	/// <summary>Reads its mesh, on any thread, for its model to be made from later.</summary>
+	/// <summary>Reads its meshes, on any thread, for its model to be made from later.</summary>
 	void MakeAhead();
 }
 

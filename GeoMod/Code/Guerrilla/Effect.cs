@@ -181,7 +181,17 @@ public sealed class Effect
 	/// <summary>How a particle is drawn, by Guerrilla's type (its nodes 5 and radial 6 are Armageddon's other way round).</summary>
 	public static string TypeOf( int type ) => type switch
 	{
-		0 => "billboard", 1 => "point sprite", 2 => "ribbon", 3 => "point", 4 => "line", 5 => "node trail", 6 => "radial", 7 => "drop", 8 => "oriented", 9 => "corona", 10 => "mesh",
+		0 => "billboard",
+		1 => "point sprite",
+		2 => "ribbon",
+		3 => "point",
+		4 => "line",
+		5 => "node trail",
+		6 => "radial",
+		7 => "drop",
+		8 => "oriented",
+		9 => "corona",
+		10 => "mesh",
 		_ => $"type {type}",
 	};
 

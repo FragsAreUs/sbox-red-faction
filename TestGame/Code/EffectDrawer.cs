@@ -27,6 +27,8 @@ public sealed class EffectVisual
 	public bool Over => !Simulation.Emitting && Simulation.Particles.Count == 0;
 	/// <summary>How much of it shows: less as it fades out once killed.</summary>
 	public float Opacity { get; private set; } = 1;
+	/// <summary>What its colours are multiplied by (Guerrilla's object_effect::set_material_tint, which glass that shatters sets).</summary>
+	public Vector3 Tint { get; set; } = Vector3.One;
 	float _fade, _fading;
 
 	internal EffectVisual( EffectLook look, Transform place, bool loops, int seed )
@@ -86,6 +88,7 @@ public sealed class EffectDrawer : GameObjectSystem<EffectDrawer>
 	[ConVar( "rfg_effect_brightness" )] public static float Brightness { get; set; } = 1;
 	/// <summary>The opacity of the one being drawn.</summary>
 	float _opacity = 1;
+	Vector3 _tint = Vector3.One;
 
 	/// <summary>A vertex as rfg_particle.shader reads it.</summary>
 	[StructLayout( LayoutKind.Sequential )]
@@ -209,9 +212,11 @@ public sealed class EffectDrawer : GameObjectSystem<EffectDrawer>
 		{
 			if ( _far.Contains( visual ) ) continue;
 			_opacity = visual.Opacity;
+			_tint = visual.Tint;
 			Add( visual );
 		}
 		_opacity = 1;
+		_tint = Vector3.One;
 		Draw();
 	}
 
@@ -403,8 +408,8 @@ public sealed class EffectDrawer : GameObjectSystem<EffectDrawer>
 		Vector4 first, Vector4 last, Vector4 blend )
 	{
 		if ( (centre - _eye).Dot( _ahead ) <= 1 ) return;
-		first = new Vector4( first.x, first.y, first.z, first.w * _opacity );
-		last = new Vector4( last.x, last.y, last.z, last.w * _opacity );
+		first = new Vector4( first.x * _tint.x, first.y * _tint.y, first.z * _tint.z, first.w * _opacity );
+		last = new Vector4( last.x * _tint.x, last.y * _tint.y, last.z * _tint.z, last.w * _opacity );
 		_pieces.Add( new Piece
 		{
 			Depth = (centre - _eye).LengthSquared,

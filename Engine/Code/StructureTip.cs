@@ -33,6 +33,7 @@ public sealed partial class Structure
 		(_left, _hold, _part, _anchored) = (from._left.ToArray(), from._hold, from._part.ToArray(), from._anchored.ToArray());
 		(_push, _hit) = (new Vector3[_part.Length], new Vector3?[_part.Length]);
 		(_leftWhole, _anchoredWhole, _tipsWhole, _parts) = (from._leftWhole, from._anchoredWhole, from._tipsWhole, from._parts);
+		_ties = from._ties;
 	}
 
 	/// <summary>As it is now, to look at while this one goes on.</summary>

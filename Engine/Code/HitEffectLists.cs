@@ -37,7 +37,7 @@ public sealed class HitEffectLists
 
 	readonly Dictionary<string, string> _shapes = new();
 	readonly Dictionary<(string Material, string What), Event> _events = new();
-	readonly Dictionary<(string Group, string Material), Mark> _bullets = new(), _blows = new();
+	readonly Dictionary<(string Group, string Material), Mark> _bullets = new(), _blows = new(), _holes = new();
 	string _bulletGroup = "", _blowGroup = "";
 
 	/// <summary>The settings of what stands.</summary>
@@ -92,6 +92,7 @@ public sealed class HitEffectLists
 				case "bullet":
 					if ( p[2] == "1" ) _bulletGroup = p[1];
 					Add( _bullets, p[1], p[3], p[4], p[5] );
+					if ( p.Length > 6 ) Add( _holes, p[1], p[3], p[4], p[6] );
 					break;
 				case "blow":
 					if ( p[2] == "1" ) _blowGroup = p[1];
@@ -146,6 +147,8 @@ public sealed class HitEffectLists
 	/// <summary>The effect of a weapon's shot on a material, and of its blow; null for none.</summary>
 	public string BulletOn( string group, string material, string shape ) => On( _bullets, group ?? _bulletGroup, material, shape );
 	public string BlowOn( string group, string material, string shape ) => On( _blows, group ?? _blowGroup, material, shape );
+	/// <summary>The decal a shot leaves on a material (rfg_bullet_groups.xtbl's Bullet_Hole, a decal_info.xtbl entry); null for none.</summary>
+	public string HoleOn( string group, string material, string shape ) => On( _holes, group ?? _bulletGroup, material, shape );
 
 	static string On( Dictionary<(string, string), Mark> marks, string group, string material, string shape ) =>
 		marks.TryGetValue( (group.ToLowerInvariant(), material ?? ""), out var mark ) ? mark.ByShape.GetValueOrDefault( shape ?? "", mark.Any ) : null;

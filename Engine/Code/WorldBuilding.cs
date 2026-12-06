@@ -108,6 +108,10 @@ public sealed partial class WorldBuilding
 	public string Kind { get; init; }
 	/// <summary>What the zone has it as; its Prop is set for a prop held fixed (Guerrilla's general_mover), null for what is built (rfg_mover).</summary>
 	public ZoneData.Thing Thing { get; init; }
+	/// <summary>What it is in gameplay_properties.xtbl (its gameplay_props); null if nothing.</summary>
+	public string Use { get; init; }
+	/// <summary>Called for each part that comes off what of a building stands, with where its middle is: Guerrilla's salvage may come of it.</summary>
+	public static Action<WorldBuilding, Vector3> CameOff { get; set; }
 	/// <summary>Called when it no longer is drawn whole.</summary>
 	public Action Breaks { get; init; }
 	/// <summary>What its groups and pieces are drawn with by their names ("piece_0_3"), for one that isn't the mount's: a rock cut up by game code.</summary>
@@ -119,6 +123,10 @@ public sealed partial class WorldBuilding
 	/// found by boxes, and a rock's pieces' boxes overlap). Guerrilla's rocks don't break at all.
 	/// </summary>
 	public bool Sturdy { get; init; }
+	/// <summary>Some of what stands came off: what it holds up of other buildings looks again (WorldStreamer.Shake).</summary>
+	public Action Fell { get; init; }
+	/// <summary>Called with pieces that came off what stands, as they begin to fall: what stood on them may go too.</summary>
+	public Action<WorldBuilding, List<int>> Lost { get; set; }
 
 	readonly Dictionary<PhysicsShape, Held> _held;
 	readonly string _path;
@@ -253,10 +261,26 @@ public sealed partial class WorldBuilding
 		await LoadModels( Enumerable.Range( 0, File.Groups.Count ) );
 	}
 
-	/// <summary>Loads what the groups are drawn with whole, all of them, and the pieces of some, a few a frame.</summary>
+	/// <summary>How many models are read ahead at once.</summary>
+	const int AheadAtOnce = 64;
+
+	/// <summary>
+	/// Loads what the groups are drawn with whole, all of them, and the pieces of some, a few a frame. What they are made of is read on another
+	/// thread first, some at a time: made on this one from the building's file, one took 25 to 55 ms of the frame it broke in.
+	/// </summary>
 	async Task LoadModels( IEnumerable<int> groups )
 	{
 		var wanted = groups.Distinct().ToList();
+		var parts = new List<(string Name, int Group, int Piece)>();
+		for ( int n = 0; n < File.Groups.Count; n++ )
+			if ( !_groupModels.ContainsKey( n ) ) parts.Add( ($"group_{_uid}_{n}", n, -1) );
+		foreach ( int group in wanted )
+		{
+			if ( group < 0 ) continue;
+			var (first, count) = File.Groups[group];
+			for ( int n = first; n < first + count; n++ )
+				if ( File.Pieces[n].Drawn && !_pieceModels.ContainsKey( n ) ) parts.Add( ($"piece_{_uid}_{n}", -1, n) );
+		}
 		var watch = Stopwatch.StartNew();
 		async Task Pause()
 		{
@@ -264,23 +288,42 @@ public sealed partial class WorldBuilding
 			await GameTask.DelaySeconds( 0.005f );
 			watch.Restart();
 		}
-		for ( int n = 0; n < File.Groups.Count && !_removed; n++ )
+		for ( int at = 0; at < parts.Count && !_removed; at += AheadAtOnce )
 		{
-			if ( !_groupModels.ContainsKey( n ) )
-				using ( Slow.Time( "building models" ) ) _groupModels[n] = Load( $"group_{_uid}_{n}" );
-			await Pause();
-		}
-		foreach ( int group in wanted )
-		{
-			if ( group < 0 || _removed ) continue;
-			var (first, count) = File.Groups[group];
-			for ( int n = first; n < first + count && !_removed; n++ )
+			var some = parts.GetRange( at, Math.Min( AheadAtOnce, parts.Count - at ) );
+			await MakeAhead( some.Select( x => x.Name ) );
+			watch.Restart();
+			foreach ( var (name, group, piece) in some )
 			{
-				if ( File.Pieces[n].Drawn && !_pieceModels.ContainsKey( n ) )
-					using ( Slow.Time( "piece models" ) ) _pieceModels[n] = Load( $"piece_{_uid}_{n}" );
+				if ( _removed ) return;
+				if ( group >= 0 && !_groupModels.ContainsKey( group ) )
+					using ( Slow.Time( "building models" ) ) _groupModels[group] = Load( name );
+				else if ( piece >= 0 && !_pieceModels.ContainsKey( piece ) )
+					using ( Slow.Time( "piece models" ) ) _pieceModels[piece] = Load( name );
 				await Pause();
 			}
 		}
+	}
+
+	/// <summary>The models whose meshes were read ahead or made already, by their path: once made, the mount keeps them.</summary>
+	static readonly HashSet<string> s_ahead = new();
+
+	/// <summary>Has the mount read what parts' models are made of on another thread, if it can.</summary>
+	async Task MakeAhead( IEnumerable<string> parts )
+	{
+		var paths = parts.Select( x => $"{_path}/{x}.vmdl" ).Where( s_ahead.Add ).ToList();
+		if ( paths.Count == 0 || await Sandbox.Mounting.Directory.Mount( Edition.Ident ) is not { } mount ) return;
+		var ahead = paths.Select( mount.GetByPath ).OfType<GeoMod.Guerrilla.IMadeAhead>().ToList();
+		if ( ahead.Count == 0 ) return;
+		try
+		{
+			await GameTask.RunInThreadAsync( () =>
+			{
+				foreach ( var each in ahead ) each.MakeAhead();
+			} );
+		}
+		catch ( Exception e ) { Log.Warning( $"{_path}: {e.Message}" ); }
+		await GameTask.MainThread();
 	}
 
 	Model Load( string part )
@@ -363,8 +406,16 @@ public sealed partial class WorldBuilding
 	{
 		using var slow = Slow.Time( "settling" );
 		// The biggest first, as they don't all come loose in one frame
+		bool fell = false;
 		foreach ( var (part, was, pieces) in Structure.Settle().OrderByDescending( x => x.Pieces.Count ) )
 		{
+			fell |= was == 0;
+			if ( was == 0 && pieces.Count > 0 && CameOff is { } off )
+			{
+				var middle = Vector3.Zero;
+				foreach ( int n in pieces ) middle += File.Pieces[n].Centre;
+				off( this, Place.PointToWorld( middle / pieces.Count ) );
+			}
 			_waiting.Add( (part, was) );
 			// What is loose but not there yet isn't in the way
 			foreach ( int n in pieces )
@@ -373,6 +424,7 @@ public sealed partial class WorldBuilding
 						if ( shape.IsValid() ) shape.EnableSolidCollisions = false;
 		}
 		if ( _waiting.Count > 0 && !_making ) _ = MakeLoose();
+		if ( fell ) Fell?.Invoke();
 	}
 
 	async Task MakeLoose()
@@ -412,6 +464,7 @@ public sealed partial class WorldBuilding
 
 	void MakeChunk( int part, Chunk from, List<int> pieces )
 	{
+		if ( from is null ) Lost?.Invoke( this, pieces );
 		// Each shape that goes has what moves weighed anew, all of it
 		var moves = from?.Body is { } body0 && body0.IsValid() && body0.BodyType == PhysicsBodyType.Dynamic && (long)pieces.Count * from.Pieces.Count > ManyOff ? body0 : null;
 		var (was, turned, asleep) = moves is null ? default : (moves.Velocity, moves.AngularVelocity, moves.Sleeping);
@@ -522,6 +575,15 @@ public sealed partial class WorldBuilding
 		(chunk.Body.Velocity, chunk.Body.AngularVelocity) = (velocity, spin);
 	}
 
+	/// <summary>The name of a material's colour texture, as the mount has it (textures/(name).vtex); null if it has none.</summary>
+	static string TextureName( Material material )
+	{
+		var path = material?.GetTexture( "g_tColor" )?.ResourcePath;
+		if ( string.IsNullOrEmpty( path ) ) return null;
+		int start = path.LastIndexOf( '/' ) + 1, end = path.LastIndexOf( '.' );
+		return end > start ? path[start..end] : null;
+	}
+
 	/// <summary>Glass that comes loose is in shards at once.</summary>
 	/// <param name="place">Where the part is.</param>
 	void Shatter( int part, List<int> pieces, Transform place )
@@ -533,7 +595,8 @@ public sealed partial class WorldBuilding
 			var push = place.Rotation * Structure.TakePush( new[] { n } );
 			var material = _pieceModels.GetValueOrDefault( n )?.Materials.FirstOrDefault();
 			var at = place.PointToWorld( Structure.HitAt( n ) );
-			if ( HitEffectLists.Now is { } lists ) Hits?.Happens( piece.Material, "shatter", lists.SizeOf( piece.Material, "shatter", MathF.Max( piece.Box.Size.x, MathF.Max( piece.Box.Size.y, piece.Box.Size.z ) ) / M ), null, at );
+			if ( HitEffectLists.Now is { } lists ) Hits?.Happens( piece.Material, "shatter", lists.SizeOf( piece.Material, "shatter", MathF.Max( piece.Box.Size.x, MathF.Max( piece.Box.Size.y, piece.Box.Size.z ) ) / M ), null, at,
+					texture: TextureName( material ) );
 			foreach ( var hull in piece.Hulls ) GlassShards.Shatter( Scene, place.ToWorld( new Transform( piece.Centre ) ), hull, material, at, push );
 			if ( _pieces.Remove( n, out var drawn ) ) drawn.Delete();
 		}
@@ -651,19 +714,35 @@ public sealed partial class WorldBuilding
 			if ( chunk.Body.IsValid() && chunk.Body.GetBounds().ClosestPoint( at ).Distance( at ) <= radius ) yield return chunk.Part;
 	}
 
-	/// <summary>An explosion pushes the loose parts as a whole.</summary>
-	public void PushLoose( Vector3 at, float radius, float crumble, float impulse )
+	/// <summary>How much faster a loose part gets from an explosion at most, in metres a second (explosion_modify_impulses 0x6E1E50's limit, from rfg_dyn_apply_point_impulse 0x7124D0).</summary>
+	const float PushedAtMost = 20;
+
+	/// <summary>
+	/// An explosion pushes the loose parts it reached by what <see cref="Structure.Explode"/> gave each of their pieces: Guerrilla adds those up
+	/// and pushes the part with them at the blast, no faster than <see cref="PushedAtMost"/> (rfg_dyn_apply_explosion 0x7330B0). Each piece of
+	/// a part counts, so a part of many is pushed as hard as they are together. After Explode, before Settle: what comes off has it as well.
+	/// </summary>
+	/// <param name="at">Where it went off, in the world.</param>
+	public void PushLoose( Vector3 at )
 	{
 		foreach ( var chunk in Chunks )
 		{
-			if ( !chunk.Body.IsValid() || chunk.Held || chunk.Age < 0.05f ) continue;
-			var near = chunk.Body.GetBounds().ClosestPoint( at );
-			float away = near.Distance( at );
-			if ( away > radius ) continue;
-			var way = away > 1 ? (near - at).Normal : (chunk.Body.MassCenter - at).Normal;
-			chunk.Body.Velocity += way * MathF.Min( 20, impulse * (1 - away / crumble) / chunk.Body.Mass ) * M;
+			if ( !chunk.Body.IsValid() || chunk.Held || chunk.Going > 0 ) continue;
+			var push = chunk.Body.Rotation * Structure.TakePush( chunk.Pieces, true );
+			float mass = chunk.Body.Mass;
+			if ( push.Length < 0.01f || mass <= 0 ) continue;
+			chunk.Body.Sleeping = false;
+			chunk.Body.ApplyImpulseAt( at, push.Normal * MathF.Min( push.Length / mass, PushedAtMost ) * mass * M );
 			chunk.Velocity = chunk.Body.Velocity;
 		}
+	}
+
+	/// <summary>Something pushed a piece, in kilogram metres a second: if it is of a loose part, the part moves (what stands doesn't).</summary>
+	public void Push( int piece, Vector3 place, Vector3 impulse )
+	{
+		if ( ChunkOf( Structure.PartOf( piece ) ) is not { Held: false, Going: <= 0 } chunk || !chunk.Body.IsValid() ) return;
+		chunk.Body.Sleeping = false;
+		chunk.Body.ApplyImpulseAt( place, impulse * M );
 	}
 
 	public void Remove( Chunk chunk )

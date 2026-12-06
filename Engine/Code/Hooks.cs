@@ -12,7 +12,8 @@ public interface IHitEffects
 	/// <param name="after">In how many seconds.</param>
 	/// <param name="owner">What it happens to, for what goes on.</param>
 	/// <param name="its">Its own effect, instead of its material's.</param>
-	bool Happens( string material, string what, int size, string shape, Vector3 place, string other = null, float volume = 1, bool first = false, float after = 0, object owner = null, Rotation? goes = null, string its = null );
+	/// <param name="texture">The colour texture of what it happens to, by its name: glass that shatters tints its effect by it.</param>
+	bool Happens( string material, string what, int size, string shape, Vector3 place, string other = null, float volume = 1, bool first = false, float after = 0, object owner = null, Rotation? goes = null, string its = null, string texture = null );
 
 	/// <summary>Something that moves hits something.</summary>
 	/// <param name="largest">The longest side of it, in metres.</param>

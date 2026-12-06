@@ -62,8 +62,14 @@ public sealed class GameFont
 		}
 		return new GameFont
 		{
-			Version = 2, Baseline = BitConverter.ToUInt16( data, 0x14 ), Height = BitConverter.ToUInt16( data, 0x16 ), Spacing = BitConverter.ToInt32( data, 0x1C ),
-			Sheet = Name( data, 0x28 ), Texture = Name( data, 0x68 ), Glyphs = glyphs, Kerning = kerning,
+			Version = 2,
+			Baseline = BitConverter.ToUInt16( data, 0x14 ),
+			Height = BitConverter.ToUInt16( data, 0x16 ),
+			Spacing = BitConverter.ToInt32( data, 0x1C ),
+			Sheet = Name( data, 0x28 ),
+			Texture = Name( data, 0x68 ),
+			Glyphs = glyphs,
+			Kerning = kerning,
 		};
 	}
 
@@ -83,9 +89,15 @@ public sealed class GameFont
 		}
 		return new GameFont
 		{
-			Version = 3, Sheets = (int)BitConverter.ToUInt32( data, 0x08 ), Unknown = $"; +0x10 {BitConverter.ToInt32( data, 0x10 )}, +0xD0 {BitConverter.ToSingle( data, 0xD0 )}",
-			Baseline = BitConverter.ToUInt16( data, 0x14 ), Height = BitConverter.ToUInt16( data, 0x16 ),
-			Sheet = Name( data, 0x28 ), Texture = Name( data, 0x68 ), Glyphs = glyphs, Kerning = kerning,
+			Version = 3,
+			Sheets = (int)BitConverter.ToUInt32( data, 0x08 ),
+			Unknown = $"; +0x10 {BitConverter.ToInt32( data, 0x10 )}, +0xD0 {BitConverter.ToSingle( data, 0xD0 )}",
+			Baseline = BitConverter.ToUInt16( data, 0x14 ),
+			Height = BitConverter.ToUInt16( data, 0x16 ),
+			Sheet = Name( data, 0x28 ),
+			Texture = Name( data, 0x68 ),
+			Glyphs = glyphs,
+			Kerning = kerning,
 		};
 	}
 

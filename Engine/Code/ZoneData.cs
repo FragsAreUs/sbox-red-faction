@@ -6,7 +6,8 @@ public sealed class ZoneData
 	/// <param name="Kind">What it is in level_objects.xtbl, in lower case; empty if it isn't there.</param>
 	/// <param name="Prop">How it moves, if it is a loose prop.</param>
 	/// <param name="Kiosk">Whether it shows the news.</param>
-	public readonly record struct Thing( bool Rock, uint Uid, string Name, Transform Place, string Kind, LooseProp Prop, bool Kiosk );
+	/// <param name="Uid">Which object of its file it is: many share it. Handle is its own (0 for a rock), what links name it by.</param>
+	public readonly record struct Thing( bool Rock, uint Uid, uint Handle, string Name, Transform Place, string Kind, LooseProp Prop, bool Kiosk );
 
 	/// <summary>An effect the zone places by itself: what it looks like, sounds like and goes on sounding like; empty for none.</summary>
 	/// <param name="Goes">Whether it goes on.</param>
@@ -29,7 +30,7 @@ public sealed class ZoneData
 	public ZoneData( byte[] bytes )
 	{
 		_bytes = bytes;
-		if ( I() != 0x5A474652 || I() != 4 ) throw new Exception( "not a version 4 zone" );
+		if ( I() != 0x5A474652 || I() != 5 ) throw new Exception( "not a version 5 zone" );
 		Samples = I();
 		Step = F();
 		Corner = V();
@@ -39,13 +40,13 @@ public sealed class ZoneData
 		for ( int n = 0; n < count; n++ )
 		{
 			bool rock = I() != 0;
-			uint uid = unchecked((uint)I());
+			uint uid = unchecked((uint)I()), handle = unchecked((uint)I());
 			var name = S();
 			var place = Place();
 			var kind = S().ToLowerInvariant();
 			int flags = I();
 			var prop = (flags & 1) == 0 ? null : new LooseProp( (flags & 2) != 0, (flags & 4) != 0, F(), F(), F(), F(), F() );
-			Things.Add( new Thing( rock, uid, name, place, kind, prop, (flags & 8) != 0 ) );
+			Things.Add( new Thing( rock, uid, handle, name, place, kind, prop, (flags & 8) != 0 ) );
 		}
 		count = I();
 		for ( int n = 0; n < count; n++ ) Effects.Add( new PlacedEffect( S(), S(), S(), I() == 1, Place() ) );

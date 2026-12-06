@@ -73,6 +73,8 @@ You need s&box and at least one of the games, installed through Steam.
    Tab opens the world map: the move keys scroll it, Page Up and Page Down zoom (on the minimap too), the left mouse button centres it,
    the right one places a waypoint and Space goes back to you. Tab or Escape closes it.
    `rfg_effect_brightness` makes every effect brighter or dimmer (1 is as they are), and `rfg_effects_shown` lists the effects you see.
+   `rfg_terrain_voxels 1` turns on ground that blasts dig craters and tunnels into, in one zone: ours and experimental, as Guerrilla's ground
+   never changes, so it is off unless you turn it on (`TestGame/VoxelTerrain.md`).
 4. For Armageddon, open `RfaTest/rfa_mount_test.sbproj` instead. In play mode you fly over its first level with the same keys as F above;
    `rfa_start` takes you back to where the mission starts.
 

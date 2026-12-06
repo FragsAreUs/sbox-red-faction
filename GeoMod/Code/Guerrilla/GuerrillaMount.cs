@@ -325,6 +325,19 @@ public partial class GuerrillaMount : CharacterMount
 		return material;
 	} );
 
+	/// <summary>
+	/// Ours, for a game's own ground (the test game's voxel terrain): a zone's ground layers and its first cliff on another shader, which takes
+	/// rfg_ground.shader's values. There are no roads, and no map of where the cliff shows: the shader decides.
+	/// </summary>
+	public Material GroundMaterial( string zone, string shader ) => NamedMaterial( $"ground {zone} {shader}", () =>
+	{
+		var look = LookOf( zone );
+		var material = NewGround( zone, GroundKind.Ground, shader );
+		SetLayers( material, zone, look.Ground, 4 );
+		if ( look.Cliffs.FirstOrDefault() is { } cliff ) SetCliff( material, zone, cliff );
+		return material;
+	} );
+
 	/// <summary>A road: the zone's first three ground layers with its own texture among them.</summary>
 	public Material RoadMaterial( string zone, TerrainMaterial road )
 	{
@@ -360,9 +373,9 @@ public partial class GuerrillaMount : CharacterMount
 		return material;
 	}
 
-	Material NewGround( string zone, GroundKind kind )
+	Material NewGround( string zone, GroundKind kind, string shader = "shaders/rfg_ground.shader" )
 	{
-		var material = Material.Create( $"{Ident} {kind} {zone} {_materials.Count}", "shaders/rfg_ground.shader" );
+		var material = Material.Create( $"{Ident} {kind} {zone} {_materials.Count}", shader );
 		material.Set( "g_flKind", (float)(int)kind );
 		material.Set( "g_flExposure", Exposure );
 		material.Set( "g_tBlend", LoadTexture( zone + "_alpha00" ) ?? Texture.Black );
@@ -463,13 +476,22 @@ public partial class GuerrillaMount : CharacterMount
 		ReadAhead( files );
 	}
 
-	/// <summary>A building's file, read once. The last few are kept: a building's parts ask for it one by one, and its pieces may be read ahead on another thread.</summary>
+	/// <summary>
+	/// A building's file, read once. The last few used are kept: a building's parts ask for it one by one, and its pieces may be read ahead on
+	/// another thread. The one used longest ago goes first.
+	/// </summary>
 	public ChunkFile ReadChunk( string file )
 	{
 		lock ( _chunks )
 		{
 			int at = _chunks.FindIndex( x => x.File == file );
-			if ( at >= 0 ) return _chunks[at].Chunk;
+			if ( at >= 0 )
+			{
+				var used = _chunks[at];
+				_chunks.RemoveAt( at );
+				_chunks.Add( used );
+				return used.Chunk;
+			}
 		}
 		var chunk = new ChunkFile( ReadFile( file ), ReadFile( file.Replace( ".cchk_pc", ".gchk_pc" ).Replace( ".cstch_pc", ".gstch_pc" ) ) ?? throw new InvalidDataException( $"{file} has no buffers" ) );
 		lock ( _chunks )

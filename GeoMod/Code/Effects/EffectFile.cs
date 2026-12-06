@@ -63,7 +63,7 @@ public sealed class EffectFile
 	public static EffectFile Read( byte[] bytes )
 	{
 		if ( bytes.Length < 0x50 || BitConverter.ToUInt32( bytes, 0 ) != Signature ) throw new InvalidDataException( "not an effect file" );
-		if ( BitConverter.ToInt32( bytes, 4 ) != Version ) throw new NotSupportedException( $"an effect of version {BitConverter.ToInt32(bytes, 4)}, not {Version}" );
+		if ( BitConverter.ToInt32( bytes, 4 ) != Version ) throw new NotSupportedException( $"an effect of version {BitConverter.ToInt32( bytes, 4 )}, not {Version}" );
 		var file = new EffectFile( [.. bytes] );
 		foreach ( int at in file.OffsetFields() )
 			if ( BitConverter.ToUInt32( file.bytes, at ) is var value && value != None && value > bytes.Length )
@@ -85,7 +85,7 @@ public sealed class EffectFile
 	/// <summary>Where each offset the game turns into a pointer is, walking the parts in the loader's order.</summary>
 	public IReadOnlyList<int> OffsetFields()
 	{
-		var fields = new List<int>(HeaderOffsets);
+		var fields = new List<int>( HeaderOffsets );
 		foreach ( var part in Parts ) Walk( part, 0, fields );
 		return fields;
 	}

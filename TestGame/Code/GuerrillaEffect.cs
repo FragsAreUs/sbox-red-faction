@@ -19,6 +19,19 @@ public sealed class GuerrillaEffect
 	public GuerrillaSound Sound { get; private set; }
 	/// <summary>Its particles, once read; null while they aren't, or if it isn't seen.</summary>
 	public EffectVisual Visual { get; private set; }
+
+	Vector3 _tint = Vector3.One;
+
+	/// <summary>What its colours are multiplied by.</summary>
+	public Vector3 Tint
+	{
+		get => _tint;
+		set
+		{
+			_tint = value;
+			if ( Visual is not null ) Visual.Tint = value;
+		}
+	}
 	/// <summary>How far its sound is from being heard in full where the listener is, in metres.</summary>
 	public float Away => Place.Position.Distance( SoundSystem.Ear ) / M;
 
@@ -48,6 +61,7 @@ public sealed class GuerrillaEffect
 		var look = await EffectLook.Of( Kind.Visual );
 		if ( look is null || Over ) return;
 		Visual = Game.ActiveScene?.GetSystem<EffectDrawer>()?.Start( look, Place, Goes );
+		if ( Visual is not null ) Visual.Tint = _tint;
 	}
 
 	async Task Begin()

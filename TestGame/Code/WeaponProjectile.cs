@@ -50,6 +50,14 @@ public sealed class WeaponProjectile : Component
 	/// <summary>The way it was launched.</summary>
 	Vector3 _launched;
 
+	/// <summary>
+	/// Where it was aimed, if anywhere. Ours: a rocket turns to it as its fuel catches, so the fall before (process_rocket 0xAE2810
+	/// adds it, and nothing found takes it back) doesn't take it below the aim. Where Guerrilla points its thrust wasn't found.
+	/// </summary>
+	public Vector3? AimedAt { get; set; }
+
+	bool _lit;
+
 	/// <summary>Holds it to what it is at.</summary>
 	/// <param name="shape">The part of that.</param>
 	public void StickTo( GameObject thing, PhysicsShape shape, Vector3 place, Vector3 normal )
@@ -101,6 +109,17 @@ public sealed class WeaponProjectile : Component
 			// A rocket falls before its fuel catches and once it is spent; while it burns only its own Gravity pulls it (none without):
 			// process_rocket adds the fall itself, so its body has no other
 			if ( IsRocket ) gravity = burns ? Number( "gravity" ) : -9.8f;
+			if ( IsRocket && burns && !_lit )
+			{
+				_lit = true;
+				var aim = AimedAt is { } at ? (at - WorldPosition).Normal : _launched;
+				// Not back to what it has passed
+				if ( aim.Dot( _launched ) > 0.5f )
+				{
+					_launched = aim;
+					Velocity = aim * Velocity.Length;
+				}
+			}
 			// It pushes the way it was launched, not the way it has dropped to: Guerrilla's acceleration is a fixed vector (set_acceleration)
 			var way = IsRocket ? _launched : Velocity.Normal;
 			float along = Velocity.Dot( way );

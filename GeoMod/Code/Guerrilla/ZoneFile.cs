@@ -7,7 +7,9 @@ namespace GeoMod.Guerrilla;
 /// <param name="Right">Its turn: where its own right, up and forward point in the world (Guerrilla's axes).</param>
 /// <param name="Prop">What it is in level_objects.xtbl, and Use what it is in gameplay_properties.xtbl; empty if it is in neither.</param>
 /// <param name="Loose">Whether it is a loose prop.</param>
-public readonly record struct Placement( string File, uint Uid, bool Rock, Vec3 Position, Vec3 Right, Vec3 Up, Vec3 Forward, string Prop = "", string Use = "", bool Loose = false );
+/// <param name="Handle">Its handle in the zone (an object's +4), which other objects name it by, as its dynamic links do; 0 for a rock. Its uid isn't
+/// its own: it is which object of its chunk file it is, and many share it (83 of terr01_03_12's 167 movers have A1DF327E).</param>
+public readonly record struct Placement( string File, uint Uid, bool Rock, Vec3 Position, Vec3 Right, Vec3 Up, Vec3 Forward, string Prop = "", string Use = "", bool Loose = false, uint Handle = 0 );
 
 /// <summary>An effect a zone places by itself.</summary>
 /// <param name="Visual">What it looks like (vfx.xtbl), Sound what it sounds like, and Loop the same of one that goes on (foley_alr.xtbl); empty for none.</param>
@@ -53,7 +55,7 @@ public static class ZoneFile
 			}
 			bool loose = Bytes.U32( zone, at ) == LooseClass;
 			if ( file is not null && place >= 0 )
-				list.Add( new Placement( ChunkFileName( file ), uid, false, V( zone, place ), V( zone, place + 12 ), V( zone, place + 24 ), V( zone, place + 36 ), prop, use, loose ) );
+				list.Add( new Placement( ChunkFileName( file ), uid, false, V( zone, place ), V( zone, place + 12 ), V( zone, place + 24 ), V( zone, place + 36 ), prop, use, loose, Bytes.U32( zone, at + 4 ) ) );
 			if ( size < Header ) throw new InvalidDataException( $"object {i} is {size} bytes" );
 			at += size;
 		}
