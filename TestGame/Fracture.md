@@ -61,12 +61,15 @@ Their meshes fall into two kinds:
   - `WorldStreamer.RockPieces`: when it gives a rock's pieces, the rock goes through `Solidify` the way a building does. When it gives no
     task, the rock is solid as its model, exactly as before.
   - `WorldBuilding.Models`: the building's groups and pieces are drawn with models from this function instead of the mount's.
-  - `WorldBuilding.Sturdy`, set for rocks: loose parts, the rock's own or anything else's, hit what stands of it as they would the ground,
-    vehicles don't break it, and nothing weighs on it by lying on it. Only explosions break a rock. See "In s&box" for why.
+  - `WorldBuilding.Sturdy`, set for rocks: loose parts, the rock's own or anything else's, hit what stands of it as they would the ground
+    and don't go through it, vehicles don't break it, nothing weighs on it by lying on it, and it isn't tested for its own weight or for
+    tipping. Only explosions break a rock, and what they cut off from its core falls. See "In s&box" for why.
+  - `WorldStreamer.AnchorsOf` gives a rock no anchors, so its cut's flags decide, and `WorldStreamer.Rocks` (the voxel terrain's) leaves
+    out rocks that are structures.
 
   `GuerrillaHooks` sets `RockPieces`. With the ConVar off it returns no task, so nothing changes.
 
-Once a rock is a `WorldBuilding`, everything buildings already do applies to it: explosions (`WorldDamage`), stress, parts that tip and
+Once a rock is a `WorldBuilding`, much of what buildings already do applies to it: explosions (`WorldDamage`), loose parts and how they
 fall, heaps, debris limits, and staying broken while its zone is loaded. Stone-Normal takes no damage from bullets or blows.
 
 What holds a rock on the ground is chosen when it is cut. Of the pieces in the bottom tenth of the rock, the quarter nearest its middle hold
@@ -93,19 +96,27 @@ Tried in the editor round Parker, with remote charges set off on the nearest roc
 
 - About 80 rocks within the streamer's solid range become structures; their 8 kinds are cut in 100–180 ms each (wall time, eight at once
   on threads, reading the chunk file included), and their models are made in 0.5–3.4 ms each on the main thread.
-- A charge on four rocks took off 4 of 14, 8 of 10 (a 2 m rock), 12 of 14 and 12 of 14 pieces; each core stayed. Frames during the blast:
-  worst 38–66 ms, 2–9 frames over 33 ms in the next 4 s.
-- Guerrilla's rules for buildings don't fit pieces this heavy. A rock's pieces are 15–35 t, against a building's few hundred kilograms:
+- Guerrilla's rules for buildings don't fit pieces this heavy. A rock's pieces are 15–35 t, against a building's few hundred kilograms,
+  and these went wrong in turn:
   - A piece that fell off hit the rock with 2–10 times a charge's damage, so every link broke and the rock came off piece by piece.
   - What lies on a piece is found by boxes (`WorldBuilding.LiesOnIt`), and a rock's pieces' boxes overlap. So a piece that had just come
     loose weighed its full 20 t on its neighbours, and stress and tipping pulled the rest off.
-  - Rocks lie in each other and in buildings. One charge broke 44 of 74 rocks round Parker within 2.5 s, and 52 of 99 buildings within
-    20 s, each rock's pieces knocking the next rock apart.
-  - Once rocks had become structures, some were found broken with nothing set off near them. The likeliest cause is traffic: a vehicle
-    that rams a piece that stands breaks it (`WorldBuilding.Struck`), and its 20 t pieces then knocked the rest apart.
+  - A part of 20 t or more moving at 2 m/s or faster goes through what stands (`WorldBuilding.Through.cs`), breaking each piece in its way
+    with `Structure.Damage`. Every loose rock piece is that heavy, and rocks lie in each other and in buildings, so one charge broke 44 of
+    74 rocks round Parker within 2.5 s, and 52 of 99 buildings within 20 s.
+  - With no charge at all, nearly every rock and half the buildings were broken a few seconds after loading. A rock of 25 pieces hangs on
+    the 2–4 that hold it, so the weight test (`StructureStress`) found it overloaded (strain 1.0 on `pkr_clumprock01_b`), and the tests
+    that follow a strained structure wore it down to 3–8 pieces. Its pieces then went through the next rocks and buildings, as above.
+  - A vehicle that rams a piece that stands breaks it (`WorldBuilding.Struck`), and traffic drives round Parker.
 
-  `Sturdy` answers all four: nothing loose and no vehicle damages a rock, and nothing weighs on it. Guerrilla's rocks never break at all,
-  so a rock that only explosions break is still more than the game does.
+  `Sturdy` answers all of these: nothing loose and no vehicle damages a rock, nothing weighs on it or goes through it, and it isn't tested
+  for its weight. A rock lies on the ground as one solid, so only what an explosion cuts off from its core falls. Guerrilla's rocks never
+  break at all, so a rock that only explosions break is still more than the game does.
+- With `Sturdy`, after merging main's buildings (ties, world anchors) and voxel terrain:
+  - Nothing breaks at load: 0 of 91 rocks and 0 of 154 buildings broken 40 s after play started, with the player removed.
+  - One charge on a rock broke that rock and nothing else: 20 s later, 1 of 91 rocks and 0 of 154 buildings were broken.
+  - A charge on four rocks took off 4, 7, 3 and 1 of their 25 pieces; each core stayed. The worst frame in the 4 s after each was
+    13–19 ms, except for the first explosion after a recompile, which spent 823 ms outside the game's own timed code.
 
 ## Cost
 
@@ -160,7 +171,8 @@ stays static.
 ## Next steps
 
 1. Swap on hit, as described above: it would also keep rocks that are never blasted out of `WorldBuilding`'s per-frame work.
-2. Tune how much one charge takes. On a 7 m rock it takes most of what isn't core; a multiplier on Stone-Normal's strength would do it.
-3. Let loose rock pieces break buildings less: a 20 t piece thrown by a blast breaks whatever it lands on.
-4. Use a darker "inside" look for the cut faces: the same texture, tinted, or the rock's material with no detail layer.
-5. Foundations, as above, behind their own ConVar.
+2. Tune how much one charge takes: 1–7 of a big rock's 25 pieces now. A multiplier on Stone-Normal's strength would do it.
+3. Let loose rock pieces break buildings less: a 20 t piece thrown by a blast goes through whatever building is in its way.
+4. Heaps: a cut rock's loose pieces are drawn one by one, as heaps are built from the mount's piece meshes, which a cut rock hasn't got.
+5. Use a darker "inside" look for the cut faces: the same texture, tinted, or the rock's material with no detail layer.
+6. Foundations, as above, behind their own ConVar.

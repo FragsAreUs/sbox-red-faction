@@ -402,9 +402,17 @@ public sealed partial class WorldBuilding
 		if ( HitEffectLists.Now is { } lists ) Hits?.Happens( its.Material, "load_balance", lists.SizeOf( its.Material, "load_balance", MathF.Max( its.Box.Size.x, MathF.Max( its.Box.Size.y, its.Box.Size.z ) ) / M ), null, place );
 	}
 
-	/// <summary>What stands is tested once some of it broke, and again for a while when it nearly gives way.</summary>
+	/// <summary>
+	/// What stands is tested once some of it broke, and again for a while when it nearly gives way. Not what is <see cref="Sturdy"/>: a rock
+	/// lies on the ground whole and isn't hung from its few pieces that hold it, so the test wore it down at load. What is cut off falls.
+	/// </summary>
 	void Test()
 	{
+		if ( Sturdy )
+		{
+			Structure.TakeStandingBroke();
+			return;
+		}
 		if ( Structure.TakeStandingBroke() )
 		{
 			_under = false;

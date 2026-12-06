@@ -53,6 +53,8 @@ public sealed partial class WorldBuilding
 	async Task LoadMeshes()
 	{
 		_loadingMeshes = true;
+		// A rock cut up by game code has none in the mount: its pieces are drawn one by one
+		if ( Models is not null ) return;
 		try
 		{
 			var meshes = await PieceMeshes.Load( $"{_path}/object_{_uid}.meshes" );

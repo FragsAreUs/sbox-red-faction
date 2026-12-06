@@ -72,7 +72,7 @@ public sealed partial class WorldBuilding
 		var met = new List<(WorldBuilding Building, int Piece, int Own, Vector3 Place, Vector3 Speed, float When)>();
 		foreach ( var building in world.Buildings )
 		{
-			if ( building._removed || !building.Box.Overlaps( sweep ) ) continue;
+			if ( building._removed || building.Sturdy || !building.Box.Overlaps( sweep ) ) continue;
 			if ( building == this && (chunk.Leans is not null || chunk.Age < ClearAfter) ) continue;
 			var pieces = building.File.Pieces;
 			for ( int n = 0; n < pieces.Count; n++ )
