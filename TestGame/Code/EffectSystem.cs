@@ -67,7 +67,7 @@ public sealed class EffectSystem : GameObjectSystem<EffectSystem>
 				// Only what is loose ever is elsewhere
 				if ( host.Thing.Prop is null ) continue;
 				if ( world.WhereIs( name, host.Number ) is { } where ) host.Update( where.Place, Time.Delta );
-				else host.Stop();
+				else if ( !host.Destroyed ) host.Gone();
 			}
 		var kiosks = new List<EffectHost>();
 		foreach ( var zone in _zones.Values ) kiosks.AddRange( zone.Hosts.Where( x => x.Thing.Kiosk && x.Ready && !x.Destroyed ) );

@@ -47,7 +47,7 @@ public sealed partial class PlayerWeapons : Component
 	/// <summary>Whether he is ready to fire: he is for a while after a shot.</summary>
 	public bool Ready => _ready > 0;
 	/// <summary>Whether the hands are free for looking along the weapon: not while it is put away.</summary>
-	public bool MayAim => !_away && Current is { Data.MayAim: true } && !Reloading && !Striking && !Equipping && !Throwing;
+	public bool MayAim => !Away && Current is { Data.MayAim: true } && !Reloading && !Striking && !Equipping && !Throwing;
 	/// <summary>How much faster or slower the weapon makes him.</summary>
 	public float SpeedTimes => Current?.Data.SpeedTimes ?? 1;
 
@@ -145,23 +145,30 @@ public sealed partial class PlayerWeapons : Component
 		if ( this.IsValid() && Slots.FirstOrDefault( x => x.Data.Name == name ) is { } slot ) Equip( slot );
 	}
 
-	/// <summary>Whether he has them away, as in a vehicle.</summary>
-	public bool Away
+	/// <summary>
+	/// Whether he has them away: while anything puts them away (a vehicle, a crate or locker he opens, being down or dead), each for itself, so one
+	/// that ends (a crate given up as he is knocked down) doesn't bring them back while another still holds them. Ours.
+	/// </summary>
+	public bool Away => _awayFor.Count > 0;
+	readonly HashSet<object> _awayFor = new();
+
+	/// <summary>Puts them away for something, or stops doing so for it (Away).</summary>
+	public void PutAway( object by, bool away )
 	{
-		get => _away;
-		set
+		if ( !away )
 		{
-			if ( value && !_away )
-			{
-				LetGo();
-				EndReload( false );
-				StopLoop();
-				foreach ( var slot in Slots ) slot.Model.Hide();
-			}
-			_away = value;
+			_awayFor.Remove( by );
+			return;
 		}
+		if ( _awayFor.Count == 0 )
+		{
+			LetGo();
+			EndReload( false );
+			StopLoop();
+			foreach ( var slot in Slots ) slot.Model.Hide();
+		}
+		_awayFor.Add( by );
 	}
-	bool _away;
 
 	void Drop( Slot slot )
 	{
@@ -231,7 +238,7 @@ public sealed partial class PlayerWeapons : Component
 		_turnedCamera = -MathX.DeltaDegrees( _lastHeading, _camera.Heading ).DegreeToRadian() / MathF.Max( delta, 0.001f );
 		_lastHeading = _camera.Heading;
 		// Put away, as while he opens an ammo crate (player::hide_weapon) or is down, they do nothing
-		if ( _away ) return;
+		if ( Away ) return;
 
 		HammerLast();
 		Choose();
@@ -348,7 +355,7 @@ public sealed partial class PlayerWeapons : Component
 	{
 		_bodyTurned = 0;
 		// Put away, as at a locker or a crate, it turns him nowhere
-		if ( Current is null || _away ) return false;
+		if ( Current is null || Away ) return false;
 		bool blocked = _blocked && !_blockedWay.IsNearZeroLength;
 		if ( !blocked && (_ready <= 0 || _player.State != GuerrillaPlayer.States.Standard) )
 		{
@@ -481,7 +488,7 @@ public sealed partial class PlayerWeapons : Component
 	void Hold( Transform[] bones, int[] parents )
 	{
 		// Put away (player::hide_weapon), they stay hidden: placing them would show the one in his hands again
-		if ( Current is null || _tags is null || _away ) return;
+		if ( Current is null || _tags is null || Away ) return;
 		var data = Current.Data;
 		float delta = Time.Delta;
 		var root = _player.WorldTransform;

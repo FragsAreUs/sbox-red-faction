@@ -20,7 +20,7 @@ public sealed partial class PlayerWeapons
 	/// <summary>Takes one up in his hands, the weapon in hand going away.</summary>
 	public void PickUp( LooseWeapons.Loose loose )
 	{
-		if ( Carrying || Striking || Throwing || _away ) return;
+		if ( Carrying || Striking || Throwing || Away ) return;
 		_before = Current;
 		_after = null;
 		_carrying = loose;

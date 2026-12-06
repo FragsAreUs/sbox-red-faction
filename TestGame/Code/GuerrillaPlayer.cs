@@ -89,6 +89,8 @@ public sealed class GuerrillaPlayer : Component
 		Thing.Team = "Guerilla";
 		Thing.Died += ( _, hurt ) => Die( hurt );
 		Thing.Hurted += ( _, _ ) => Cry( "voc_pain_pc" );
+		// What hit him shakes the camera by its weapon's Player_Hit_Camera_Shake (npc_* or no_shake)
+		Thing.Hurted += ( _, hurt ) => CameraShakes.Start( Scene, hurt.Weapon?.Values.Text( "visuals/player_hit_camera_shake" ), 1, hurt.Place );
 		GuerrillaHud.Health ??= player => (player.Thing?.Share ?? 1, null);
 		_ = Dress();
 	}
@@ -631,7 +633,7 @@ public sealed class GuerrillaPlayer : Component
 		if ( Flying || Thing.Dead ) return null;
 		var ragdoll = BodyRagdoll.Start( _body, false, 1.5f );
 		if ( ragdoll is null ) return null;
-		if ( _weapons.IsValid() ) _weapons.Away = true;
+		if ( _weapons.IsValid() ) _weapons.PutAway( this, true );
 		ragdoll.Rise = GetUp;
 		if ( hurt is { Push: > 0 } ) ragdoll.Push( hurt.Place, hurt.Way * hurt.Push );
 		return ragdoll;
@@ -643,14 +645,14 @@ public sealed class GuerrillaPlayer : Component
 		WorldRotation = Rotation.FromYaw( heading );
 		Velocity = _moving = Vector3.Zero;
 		State = States.Standard;
-		if ( _weapons.IsValid() ) _weapons.Away = false;
+		if ( _weapons.IsValid() ) _weapons.PutAway( this, false );
 		Mixer?.Act( onBack ? "back getup" : "fwd getup" );
 	}
 
 	void Die( Hurt hurt )
 	{
 		Cry( "voc_death_pc" );
-		if ( _weapons.IsValid() ) _weapons.Away = true;
+		if ( _weapons.IsValid() ) _weapons.PutAway( this, true );
 		var ragdoll = BodyRagdoll.Start( _body, true, 0 );
 		if ( ragdoll is not null && hurt.Push > 0 ) ragdoll.Push( hurt.Place, hurt.Way * hurt.Push );
 		_backAt = Time.Now + DeadFor;
@@ -666,7 +668,7 @@ public sealed class GuerrillaPlayer : Component
 			ragdoll.Destroy();
 		}
 		Thing.Heal();
-		if ( _weapons.IsValid() ) _weapons.Away = false;
+		if ( _weapons.IsValid() ) _weapons.PutAway( this, false );
 		PutAt( Home );
 	}
 

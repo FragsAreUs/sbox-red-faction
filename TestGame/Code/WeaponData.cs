@@ -20,6 +20,15 @@ public sealed class WeaponData
 		public string Text( string path ) => _values.TryGetValue( path, out var list ) ? list[0] : null;
 		public bool Has( string path, string value ) => _values.TryGetValue( path, out var list ) && list.Any( x => string.Equals( x, value, StringComparison.OrdinalIgnoreCase ) );
 		public float Number( string path, float without = 0 ) => float.TryParse( Text( path ), NumberStyles.Float, CultureInfo.InvariantCulture, out float value ) ? value : without;
+
+		/// <summary>All the numbers at a path, in order; what isn't one is 0.</summary>
+		public List<float> Numbers( string path )
+		{
+			var numbers = new List<float>();
+			if ( !_values.TryGetValue( path, out var list ) ) return numbers;
+			foreach ( var text in list ) numbers.Add( float.TryParse( text, NumberStyles.Float, CultureInfo.InvariantCulture, out float value ) ? value : 0 );
+			return numbers;
+		}
 	}
 
 	/// <summary>Something that hangs on it, or that a hand takes while reloading.</summary>
@@ -36,6 +45,8 @@ public sealed class WeaponData
 		string Players( string path ) => Row.Text( $"set/{path}" ) ?? Row.Text( path );
 		float Number( string path ) => float.TryParse( Players( path ), NumberStyles.Float, CultureInfo.InvariantCulture, out float value ) ? value : 0;
 		public string Action => Players( "attackanim" );
+		/// <summary>How it shakes the camera when it hits (CameraShake).</summary>
+		public string Shake => Players( "camerashake" );
 		/// <summary>In metres.</summary>
 		public float Radius => Number( "hitradius" );
 		public float SecondRange => Number( "secondaryimpact/hitrange" );

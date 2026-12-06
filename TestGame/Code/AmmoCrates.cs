@@ -301,7 +301,7 @@ public sealed class CrateOpener : Component
 		WorldPosition += flat;
 		// He faces it: the way it faces, turned back
 		WorldRotation = Rotation.FromYaw( (-_crate.Place.Rotation.Forward).EulerAngles.yaw );
-		if ( GetComponent<PlayerWeapons>() is { } weapons ) weapons.Away = true;
+		if ( GetComponent<PlayerWeapons>() is { } weapons ) weapons.PutAway( this, true );
 		AmmoCrates.Use( _crate );
 		if ( loaded )
 		{
@@ -360,7 +360,7 @@ public sealed class CrateOpener : Component
 		_mixed = null;
 		foreach ( var mixed in GetComponents<MixedAnimation>( true ) ) mixed.Enabled = true;
 		if ( _player.IsValid() ) _player.Stick = null;
-		if ( GetComponent<PlayerWeapons>() is { } weapons ) weapons.Away = false;
+		if ( GetComponent<PlayerWeapons>() is { } weapons ) weapons.PutAway( this, false );
 		_doing = Steps.None;
 		_crate = null;
 		_acting = null;

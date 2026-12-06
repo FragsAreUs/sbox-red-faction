@@ -14,8 +14,10 @@ public sealed class Explosions : GameObjectSystem<Explosions>
 	/// <param name="HumanLeast">The damage it does to people at the edge of its radius; HumanMost, at its middle.</param>
 	/// <param name="PlayerTimes">How much of that the player takes.</param>
 	/// <param name="VehicleLeast">The damage it does to vehicles and props at the edge of its crumble radius; VehicleMost, at its middle.</param>
+	/// <param name="Shake">How it shakes the camera (camera_shake_type), ShakeTimes how much (camera_shake_multiplier), to nothing at ShakeFalloff metres away (camera_shake_falloff).</param>
 	public sealed record Kind( string Name, float Radius, float Crumble, float Impulse, float Structural, float VehicleMost, float Duration, float Delay, HashSet<string> Flags,
-		string[] Effects, Dictionary<string, string> MaterialEffects, float Knockdown, float Flinch, float HumanLeast, float HumanMost, float PlayerTimes, float VehicleLeast );
+		string[] Effects, Dictionary<string, string> MaterialEffects, float Knockdown, float Flinch, float HumanLeast, float HumanMost, float PlayerTimes, float VehicleLeast,
+		string Shake, float ShakeTimes, float ShakeFalloff );
 
 	sealed class Waiting
 	{
@@ -60,7 +62,7 @@ public sealed class Explosions : GameObjectSystem<Explosions>
 			string[] List( int n ) => p[n].Split( ',', StringSplitOptions.RemoveEmptyEntries );
 			float radius = F( 1 ), impulse = F( 5 ), structural = F( 6 );
 			kinds.TryAdd( p[0], new Kind( p[0], radius, MathF.Max( radius, F( 2 ) ), impulse, structural < 0 ? impulse : structural, F( 8 ), F( 12, -1000 ) / 1000, F( 13 ) / 1000, List( 17 ).ToHashSet(),
-				List( 18 ), List( 19 ).Select( x => x.Split( '=' ) ).GroupBy( x => x[0] ).ToDictionary( x => x.Key, x => x.First()[1] ), F( 3 ), F( 4 ), F( 9 ), F( 10 ), F( 11, 1 ), F( 7 ) ) );
+				List( 18 ), List( 19 ).Select( x => x.Split( '=' ) ).GroupBy( x => x[0] ).ToDictionary( x => x.Key, x => x.First()[1] ), F( 3 ), F( 4 ), F( 9 ), F( 10 ), F( 11, 1 ), F( 7 ), p[16], F( 14, 1 ), F( 15 ) ) );
 		}
 		return kinds;
 	}
@@ -93,6 +95,9 @@ public sealed class Explosions : GameObjectSystem<Explosions>
 	void GoOff( WorldStreamer world, Waiting one )
 	{
 		var kind = one.Kind;
+		CameraShakes.Near( Scene, kind.Shake, one.Place.Position, kind.ShakeTimes, kind.ShakeFalloff );
+		Decals.Blast( Scene, kind, one.Place, one.Material );
+		Salvage.Blast( Scene, kind.Name, one.Place.Position );
 		if ( kind.Duration > -1 ) _cutters.Add( new Cutter { From = one } );
 		else
 		{

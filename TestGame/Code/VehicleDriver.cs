@@ -149,7 +149,7 @@ public sealed class VehicleDriver : Component
 		}
 		_player.Stick = null;
 		_player.Enabled = false;
-		if ( GetComponent<PlayerWeapons>() is { } weapons ) weapons.Away = true;
+		if ( GetComponent<PlayerWeapons>() is { } weapons ) weapons.PutAway( this, true );
 		foreach ( var mixed in GetComponents<MixedAnimation>() ) mixed.Enabled = mixed == _mixed;
 		_walking ??= GetComponent<GuerrillaCamera>();
 		_switched = false;
@@ -396,7 +396,7 @@ public sealed class VehicleDriver : Component
 			if ( _doing == Steps.Drive && Vehicle.IsValid() ) WorldPosition += Vector3.Up * 2 * M;
 			WorldRotation = Rotation.FromYaw( WorldRotation.Yaw() );
 			_player.Enabled = true;
-			if ( GetComponent<PlayerWeapons>() is { } weapons ) weapons.Away = false;
+			if ( GetComponent<PlayerWeapons>() is { } weapons ) weapons.PutAway( this, false );
 		}
 		_player.Stick = null;
 		_doing = Steps.None;

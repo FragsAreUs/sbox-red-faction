@@ -176,4 +176,19 @@ public sealed class EffectHost
 	{
 		foreach ( var slot in Slots ) Run( slot, null );
 	}
+
+	/// <summary>
+	/// The prop went from the world (it was destroyed): what runs on it ends for good, as Guerrilla's object_mover::free_this (RM 0xAA2530) has
+	/// lopm_free_instance (0xAA12B0) stop each of its script point effects (object_effect::stop, 0x7465A0). It counts as destroyed, so a broadcast at
+	/// it ends too (kiosk_building_destroyed_callback, 0xB3AAD0, on the destroyed event free_this posts).
+	/// </summary>
+	public void Gone()
+	{
+		Destroyed = true;
+		foreach ( var slot in Slots )
+		{
+			slot.Dead = true;
+			Run( slot, null );
+		}
+	}
 }

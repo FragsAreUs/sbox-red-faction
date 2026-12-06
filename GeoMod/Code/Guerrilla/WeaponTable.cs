@@ -82,20 +82,19 @@ public static class WeaponTable
 	///   model, its thing: models are weapons/(thing).vmdl, places on them weapons/(thing).vmdl/tags.txt (see TagsLoader)
 	///   part, a thing on it, the place it is at (empty: none yet), what animations call it
 	///   melee, a blow's name, then the lines of its row in melee.xtbl; those that are the player's own start with "set/"
-	///   shake, the name of a way to shake the camera, then the lines of its row in camera_shake.xtbl
+	///   shake, the name of a way to shake the camera, then the lines of its row in camera_shake.xtbl; all of them, as explosions,
+	///   blows and buildings name them too
 	/// </summary>
 	public static string Listing( Func<string, string> read, List<Weapon> weapons )
 	{
 		var lines = new List<string>();
 		var blows = new HashSet<string>();
-		var shakes = new HashSet<string>();
 		void Add( string text, string under = "" )
 		{
 			foreach ( var (path, value) in Leaves( text, under ) )
 			{
 				lines.Add( $"{path}\t{value}" );
 				if ( path.StartsWith( "meleeattacks/" ) ) blows.Add( value.ToLowerInvariant() );
-				if ( path.Contains( "shake" ) ) shakes.Add( value.ToLowerInvariant() );
 			}
 		}
 		foreach ( var weapon in weapons )
@@ -117,7 +116,6 @@ public static class WeaponTable
 		foreach ( var shake in Table.Elements( Table.Rows( read( "camera_shake.xtbl" ) ), "Camera_Shake" ) )
 		{
 			var name = Table.First( shake, "Name" ).ToLowerInvariant();
-			if ( !shakes.Contains( name ) ) continue;
 			lines.Add( $"shake\t{name}" );
 			Add( shake );
 		}
