@@ -70,6 +70,8 @@ public sealed class WorldStreamer : Component
 		public readonly HashSet<int> Reading = new();
 		/// <summary>Props that were fixed and were knocked loose; things that are gone. Both while the zone is loaded.</summary>
 		public readonly HashSet<int> Freed = new(), Gone = new();
+		/// <summary>The piece each fixed prop stands on, once that was looked at; null if nothing of a building holds it (<see cref="StandsOn"/>).</summary>
+		public readonly Dictionary<int, (string Zone, int Index, int Piece)?> Under = new();
 		/// <summary>The loose props that aren't where the file has them, and where they are.</summary>
 		public readonly Dictionary<int, Transform> Moved = new();
 
@@ -464,15 +466,21 @@ public sealed class WorldStreamer : Component
 			if ( thing.Prop is null || !thing.Prop.Loose && !zone.Freed.Contains( n ) || zone.Gone.Contains( n ) || zone.Loose.ContainsKey( n ) || !zone.Drawn.TryGetValue( n, out var drawn ) ) continue;
 			var place = zone.PlaceOf( n );
 			if ( place.Position.Distance( at ) > near || drawn.Model.Physics is not { } physics || physics.Parts.Count == 0 || !Settled( place.Position ) ) continue;
-			int index = n;
-			Make( thing.Name + " loose", () =>
-			{
-				zone.Loose[index] = NewProp( thing, place, drawn.Model );
-				drawn.RenderingEnabled = false;
-			} );
+			Free( zone, n, drawn );
 			if ( watch.Elapsed.TotalMilliseconds > Budget ) return false;
 		}
 		return true;
+	}
+
+	/// <summary>A loose prop is made to move, where it is now.</summary>
+	void Free( Zone zone, int index, SceneObject drawn )
+	{
+		var thing = zone.Data.Things[index];
+		Make( thing.Name + " loose", () =>
+		{
+			zone.Loose[index] = NewProp( thing, zone.PlaceOf( index ), drawn.Model );
+			drawn.RenderingEnabled = false;
+		} );
 	}
 
 	/// <summary>Whether all there is round a place is solid by now.</summary>
@@ -548,6 +556,7 @@ public sealed class WorldStreamer : Component
 			}
 		};
 		slow.Dispose();
+		building.Lost = LetGo;
 		// A few hundred hulls a frame
 		for ( int n = 0; file is not null && n < file.Pieces.Count; n++ )
 		{
@@ -575,7 +584,8 @@ public sealed class WorldStreamer : Component
 	bool IsBroken( Zone zone, int index ) => _structures.ContainsKey( (zone.Name, index) );
 
 	/// <summary>A prop held fixed is knocked loose (Guerrilla's dislodging): it is a loose prop from now on, once it is near. Nothing if it is in parts.</summary>
-	public void Loosen( WorldBuilding building )
+	/// <param name="now">Whether it moves at once, to be pushed by what knocked it loose; otherwise it does in a while, a few a frame.</param>
+	public void Loosen( WorldBuilding building, bool now = false )
 	{
 		if ( building.Broken || building.Thing.Prop is null || Holding( building ) is not { } held ) return;
 		var (zone, index) = held;
@@ -583,6 +593,79 @@ public sealed class WorldStreamer : Component
 		zone.Buildings.Remove( index );
 		zone.Solid.Remove( index );
 		building.Remove();
+		if ( now && !zone.Loose.ContainsKey( index ) && zone.Drawn.TryGetValue( index, out var drawn ) && drawn.Model.Physics is { Parts.Count: > 0 } ) Free( zone, index, drawn );
+	}
+
+	/// <summary>How near a fixed prop has to be to a piece to stand on it, in inches: ours, for Guerrilla's touch.</summary>
+	const float Touches = 4;
+
+	/// <summary>
+	/// Pieces of a building came off what stands: the fixed props that stood on them go loose. Guerrilla ties a fixed prop to the piece of a
+	/// building it touches as it is set up (general_mover::find_anchor_points 0xA37FB0, anchor_collector::addCdBodyPair 0xA37BD0: a dynamic link
+	/// to the whole prop, rfg_mover_create_dynamic_link); the tie goes with the piece (rfg_mover_delete_dynamic_link 0x72E940) and the prop
+	/// moves (general_mover::do_frame_pre_sim 0xA8A950). Here what each stands on is found the first time a piece near it comes off.
+	/// </summary>
+	void LetGo( WorldBuilding building, List<int> pieces )
+	{
+		if ( Holding( building ) is not { } from ) return;
+		var lost = pieces.ToHashSet();
+		var box = Around( building, pieces );
+		var going = new List<WorldBuilding>();
+		foreach ( var zone in _zones.Values )
+			foreach ( var (index, prop) in zone.Buildings )
+			{
+				if ( prop.Thing.Prop is null || prop.Broken || !prop.Box.Overlaps( box ) ) continue;
+				if ( !zone.Under.TryGetValue( index, out var on ) ) zone.Under[index] = on = StandsOn( prop, building, lost );
+				if ( on is { } its && its.Zone == from.Zone.Name && its.Index == from.Index && lost.Contains( its.Piece ) ) going.Add( prop );
+			}
+		foreach ( var prop in going ) Loosen( prop );
+	}
+
+	/// <summary>The box in the world of some of a building's pieces, and as near as touches them.</summary>
+	static BBox Around( WorldBuilding building, List<int> pieces )
+	{
+		var file = building.Structure.File;
+		var box = file.Pieces[pieces[0]].Box;
+		foreach ( int n in pieces ) box = box.AddBBox( file.Pieces[n].Box );
+		box = box.Transform( building.Place );
+		return new BBox( box.Mins - Touches, box.Maxs + Touches );
+	}
+
+	/// <summary>
+	/// The piece of a building a fixed prop stands on: of those it touches, the highest below its middle, or else any (ours: Guerrilla ties it to
+	/// the first it touches). Null if it is on the ground, which holds it (anchor_collector: what isn't a building's piece anchors it as the world),
+	/// or touches no building. Pieces that just came off still stood.
+	/// </summary>
+	(string Zone, int Index, int Piece)? StandsOn( WorldBuilding prop, WorldBuilding lostBy, HashSet<int> lost )
+	{
+		if ( OnGround( prop.Box ) ) return null;
+		var corners = Corners( prop.Box ).ToList();
+		var near = new BBox( prop.Box.Mins - Touches, prop.Box.Maxs + Touches );
+		(string Zone, int Index, int Piece)? best = null;
+		float highest = float.MinValue;
+		foreach ( var zone in _zones.Values )
+			foreach ( var (index, other) in zone.Buildings )
+			{
+				if ( other.Thing.Prop is not null || !other.Box.Overlaps( near ) ) continue;
+				var own = BBox.FromPoints( corners.Select( x => other.Place.PointToLocal( x ) ) );
+				own = new BBox( own.Mins - Touches, own.Maxs + Touches );
+				float middle = own.Center.z;
+				var file = other.Structure.File;
+				for ( int n = 0; n < file.Pieces.Count; n++ )
+				{
+					if ( other.Structure.PartOf( n ) != 0 && !(other == lostBy && lost.Contains( n )) || !file.Pieces[n].Box.Overlaps( own ) ) continue;
+					float top = file.Pieces[n].Box.Maxs.z;
+					float rank = top <= middle ? top : float.MinValue / 2;
+					if ( best is not null && rank <= highest ) continue;
+					(best, highest) = ((zone.Name, index, n), rank);
+				}
+			}
+		return best;
+	}
+
+	static IEnumerable<Vector3> Corners( BBox box )
+	{
+		for ( int n = 0; n < 8; n++ ) yield return new Vector3( (n & 1) == 0 ? box.Mins.x : box.Maxs.x, (n & 2) == 0 ? box.Mins.y : box.Maxs.y, (n & 4) == 0 ? box.Mins.z : box.Maxs.z );
 	}
 
 	/// <summary>A building or a prop held fixed goes from the world while its zone is loaded.</summary>

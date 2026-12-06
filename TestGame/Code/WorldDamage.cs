@@ -18,7 +18,7 @@ public static class WorldDamage
 				if ( kind.Structural > 0 ) building.Structure.Shatter( part, place, kind.Structural, Vector3.Zero );
 				building.Structure.Explode( part, place, kind.Radius * M, kind.Crumble * M, kind.Structural, kind.Impulse );
 			}
-			building.PushLoose( at, kind.Radius * M, kind.Crumble * M, kind.Impulse );
+			building.PushLoose( at );
 			building.Settle();
 		}
 	}
@@ -100,6 +100,8 @@ public static class WorldDamage
 		if ( BodyDamage.Shot( hit ) || PropDamage.Shot( world, hit ) || LooseWeapons.Shot( world.Scene, hit ) ) return;
 		if ( hit.Weapon.HasProjectile || hit.Weapon.IsThrown || world.PieceOf( hit.Shape ) is not { } held ) return;
 		var (building, structure) = (held.Building, held.Building.Structure);
+		// What is loose is pushed as a prop is (object_mover::process_bullet_hit, PropDamage.Shot)
+		building.Push( held.Piece, hit.Place, -hit.Normal * BodyDamage.ShotDamage( hit, false ) * PropDamage.ShotPush );
 		int part = structure.PartOf( held.Piece );
 		var at = building.ToPart( part, hit.Place );
 		float damage = MathF.Max( 1, hit.Weapon.Values.Number( "damage_scaling_min/npc_damage", hit.Weapon.Values.Number( "damage_scaling_max/npc_damage", 1 ) ) );

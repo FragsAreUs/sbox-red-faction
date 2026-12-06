@@ -98,7 +98,8 @@ public sealed partial class Structure
 	}
 
 	/// <summary>The push pieces got as they came loose, in kilograms × metres a second.</summary>
-	public Vector3 TakePush( IEnumerable<int> pieces )
+	/// <param name="all">Their sum, as an explosion pushes a part that is loose already; otherwise less as more of them were pushed.</param>
+	public Vector3 TakePush( IEnumerable<int> pieces, bool all = false )
 	{
 		Vector3 sum = default;
 		int many = 0;
@@ -109,7 +110,7 @@ public sealed partial class Structure
 			_push[n] = default;
 			_awaited.Remove( _part[n] );
 		}
-		return many > 1 ? sum / MathF.Sqrt( many ) : sum;
+		return many > 1 && !all ? sum / MathF.Sqrt( many ) : sum;
 	}
 
 	/// <summary>An explosion's damage to a part. Returns how many pieces it reached.</summary>

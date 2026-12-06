@@ -463,13 +463,22 @@ public partial class GuerrillaMount : CharacterMount
 		ReadAhead( files );
 	}
 
-	/// <summary>A building's file, read once. The last few are kept: a building's parts ask for it one by one, and its pieces may be read ahead on another thread.</summary>
+	/// <summary>
+	/// A building's file, read once. The last few used are kept: a building's parts ask for it one by one, and its pieces may be read ahead on
+	/// another thread. The one used longest ago goes first.
+	/// </summary>
 	public ChunkFile ReadChunk( string file )
 	{
 		lock ( _chunks )
 		{
 			int at = _chunks.FindIndex( x => x.File == file );
-			if ( at >= 0 ) return _chunks[at].Chunk;
+			if ( at >= 0 )
+			{
+				var used = _chunks[at];
+				_chunks.RemoveAt( at );
+				_chunks.Add( used );
+				return used.Chunk;
+			}
 		}
 		var chunk = new ChunkFile( ReadFile( file ), ReadFile( file.Replace( ".cchk_pc", ".gchk_pc" ).Replace( ".cstch_pc", ".gstch_pc" ) ) ?? throw new InvalidDataException( $"{file} has no buffers" ) );
 		lock ( _chunks )

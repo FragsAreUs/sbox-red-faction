@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using GeoMod.Formats;
 using Vec3 = System.Numerics.Vector3;
 
@@ -58,10 +59,14 @@ public class BuildingLoader : ResourceLoader<GuerrillaMount>
 	/// <param name="centre">What the model's origin is, in s&amp;box's units.</param>
 	/// <param name="solid">Whether its triangles are its collision too, as the rocks' are.</param>
 	/// <param name="hulls">Or its collision's hulls.</param>
-	public static Model Build( GuerrillaMount mount, string path, ChunkFile chunk, IEnumerable<PlacedSubmesh> submeshes, Vector3 centre, bool solid = false, List<List<Vector3>> hulls = null )
+	public static Model Build( GuerrillaMount mount, string path, ChunkFile chunk, IEnumerable<PlacedSubmesh> submeshes, Vector3 centre, bool solid = false, List<List<Vector3>> hulls = null ) =>
+		Build( mount, path, chunk, Meshes( chunk, submeshes, centre ), solid, hulls );
+
+	/// <summary>The same of meshes already read (<see cref="Meshes"/>): only this has to be on the main thread.</summary>
+	public static Model Build( GuerrillaMount mount, string path, ChunkFile chunk, List<(int Material, List<SurfaceVertex> Vertices, List<int> Indices)> meshes, bool solid = false, List<List<Vector3>> hulls = null )
 	{
 		var builder = Model.Builder.WithName( path );
-		foreach ( var (material, vertices, indices) in Meshes( chunk, submeshes, centre ) )
+		foreach ( var (material, vertices, indices) in meshes )
 		{
 			var mesh = new Mesh( mount.MaterialFor( chunk, material ) );
 			mesh.CreateVertexBuffer<SurfaceVertex>( vertices.Count, vertices );
@@ -145,8 +150,11 @@ public struct SurfaceVertex
 
 public enum PartKind { Object, Group, Piece }
 
-/// <summary>One object, group or piece of a building as a model.</summary>
-public class PartLoader : ResourceLoader<GuerrillaMount>
+/// <summary>
+/// One object, group or piece of a building as a model. What it is made of can be read on another thread first (<see cref="IMadeAhead"/>): reading
+/// the building's file and its meshes took 25 to 55 ms of a frame when a building broke and its parts were loaded.
+/// </summary>
+public class PartLoader : ResourceLoader<GuerrillaMount>, IMadeAhead
 {
 	readonly string _file;
 	readonly uint _uid;
@@ -161,18 +169,26 @@ public class PartLoader : ResourceLoader<GuerrillaMount>
 		_number = number;
 	}
 
-	protected override object Load()
+	public void MakeAhead()
+	{
+		if ( Read() is { } read ) PartsAhead.Keep( Path, read );
+	}
+
+	protected override object Load() => PartsAhead.Take( Path, Read ) is { } read ? BuildingLoader.Build( Host, Path, read.Chunk, read.Meshes, false, read.Hulls ) : null;
+
+	/// <summary>Its meshes and a loose prop's hulls, on any thread; null if it has none.</summary>
+	PartMeshes Read()
 	{
 		var chunk = Host.ReadChunk( _file );
 		var building = chunk.ObjectOf( _uid );
 		if ( building is null ) return null;
-		if ( _kind == PartKind.Object ) return BuildingLoader.Build( Host, Path, chunk, building.Whole, Vector3.Zero, false, HullsOf( Host, _file, chunk, building ) );
+		if ( _kind == PartKind.Object ) return new( chunk, BuildingLoader.Meshes( chunk, building.Whole, Vector3.Zero ), HullsOf( Host, _file, chunk, building ) );
 		if ( chunk.PartsOf( building ) is not { } breakable ) return null;
 
 		if ( _kind == PartKind.Group )
-			return _number >= 0 && _number < breakable.Groups.Count ? BuildingLoader.Build( Host, Path, chunk, new[] { breakable.Groups[_number].Whole }, Vector3.Zero ) : null;
+			return _number >= 0 && _number < breakable.Groups.Count ? new( chunk, BuildingLoader.Meshes( chunk, new[] { breakable.Groups[_number].Whole }, Vector3.Zero ), null ) : null;
 
-		return PieceOf( breakable, _number ) is { } piece ? BuildingLoader.Build( Host, Path, chunk, new[] { piece.Placed }, piece.Centre ) : null;
+		return PieceOf( breakable, _number ) is { } piece ? new( chunk, BuildingLoader.Meshes( chunk, new[] { piece.Placed }, piece.Centre ), null ) : null;
 	}
 
 	/// <summary>Where a piece's submesh is, and its centre, the origin of its model. Null if it isn't drawn.</summary>
@@ -192,6 +208,27 @@ public class PartLoader : ResourceLoader<GuerrillaMount>
 		int shape = chunk.Loose[prop.Number].Pieces[0].Shape;
 		return shape < shapes.Count ? shapes[shape].Where( x => x.Length >= 4 ).Select( x => x.Select( Units.Point ).ToList() ).ToList() : null;
 	}
+}
+
+/// <summary>What a part's model is made of, read ahead of it.</summary>
+sealed record PartMeshes( ChunkFile Chunk, List<(int Material, List<SurfaceVertex> Vertices, List<int> Indices)> Meshes, List<List<Vector3>> Hulls );
+
+/// <summary>Parts read ahead, by the path of the model each is for: taken once its model is made. Only the last ones are kept, should a model not be made.</summary>
+static class PartsAhead
+{
+	const int Most = 400;
+	static readonly ConcurrentDictionary<string, PartMeshes> s_parts = new();
+	static readonly ConcurrentQueue<string> s_kept = new();
+
+	public static void Keep( string path, PartMeshes part )
+	{
+		s_parts[path] = part;
+		s_kept.Enqueue( path );
+		while ( s_kept.Count > Most && s_kept.TryDequeue( out var oldest ) ) s_parts.TryRemove( oldest, out _ );
+	}
+
+	/// <summary>The part read ahead for a model, else it read now.</summary>
+	public static PartMeshes Take( string path, Func<PartMeshes> read ) => s_parts.TryRemove( path, out var part ) ? part : read();
 }
 
 /// <summary>
