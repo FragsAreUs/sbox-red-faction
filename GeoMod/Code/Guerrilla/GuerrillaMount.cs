@@ -325,6 +325,19 @@ public partial class GuerrillaMount : CharacterMount
 		return material;
 	} );
 
+	/// <summary>
+	/// Ours, for a game's own ground (the test game's voxel terrain): a zone's ground layers and its first cliff on another shader, which takes
+	/// rfg_ground.shader's values. There are no roads, and no map of where the cliff shows: the shader decides.
+	/// </summary>
+	public Material GroundMaterial( string zone, string shader ) => NamedMaterial( $"ground {zone} {shader}", () =>
+	{
+		var look = LookOf( zone );
+		var material = NewGround( zone, GroundKind.Ground, shader );
+		SetLayers( material, zone, look.Ground, 4 );
+		if ( look.Cliffs.FirstOrDefault() is { } cliff ) SetCliff( material, zone, cliff );
+		return material;
+	} );
+
 	/// <summary>A road: the zone's first three ground layers with its own texture among them.</summary>
 	public Material RoadMaterial( string zone, TerrainMaterial road )
 	{
@@ -360,9 +373,9 @@ public partial class GuerrillaMount : CharacterMount
 		return material;
 	}
 
-	Material NewGround( string zone, GroundKind kind )
+	Material NewGround( string zone, GroundKind kind, string shader = "shaders/rfg_ground.shader" )
 	{
-		var material = Material.Create( $"{Ident} {kind} {zone} {_materials.Count}", "shaders/rfg_ground.shader" );
+		var material = Material.Create( $"{Ident} {kind} {zone} {_materials.Count}", shader );
 		material.Set( "g_flKind", (float)(int)kind );
 		material.Set( "g_flExposure", Exposure );
 		material.Set( "g_tBlend", LoadTexture( zone + "_alpha00" ) ?? Texture.Black );

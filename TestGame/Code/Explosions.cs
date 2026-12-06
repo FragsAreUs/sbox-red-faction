@@ -93,6 +93,7 @@ public sealed class Explosions : GameObjectSystem<Explosions>
 	void GoOff( WorldStreamer world, Waiting one )
 	{
 		var kind = one.Kind;
+		VoxelTerrain.Blast( Scene, one.Place.Position, kind.Radius );
 		if ( kind.Duration > -1 ) _cutters.Add( new Cutter { From = one } );
 		else
 		{
