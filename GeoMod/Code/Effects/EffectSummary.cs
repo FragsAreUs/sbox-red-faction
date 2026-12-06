@@ -156,7 +156,7 @@ public sealed class EffectSummary
 			return Encoding.Latin1.GetString( bytes, (int)at, (end < 0 ? bytes.Length : end) - (int)at );
 		}
 
-		public List<T> List<T>(int countAt, int offsetAt, int size, Func<int, T> read)
+		public List<T> List<T>( int countAt, int offsetAt, int size, Func<int, T> read )
 		{
 			int count = (int)U( countAt );
 			uint at = U( offsetAt );

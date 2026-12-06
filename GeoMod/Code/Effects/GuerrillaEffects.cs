@@ -144,8 +144,8 @@ public static class GuerrillaEffects
 		try { EffectFile.Read( file ); }  // every offset inside the file, every list fitting
 		catch ( InvalidDataException x )
 		{
-			string Where( int at, string what ) => $"{what} {BitConverter.ToInt32(file, at - 4)} at 0x{BitConverter.ToUInt32(file, at):X}";
-			throw new InvalidDataException( $"{x.Message} (a file of 0x{file.Length:X} bytes: {Where(0x2C, "meshes")}, {Where(0x34, "emitters")}, {Where(0x3C, "lights")}, {Where(0x4C, "coronas")})", x );
+			string Where( int at, string what ) => $"{what} {BitConverter.ToInt32( file, at - 4 )} at 0x{BitConverter.ToUInt32( file, at ):X}";
+			throw new InvalidDataException( $"{x.Message} (a file of 0x{file.Length:X} bytes: {Where( 0x2C, "meshes" )}, {Where( 0x34, "emitters" )}, {Where( 0x3C, "lights" )}, {Where( 0x4C, "coronas" )})", x );
 		}
 		return (file, null, used);
 	}
@@ -192,8 +192,8 @@ public static class GuerrillaEffects
 		Scaled( material.Bytes, 0x50 );  // and the diffuse
 		b[0x02] = (byte)(I( e + 0x188 ) switch { 5 => 6, 6 => 5, var t => t });  // particle type: Guerrilla's nodes 5 and radial 6 swapped
 		b[0x10] = (byte)Math.Clamp( I( e + 0x184 ), 0, 255 );                       // tails
-		// Guerrilla's loader turns on every emitter's size and colour variances (its files have no
-		// flag for them); Armageddon reads them from +0x20 and +0x22 (both 0 in its own files).
+																					// Guerrilla's loader turns on every emitter's size and colour variances (its files have no
+																					// flag for them); Armageddon reads them from +0x20 and +0x22 (both 0 in its own files).
 		b[0x20] = 1;  // use_size_variance
 		b[0x22] = 1;  // use_color_variance
 		foreach ( var (at, value) in Fixed ) BitConverter.TryWriteBytes( b.AsSpan( at ), value );
