@@ -34,7 +34,7 @@ public sealed partial class PlayerWeapons : Component
 	static readonly string[] s_first = { "sledgehammer", "m16", "edf_pistol", "charge_placer" };
 
 	/// <summary>How many he carries.</summary>
-	const int Most = 4;
+	public const int Most = 4;
 
 	public List<Slot> Slots { get; } = new();
 	public Slot Current { get; private set; }
@@ -93,14 +93,49 @@ public sealed partial class PlayerWeapons : Component
 			if ( Slots.FirstOrDefault( x => x.Data.Name == name ) is not { } slot )
 			{
 				// He carries four: the new one is for the one in the hand, and the hammer stays
-				if ( limit && Slots.Count >= Most ) Drop( Current is { Data.IsMelee: false } ? Current : Slots[^1] );
+				if ( limit && Slots.Count >= Most ) Drop( Current is { Data.IsMelee: false } ? Current : Slots.Last( x => x.Data.Class != "melee_sledgehammer" ) );
 				slot = new Slot { Data = data, Model = new HeldWeapon( GameObject, data ) };
 				Slots.Add( slot );
 			}
 			slot.Magazine = data.Magazine;
 			slot.Reserve = Math.Min( data.Reserve, data.Magazine * Math.Max( 0, data.Magazines - 1 ) );
 		}
+		HammerLast();
 		if ( Current is null && Slots.Count > 0 ) Equip( Slots[0] );
+	}
+
+	/// <summary>
+	/// The sledgehammer is in the fourth slot, after the three others (Guerrilla's inventory: slot 3 is the hammer's, which the weapon cabinet never
+	/// fills, process_input 0x85A300), so the weapon select shows it at the bottom and key 4 takes it.
+	/// </summary>
+	void HammerLast()
+	{
+		int at = Slots.FindIndex( x => x.Data.Class == "melee_sledgehammer" );
+		if ( at < 0 || at == Slots.Count - 1 ) return;
+		var hammer = Slots[at];
+		Slots.RemoveAt( at );
+		Slots.Add( hammer );
+	}
+
+	/// <summary>
+	/// The slot in one of the four places of his inventory (0 to 3, the weapon select's left, top, right and bottom: ovl_inventory::process
+	/// 0x8DDE92), or null when it is empty. The fourth is always the sledgehammer's, empty or not, and the others fill the first three in order
+	/// (Guerrilla's slot 3, process_input 0x85A300): throwing one away leaves its place empty instead of moving the hammer.
+	/// </summary>
+	public Slot InPlace( int place )
+	{
+		var hammer = Slots.FirstOrDefault( x => x.Data.Class == "melee_sledgehammer" );
+		var others = Slots.Where( x => x != hammer ).ToList();
+		if ( place == 3 && hammer is not null ) return hammer;
+		return place >= 0 && place < others.Count ? others[place] : null;
+	}
+
+	/// <summary>Which of the four places a slot is in (InPlace), or -1.</summary>
+	public int PlaceOf( Slot slot )
+	{
+		for ( int place = 0; place < 4; place++ )
+			if ( slot is not null && InPlace( place ) == slot ) return place;
+		return -1;
 	}
 
 	/// <summary>Gives him one and takes it in the hand.</summary>
@@ -118,6 +153,7 @@ public sealed partial class PlayerWeapons : Component
 		{
 			if ( value && !_away )
 			{
+				LetGo();
 				EndReload( false );
 				StopLoop();
 				foreach ( var slot in Slots ) slot.Model.Hide();
@@ -146,6 +182,12 @@ public sealed partial class PlayerWeapons : Component
 	public void Equip( Slot slot )
 	{
 		if ( slot == Current || Striking || Throwing ) return;
+		// With one in his hands, he sets it down first (player_do_weapon_swap, 0xACDBC3)
+		if ( Carrying && slot != Carried )
+		{
+			SetDown( slot );
+			return;
+		}
 		EndReload( false );
 		StopLoop();
 		if ( Current is not null ) Current.Model.Visible = false;
@@ -188,9 +230,14 @@ public sealed partial class PlayerWeapons : Component
 		// Right is more here, and left in the camera's degrees
 		_turnedCamera = -MathX.DeltaDegrees( _lastHeading, _camera.Heading ).DegreeToRadian() / MathF.Max( delta, 0.001f );
 		_lastHeading = _camera.Heading;
+		// Put away, as while he opens an ammo crate (player::hide_weapon) or is down, they do nothing
+		if ( _away ) return;
 
+		HammerLast();
 		Choose();
+		ThrowAway();
 		Getting();
+		KeepCarrying();
 		if ( Current is null ) return;
 		var data = Current.Data;
 		if ( _player.Sprinting ) _ready = _aim = 0;
@@ -201,7 +248,7 @@ public sealed partial class PlayerWeapons : Component
 		if ( Reloading && !_mixed.Mixer.IsDoing( _reload ) ) EndReload( true );
 		if ( Throwing && !_mixed.Mixer.IsDoing( _throw ) ) EndThrow();
 		if ( Striking ) Strike();
-		Keys( data );
+		if ( !_setting ) Keys( data );
 
 		// An empty one is loaded again by itself
 		_empty = data.IsFirearm && !Current.Endless && Current.Magazine <= 0 && Current.Reserve > 0 ? _empty + delta : 0;
@@ -212,8 +259,8 @@ public sealed partial class PlayerWeapons : Component
 	void Choose()
 	{
 		if ( Slots.Count == 0 ) return;
-		for ( int n = 0; n < Slots.Count && n < 9; n++ )
-			if ( Input.Pressed( $"slot{n + 1}" ) ) Equip( Slots[n] );
+		for ( int n = 0; n < 4; n++ )
+			if ( Input.Pressed( $"slot{n + 1}" ) && InPlace( n ) is { } slot ) Equip( slot );
 		int by = (Input.Pressed( "slotnext" ) ? 1 : 0) - (Input.Pressed( "slotprev" ) ? 1 : 0);
 		if ( by == 0 || Current is null ) return;
 		int at = Slots.IndexOf( Current );
@@ -451,6 +498,8 @@ public sealed partial class PlayerWeapons : Component
 		var otherHand = root.ToWorld( bones[otherBone].ToWorld( otherPlace ) );
 		// Those that were put away are told once more, to be hidden
 		foreach ( var slot in Slots ) slot.Model.Place( root.ToWorld( hand ), otherHand, delta );
+		// What he carries isn't among them
+		Carried?.Model.Place( root.ToWorld( hand ), otherHand, delta );
 	}
 
 	/// <summary>Something he does passes one of its clip's marks.</summary>

@@ -111,6 +111,9 @@ public sealed class HeldWeapon
 	/// <summary>Plays the weapon's own movement of a shot, if it has one.</summary>
 	public void Fire() => _ownAt = 0;
 
+	/// <summary>Where it is now, once it is loaded.</summary>
+	public Transform? Where => _weapon?.Object.IsValid() ?? false ? _weapon.Object.WorldTransform : null;
+
 	/// <summary>Puts it in a hand; what is in the other one, too.</summary>
 	/// <param name="hand">The place on the hand that holds it.</param>
 	public void Place( Transform hand, Transform other, float delta )

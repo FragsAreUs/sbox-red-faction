@@ -38,7 +38,7 @@ public sealed partial class PlayerWeapons
 			else Reload();
 		}
 		// Which key it is is this game's choice
-		if ( Input.Pressed( "use" ) && GetComponent<VehicleDriver>() is not { Uses: true } ) Blow( data.IsMelee ? "tertiary" : "primary" );
+		if ( Input.Pressed( "use" ) && GetComponent<VehicleDriver>() is not { Uses: true } && GetComponent<CrateOpener>() is not { Uses: true } && GetComponent<WeaponPicker>() is not { Uses: true } ) Blow( data.IsMelee ? "tertiary" : "primary" );
 
 		Cool( data );
 		bool pressed = Input.Pressed( "attack1" ), held = Input.Down( "attack1" );
@@ -525,7 +525,8 @@ public sealed partial class PlayerWeapons
 		var from = ThrowingHand;
 		Current.Model.Loaded = false;
 		Current.Magazine--;
-		Launch( data, from, way * speed + (_placing ? Vector3.Zero : _player.Velocity * 0.8f) );
+		if ( Current == Carried ) Toss( from, way * speed + _player.Velocity * 0.8f );
+		else Launch( data, from, way * speed + (_placing ? Vector3.Zero : _player.Velocity * 0.8f) );
 		Fired?.Invoke( data, from, way );
 		if ( Current.Magazine <= 0 && Current.Reserve > 0 ) GiveAmmo();
 	}
@@ -537,6 +538,7 @@ public sealed partial class PlayerWeapons
 		_throw = null;
 		_blocked = false;
 		Current.Model.Loaded = Current.Magazine > 0;
+		if ( Current == Carried && Current.Magazine <= 0 ) Thrown();
 	}
 
 	/// <summary>Where what he throws is before it leaves the hand.</summary>
@@ -694,6 +696,7 @@ public sealed partial class PlayerWeapons
 		bool through = held ? WorldDamage.Blow( World, blow ) : GoesThrough( hit );
 		BodyDamage.Blow( blow );
 		if ( World is { } world ) PropDamage.Blow( world, blow, WorldRotation.Forward );
+		LooseWeapons.Blow( Scene, blow, WorldRotation.Forward, GameObject );
 		SwingHit?.Invoke( blow );
 		// One effect a blow, and one of what stops it
 		if ( !_marked || !through ) Scene.GetSystem<HitEffects>()?.Blow( blow, on );

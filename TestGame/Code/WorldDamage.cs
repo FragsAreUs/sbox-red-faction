@@ -50,6 +50,7 @@ public static class WorldDamage
 	{
 		BodyDamage.Explode( scene, at, kind, owner );
 		PropDamage.Explode( scene, at, kind, owner );
+		LooseWeapons.Explode( scene, at, kind, owner );
 		foreach ( var prop in scene.GetAllComponents<PushedProp>().ToList() )
 		{
 			if ( prop.GetComponent<Rigidbody>() is not { } body ) continue;
@@ -96,7 +97,7 @@ public static class WorldDamage
 	/// <summary>A shot hit something. What flies does its damage by its explosion.</summary>
 	public static void Shot( WorldStreamer world, WeaponHit hit )
 	{
-		if ( BodyDamage.Shot( hit ) || PropDamage.Shot( world, hit ) ) return;
+		if ( BodyDamage.Shot( hit ) || PropDamage.Shot( world, hit ) || LooseWeapons.Shot( world.Scene, hit ) ) return;
 		if ( hit.Weapon.HasProjectile || hit.Weapon.IsThrown || world.PieceOf( hit.Shape ) is not { } held ) return;
 		var (building, structure) = (held.Building, held.Building.Structure);
 		int part = structure.PartOf( held.Piece );
