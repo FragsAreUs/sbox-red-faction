@@ -60,7 +60,34 @@ public sealed class AnimationClip
 			for ( int n = 0; n < shares.Length; n++ ) shares[n] = F();
 			_bones[b] = new Bone( Rest[b], turns, places, shares );
 		}
+		if ( _at + 4 <= _bytes.Length )
+		{
+			int flags = I();
+			var turns = new Rotation[(flags & 2) != 0 ? _frames : 1];
+			for ( int n = 0; n < turns.Length; n++ ) turns[n] = new Rotation( F(), F(), F(), F() );
+			var places = new Vector3[(flags & 4) != 0 ? _frames : 1];
+			for ( int n = 0; n < places.Length; n++ ) places[n] = V();
+			_root = new Bone( Vector3.Zero, turns, places, new[] { 1f } );
+		}
 		_bytes = null;
+	}
+
+	Bone _root;
+
+	/// <summary>Whether it has a root track: the character's own movement over it, which RootAt gives.</summary>
+	public bool HasRoot => _root is not null;
+
+	/// <summary>Where its root track has the character at a time, from where the clip starts, in its own axes.</summary>
+	public void RootAt( float seconds, out Vector3 place, out Rotation turn )
+	{
+		place = Vector3.Zero;
+		turn = Rotation.Identity;
+		if ( _root is null ) return;
+		float at = (seconds * _rate).Clamp( 0, _frames - 1 );
+		int a = (int)at, b = Math.Min( a + 1, _frames - 1 );
+		float part = at - a;
+		turn = _root.Turns.Length > 1 ? Rotation.Lerp( _root.Turns[a], _root.Turns[b], part ) : _root.Turns[0];
+		place = _root.Places.Length > 1 ? Vector3.Lerp( _root.Places[a], _root.Places[b], part ) : _root.Places[0];
 	}
 
 	int I() => BitConverter.ToInt32( _bytes, (_at += 4) - 4 );

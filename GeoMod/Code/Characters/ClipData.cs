@@ -9,6 +9,8 @@ namespace GeoMod.Characters;
 ///   a bone, as many as the model has: its parent, where it is from that at rest (3), flags
 ///   with flag 1 (the clip moves it): rotations (4 each), positions from its parent (3 each) and how much the clip has of it (1 each); with flags 2, 4
 ///   and 8 there is one of these a frame, without only one
+///   then, if there is more, the root track (the character's own movement from where it starts): flags (2 turns, 4 moves), then its rotations (4 each)
+///   and positions (3 each) as a bone's
 /// </summary>
 public static class ClipData
 {
@@ -55,9 +57,32 @@ public static class ClipData
 			for ( int n = 0; n < Many( moves ); n++ )
 			{
 				var at = track.PositionAt( n * skip );
+				// The root bone's place is kept in the root track's frame, as the root's own movement is (the header's movement is
+				// it turned back by the root's turn): turned back here, so the character steps the way it faces (plyr_opn_ammo,
+				// whose root is turned 180°, steps in to the crate)
+				if ( bones[b].Parent < 0 && clip.Root is { Rotations.Length: > 0 } turned ) at = Vec3.Transform( at, Quat.Conjugate( turned.RotationAt( n * skip ) ) );
 				V( point( bones[b].Offset + (mirror is null ? at : new Vec3( -at.X, at.Y, at.Z )) ) );
 			}
 			for ( int n = 0; n < Many( changes ); n++ ) F( track.WeightAt( n * skip ) );
+		}
+		if ( clip.Root is { } root && (root.Rotations.Length > 0 || root.Positions.Length > 0) )
+		{
+			bool turns = root.Rotations.Length > 1, moves = root.Positions.Length > 1;
+			I( (turns ? 2 : 0) | (moves ? 4 : 0) );
+			for ( int n = 0; n < Many( turns ); n++ )
+			{
+				var q = root.Rotations.Length > 0 ? root.RotationAt( n * skip ) : Quat.Identity;
+				var turn = Units.Turn( mirror is null ? q : new Quat( q.X, -q.Y, -q.Z, q.W ) );
+				F( turn.x );
+				F( turn.y );
+				F( turn.z );
+				F( turn.w );
+			}
+			for ( int n = 0; n < Many( moves ); n++ )
+			{
+				var at = root.Positions.Length > 0 ? root.PositionAt( n * skip ) : Vec3.Zero;
+				V( point( mirror is null ? at : new Vec3( -at.X, at.Y, at.Z ) ) );
+			}
 		}
 		return bytes.ToArray();
 	}

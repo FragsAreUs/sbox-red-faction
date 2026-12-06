@@ -76,6 +76,8 @@ public sealed class Animation
 	/// <summary>How far the character moves over the clip.</summary>
 	public Vec3 Movement { get; }
 	public List<Track> Tracks { get; } = new();
+	/// <summary>The root track (header 0x2C, bone -1): the character's own movement and turning over the clip, from where it starts; null if it has none.</summary>
+	public Track Root { get; }
 
 	readonly byte[] _d;
 	readonly int _flags;
@@ -105,6 +107,17 @@ public sealed class Animation
 			Tracks.Add( track );
 		}
 		if ( _at != root ) throw new InvalidDataException( $"the bones' keys end at 0x{_at:X}, not at the root track, 0x{root:X}" );
+		if ( root > 0 && root < _d.Length )
+		{
+			try
+			{
+				Root = Block( -1 );
+			}
+			catch ( Exception )
+			{
+				Root = null;
+			}
+		}
 	}
 
 	void Align( int to ) => _at = Bytes.Align( _at, to );

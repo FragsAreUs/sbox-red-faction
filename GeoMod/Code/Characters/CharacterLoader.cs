@@ -400,12 +400,25 @@ public class CharacterLoader : ResourceLoader<CharacterMount>
 	/// <summary>A clip's tracks, by the bone each moves. One made on a skeleton of another size moves only the bones that all have.</summary>
 	Animation.Track[] TracksOf( Animation clip, Rig rig, int bones )
 	{
-		int most = clip.SkeletonBones == rig.Bones.Count ? bones : Host.SharedBones;
 		var tracks = new Animation.Track[bones];
+		var moved = Moved( rig );
+		if ( clip.SkeletonBones != rig.Bones.Count && clip.SkeletonBones == moved.Length )
+		{
+			foreach ( var track in clip.Tracks )
+				if ( track.Bone < moved.Length ) tracks[moved[track.Bone]] = track;
+			return tracks;
+		}
+		int most = clip.SkeletonBones == rig.Bones.Count ? bones : Host.SharedBones;
 		foreach ( var track in clip.Tracks )
 			if ( track.Bone < most ) tracks[track.Bone] = track;
 		return tracks;
 	}
+
+	/// <summary>
+	/// The bones a thing's clips move, in order: all but its points named "..._end" (Guerrilla's ammo box has Lid_End, its weapon locker
+	/// left/right_door_end), which a clip's count of bones (its header's byte 0xB: the ammo box's 2 of 3, the locker's 3 of 5) leaves out.
+	/// </summary>
+	static int[] Moved( Rig rig ) => Enumerable.Range( 0, rig.Bones.Count ).Where( x => !rig.Bones[x].Name.EndsWith( "_end", StringComparison.OrdinalIgnoreCase ) ).ToArray();
 
 	/// <summary>An animation, or null if it can't be read or is for another skeleton.</summary>
 	Animation ReadClip( string file, Rig rig, Dictionary<string, Animation> files )
@@ -414,7 +427,8 @@ public class CharacterLoader : ResourceLoader<CharacterMount>
 		try
 		{
 			clip = new Animation( Host.ReadFile( file ), Host.IsGuerrilla );
-			bool fits = clip.SkeletonBones == rig.Bones.Count || Host.SharedBones > 0 && Math.Min( clip.SkeletonBones, rig.Bones.Count ) >= Host.SharedBones;
+			bool fits = clip.SkeletonBones == rig.Bones.Count || Host.SharedBones > 0 && Math.Min( clip.SkeletonBones, rig.Bones.Count ) >= Host.SharedBones
+				|| clip.SkeletonBones < rig.Bones.Count && clip.SkeletonBones == Moved( rig ).Length;
 			if ( !fits || clip.Frames < 2 ) clip = null;
 		}
 		catch ( Exception e )
