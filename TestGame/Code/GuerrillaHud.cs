@@ -81,6 +81,7 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 			if ( !Drives( player ) && player.GetComponent<WeaponHud>() is { } weapon ) weapon.Draw( ref painter );
 			if ( !Drives( player ) ) DrawUse( ref painter, player );
 			DrawPickup( ref painter );
+			DrawMinor( ref painter );
 			map?.DrawMinimap( ref painter, player );
 		}
 		finally
@@ -233,7 +234,8 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 	/// <summary>
 	/// Guerrilla's use prompt (rfg_ui_messages' message_use, use_info) at an ammo crate he can open or a weapon lying about he can pick up, a propane
 	/// tank most of all: player_process_usable_items (RM 0xADDF30) gives both use icon 1, the default (0xADE3A3, 0xADE427), whose picture is
-	/// ui_hud_hand_icon. The hand at 0.8 in its orange, the use key's picture (E, key_24 on ui_bms_pc_buttons) and the dust behind them. A weapon that
+	/// ui_hud_hand_icon; a safehouse's weapon locker gets it too (player_is_near_action_node, 0xAC2048; <see cref="LockerOpener"/>). The hand at 0.8 in
+	/// its orange, the use key's picture (E, key_24 on ui_bms_pc_buttons) and the dust behind them. A weapon that
 	/// would need a slot when none is free gets icon 0 instead, the swap prompt; none such lies about: the campaign's are propane tanks, and singularity
 	/// caches, which touching gives. Nothing while he carries a tank: Guerrilla clears what he may use while the weapon in his hands is non-inventory
 	/// (player_process_object_interaction, 0xADE584); nor while the pickup message shows at alpha 0.1 or more (hud_ui_process_use_action_info,
@@ -244,7 +246,8 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 	{
 		if ( player.GetComponent<PlayerWeapons>() is { Carrying: true } || PickupAlpha >= 0.1f ) return;
 		bool crate = player.GetComponent<CrateOpener>() is { Uses: true } opener && opener.Usable() is not null;
-		if ( !crate && player.GetComponent<WeaponPicker>() is not { Uses: true } ) return;
+		bool locker = player.GetComponent<LockerOpener>() is { Prompted: true };
+		if ( !crate && !locker && player.GetComponent<WeaponPicker>() is not { Uses: true } ) return;
 		var use = new Vector2( 658, 441.334f );
 		Bitmap( ref painter, "ui_hud_dust1", use + new Vector2( -92, -10.5f ), new( 195, 120 ), new( 0.8f ), -0.401425f, default, Color.White );
 		Bitmap( ref painter, "key_24", use + new Vector2( -38, 9.5f ), new( 32, 32 ), Vector2.One, 0, new( -16, -16 ), Color.White );
@@ -306,6 +309,108 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 		float rise = Part( t, 0.433329f, 0.166665f );
 		Words( ref painter, p.Rounds == -1 ? "font_body" : "font_numbers", text, In( Vector2.Lerp( new( 0.5f, 19.5f ), new( 1.5f, -10.5f ), rise ) ), new Vector2( scale * 1.2f ),
 			new Color( 0.980392f, 0.690196f, 0.0196078f, alpha * rise ) );
+	}
+
+	readonly Queue<(string Text, float Seconds)> _secondary = new();
+	(string Text, float Seconds, float At)? _minor;
+
+	/// <summary>
+	/// Puts words on Guerrilla's minor message line, its secondary messages (ui_add_secondary_message, RM 0x8D8270; ui_process_secondary_messages
+	/// 0x8E8E50): one at a time, each for its seconds (-1: 3), the same words never twice at once (ui_secondary_string_exists). Guerrilla puts control
+	/// and morale changes, a new mission, a safehouse's name and the like there; here so far the weapon locker's FULL AMMO
+	/// (hud_ui_weapon_cabinet_exit 0x85B1FD).
+	/// </summary>
+	public void Secondary( string text, float seconds = -1 )
+	{
+		if ( string.IsNullOrEmpty( text ) || _minor?.Text == text || _secondary.Any( x => x.Text == text ) ) return;
+		_secondary.Enqueue( (text, seconds > 0 ? seconds : 3) );
+	}
+
+	/// <summary>
+	/// The minor line (rfg_ui_messages' usage_text_minor_group1, at -3 50), deepest first as Vint draws: mask_group at 123.759 3.09212, in it the mask
+	/// (usage_text_minor_bg_group at -0.6377 -0.47148: two of ui_hud_dust1 and the strip ui_hud_msg_bg; for a second line minor_line2's under them) and
+	/// over it the dags (dags_fade, dark, seen only where the mask is); then the debris (ui_hud_dust) and the words (usage_text_minor1: font_body at
+	/// 0.7 in its orange, from 124.071 18.167, wrapped at 305). usage_text_minor_anim_in slides the group in from -500 over 0.33334 s; then the debris
+	/// falls from 10 to 30 as it fades over 0.33334 s. usage_text_minor_anim_out slides it back to -500 over 0.33334 s, ending as its time does
+	/// (as the messages script starts it). usage_text_minor_anim leaves the words and the second dags (dag_group) as they are, the dags at alpha 0.
+	/// Ours: Vint's mask is a stencil (vint_element_base::render RM 0x478520); here the dags are clipped to the strips' box. The document's
+	/// 1280x720(AR) variant of the words (right-aligned at 422.071) isn't used, as for Guerrilla's other documents here.
+	/// </summary>
+	void DrawMinor( ref Painter painter )
+	{
+		if ( _minor is null && _secondary.TryDequeue( out var next ) ) _minor = (next.Text, next.Seconds, RealTime.Now);
+		if ( _minor is not { } m ) return;
+		float t = RealTime.Now - m.At;
+		if ( t >= m.Seconds )
+		{
+			_minor = null;
+			return;
+		}
+		const float slide = 0.33334f;
+		static float Part( float t, float start, float length ) => ((t - start) / length).Clamp( 0, 1 );
+		float x = t < slide ? MathX.Lerp( -500, -3, Part( t, 0, slide ) ) : MathX.Lerp( -3, -500, Part( t, MathF.Max( 0, m.Seconds - slide ), slide ) );
+		var group = new Vector2( x, 50 );
+		var mask = group + new Vector2( 123.759f, 3.09212f );
+		var back = mask + new Vector2( -0.6377f, -0.47148f );
+		var lines = Lines( m.Text );
+		bool two = lines.Count > 1;
+
+		var dust = new Vector2( 195, 120 );
+		var middle = new Vector2( -97.5f, -60 );
+		Bitmap( ref painter, "ui_hud_dust1", back + new Vector2( 15.7197f, 25.8214f ), dust, new( 0.67124f, 0.49561f ), -3.35104f, middle, Color.White );
+		Bitmap( ref painter, "ui_hud_dust1", back + new Vector2( 265.06f, 22.7869f ), dust, new( 0.67124f, 0.49561f ), -3.05433f, middle, Color.White );
+		var strip = back + new Vector2( -120.447f, -0.73332f );
+		Bitmap( ref painter, "ui_hud_msg_bg", strip, new( 400, 54 ), new( 1.105f, 1 ), 0, default, Color.White );
+		var masked = new Rect( strip, new Vector2( 400 * 1.105f, 54 ) );
+		if ( two )
+		{
+			var second = back + new Vector2( 260.055f, 167.99f );
+			// bg4 and bg3, the same dust twice
+			for ( int n = 0; n < 2; n++ )
+				Bitmap( ref painter, "ui_hud_dust1", second + new Vector2( -247.384f, -112.213f ), dust, new( 0.66957f, 0.551f ), 0.12217f, middle, Color.White );
+			// bg2, mirrored down: it reaches up from its anchor
+			var under = second + new Vector2( -442.474f, -92.7074f );
+			Bitmap( ref painter, "ui_hud_msg_bg", under, new( 400, 54 ), new( 1.18333f, -1 ), 0, default, Color.White );
+			float left = MathF.Min( masked.Left, under.x ), right = MathF.Max( masked.Right, under.x + 400 * 1.18333f );
+			masked = new Rect( left, masked.Top, right - left, MathF.Max( masked.Bottom, under.y ) - masked.Top );
+		}
+		using ( painter.Scope() )
+		{
+			painter.Clip( new Rect( Fit( masked.Position ), masked.Size * FitUnit ), default );
+			Bitmap( ref painter, "ui_hud_dagsfade", mask + new Vector2( 114.632f, 3.16872f ), new( 80, 25 ), new( -3, 3 ), 0, default, new Color( 0.12941f, 0.12941f, 0.12941f ) );
+		}
+
+		if ( t >= slide && t < slide * 2 )
+		{
+			float fall = Part( t, slide, slide );
+			Bitmap( ref painter, "ui_hud_dust", group + new Vector2( 85.413f, MathX.Lerp( 10, 30, fall ) ), new( 70, 124 ), Vector2.One, 0, default, Color.White.WithAlpha( 1 - fall ) );
+		}
+		float high = (GuerrillaFont.Get( "font_body" )?.Height ?? 0) * 0.7f;
+		for ( int n = 0; n < lines.Count; n++ )
+			Words( ref painter, "font_body", lines[n], group + new Vector2( 124.071f, 18.167f + n * high ), new( 0.7f ), new Color( 0.95294f, 0.69412f, 0.21961f ) );
+	}
+
+	/// <summary>The minor line's words in lines of at most its wrap_width (305 at its scale, 0.7).</summary>
+	static List<string> Lines( string text )
+	{
+		var lines = new List<string>();
+		var font = GuerrillaFont.Get( "font_body" );
+		foreach ( var paragraph in text.Split( '\n' ) )
+		{
+			string line = "";
+			foreach ( var word in paragraph.Split( ' ' ) )
+			{
+				string longer = line.Length == 0 ? word : $"{line} {word}";
+				if ( line.Length > 0 && font is not null && font.Width( longer ) * 0.7f > 305 )
+				{
+					lines.Add( line );
+					line = word;
+				}
+				else line = longer;
+			}
+			lines.Add( line );
+		}
+		return lines;
 	}
 
 	/// <summary>Guerrilla's text in one of its fonts by a point of it (align -1 left, 0 middle, 1 right), its letters scaled across and down; with a shadow behind it if given (its offset, in layout units).</summary>

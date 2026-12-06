@@ -6,13 +6,14 @@ namespace RfgMountTest;
 
 /// <summary>
 /// Guerrilla's weapon cabinet, as an ammo crate opens it (hud_ui_weapon_cabinet_show(true), Re-Mars-tered 0x8696A0, from
-/// player::do_frame_open_ammo_box 0xACD6A6; RFA-Mod's docs/game-notes.md, "Guerrilla's weapon cabinet"). While it is open the game is
+/// player::do_frame_open_ammo_box 0xACD6A6; RFA-Mod's docs/game-notes.md, "Guerrilla's weapon cabinet") or a safehouse's weapon locker
+/// (show(false), from player::do_frame_action_node 0xAC25AA; <see cref="LockerOpener"/>). While it is open the game is
 /// paused and only its screen is drawn (hud_ui_unload_items). Its list holds the weapons found: every one he carries is added as he is
 /// seen with it. W / S, the arrows or the wheel pick one (the list runs top to bottom, the next below); 1, 2 and 3 put it into that slot
 /// (a weapon in another of the three swaps places with the slot's; the fourth is Mason's sledgehammer and never changes); Esc, Tab or
 /// Backspace leave it (Guerrilla's back). As it closes each weapon carried gets its rounds by Guerrilla's rule (<see cref="RoundsAfter"/>).
 /// The screen is Guerrilla's document rfg_ui_safehouse_weapons, its places and pictures as it has them.
-/// Not here yet: the locker's way in (no safehouses), weapons bought at the upgrade tables and those on sale shown locked (no upgrades),
+/// Not here yet: weapons bought at the upgrade tables and those on sale shown locked (no upgrades),
 /// the list's slide and the info panel's animation, the tool tips Ammo_Crate_Weapons and Ammo_Boxes, the handbook's entries.
 /// </summary>
 public sealed class WeaponCabinet : GameObjectSystem<WeaponCabinet>
@@ -108,9 +109,9 @@ public sealed class WeaponCabinet : GameObjectSystem<WeaponCabinet>
 	/// <summary>
 	/// The files of English texts that have the words it shows (MENU_GH_AMMO_BOX, TOOLTIP_LOCKER, MENU_WC_UPGRADE_AVAILABLE, MENU_WEAPON, MENU_BACK,
 	/// MENU_WPN_CAB_SING_BOMB, HM_FULL_AMMO; and MENU_FULL, the HUD's pickup message's, <see cref="GameWord"/>): the Steam Edition's (menu, weapons,
-	/// hud) and Re-Mars-tered's one.
+	/// hud, and scripts for the locker's title, TOOLTIP_LOCKER: the title Guerrilla gives the cabinet away from a crate, 0x85AC37) and Re-Mars-tered's one.
 	/// </summary>
-	static readonly string[] TextFiles = { "menu_us", "weapons_us", "hud_us", "locatexts_en_us" };
+	static readonly string[] TextFiles = { "menu_us", "weapons_us", "hud_us", "scripts_us", "locatexts_en_us" };
 
 	/// <summary>What it reads of Guerrilla's files: the texts, each inventory item's name as shown, and each zone's district's morale at the start.</summary>
 	sealed class Readings
@@ -338,15 +339,16 @@ public sealed class WeaponCabinet : GameObjectSystem<WeaponCabinet>
 		// Opened again before the last one's blur had gone: still paused
 		if ( _unpause ) _unpause = false;
 		else Pause( true );
-		_ = GuerrillaSounds.Play( "HUD_SAFE_CABINET_OPEN", null );
+		// No sound of its own: HUD_SAFE_CABINET_OPEN is the locker's, played as Mason uses it (LockerOpener)
 	}
 
 	/// <summary>
 	/// Closes it (hud_ui_weapon_cabinet_exit, 0x85AFA0): each weapon carried gets its rounds (<see cref="RoundsAfter"/>), the magazine full first
 	/// and the rest besides, with one sound: the pickup_snd_2 (items_3d's Touch_Sound_2) of the weapon in his hands, else of the first he carries
 	/// that uses ammunition (0x85AFF8-0x85B10C). Then the weapon select shows for 3 s with the new rounds (ovl_inventory_open(-1, 3.0), 0x85B1A0),
-	/// at a crate as at a locker; that is all the HUD shows at a crate. At a locker Guerrilla also says FULL AMMO (ui_add_secondary_message,
-	/// 0x85B1FD), which isn't here yet; nor are the tips it adds (Ammo_Boxes, Locker_Ammo).
+	/// at a crate as at a locker; that is all the HUD shows at a crate. At a locker Guerrilla also says FULL AMMO on the minor message line
+	/// (ui_add_secondary_message(HM_FULL_AMMO, -1: 3 s), 0x85B1DF-0x85B1FD; <see cref="GuerrillaHud.Secondary"/>). Not here yet: the tips it adds
+	/// (Ammo_Boxes at a crate, Locker_Ammo at a locker).
 	/// </summary>
 	void Close( bool done )
 	{
@@ -364,13 +366,13 @@ public sealed class WeaponCabinet : GameObjectSystem<WeaponCabinet>
 			if ( held is not null && Now?.Restocked.GetValueOrDefault( held.Data.Values.Text( "item_3d" )?.Trim() ?? "" ) is { Length: > 0 } sound )
 				_ = GuerrillaSounds.Play( sound, null );
 			_player.GetComponent<WeaponHud>()?.ShowSelect( 3 );
-			Log.Info( _crate ? "weapon cabinet: the ammo crate's rounds given" : $"weapon cabinet: {Word( "HM_FULL_AMMO" )}" );
+			if ( !_crate ) Scene.GetSystem<GuerrillaHud>()?.Secondary( Word( "HM_FULL_AMMO" ) );
 		}
 		Open = false;
 		_warning = false;
 		// The game goes on once the blur has gone (ui_handle_screen_blur unpauses then)
 		_unpause = true;
-		_ = GuerrillaSounds.Play( "HUD_SAFE_CABINET_CLOSE", null );
+		// No sound of its own either: game_audio.xtbl's Weapon_cabinet_close (HUD_SAFE_CABINET_CLOSE) is read in (0x7BCB78) but nothing plays it
 	}
 
 	/// <summary>

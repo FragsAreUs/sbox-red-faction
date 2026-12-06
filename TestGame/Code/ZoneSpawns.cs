@@ -11,8 +11,11 @@ public sealed class ZoneSpawns : GameObjectSystem<ZoneSpawns>
 {
 	const float M = 39.37f;
 
-	/// <summary>An object of a zone's: its kind, place and properties (texts as they are, the rest as hexadecimal).</summary>
-	public sealed record Thing( string Kind, Transform Place, Dictionary<string, string> Properties )
+	/// <summary>
+	/// An object of a zone's: its kind, place and properties (texts as they are, the rest as hexadecimal); its handle and its parent's (0xFFFFFFFF for
+	/// none), as the listing's line has them.
+	/// </summary>
+	public sealed record Thing( string Kind, Transform Place, Dictionary<string, string> Properties, uint Handle = uint.MaxValue, uint Parent = uint.MaxValue )
 	{
 		public string Text( string name ) => Properties.GetValueOrDefault( name );
 		/// <summary>A property of four bytes as a number; a byte as 0 or 1.</summary>
@@ -65,12 +68,14 @@ public sealed class ZoneSpawns : GameObjectSystem<ZoneSpawns>
 		var mount = await Sandbox.Mounting.Directory.Mount( Edition.Ident );
 		if ( mount?.GetByPath( $"mount://{Edition.Ident}/zones/{zone}.objects" ) is not { } loader || await loader.GetOrCreate() is not string text ) return things;
 		string kind = null;
+		uint handle = uint.MaxValue, parent = uint.MaxValue;
 		Dictionary<string, string> properties = null;
 		void Done()
 		{
 			if ( kind is null ) return;
-			things.Add( new Thing( kind, PlaceOf( properties.GetValueOrDefault( "op" ) ), properties ) );
+			things.Add( new Thing( kind, PlaceOf( properties.GetValueOrDefault( "op" ) ), properties, handle, parent ) );
 		}
+		static uint Hex( string[] words, int n ) => words.Length > n && uint.TryParse( words[n], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint value ) ? value : uint.MaxValue;
 		foreach ( var line in text.Split( '\n' ) )
 		{
 			if ( line.StartsWith( '\t' ) )
@@ -80,7 +85,11 @@ public sealed class ZoneSpawns : GameObjectSystem<ZoneSpawns>
 				continue;
 			}
 			Done();
-			kind = line.Split( ' ' )[0];
+			// The line: class, handle, parent, sibling, child, ... (ZoneObjects.Listing)
+			var words = line.Split( ' ' );
+			kind = words[0];
+			handle = Hex( words, 1 );
+			parent = Hex( words, 2 );
 			properties = new();
 		}
 		Done();

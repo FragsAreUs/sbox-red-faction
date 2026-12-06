@@ -46,8 +46,8 @@ public sealed partial class PlayerWeapons : Component
 	public bool Throwing => _throw is not null;
 	/// <summary>Whether he is ready to fire: he is for a while after a shot.</summary>
 	public bool Ready => _ready > 0;
-	/// <summary>Whether the hands are free for looking along the weapon.</summary>
-	public bool MayAim => Current is { Data.MayAim: true } && !Reloading && !Striking && !Equipping && !Throwing;
+	/// <summary>Whether the hands are free for looking along the weapon: not while it is put away.</summary>
+	public bool MayAim => !_away && Current is { Data.MayAim: true } && !Reloading && !Striking && !Equipping && !Throwing;
 	/// <summary>How much faster or slower the weapon makes him.</summary>
 	public float SpeedTimes => Current?.Data.SpeedTimes ?? 1;
 
@@ -347,7 +347,8 @@ public sealed partial class PlayerWeapons : Component
 	public bool Turn( float delta )
 	{
 		_bodyTurned = 0;
-		if ( Current is null ) return false;
+		// Put away, as at a locker or a crate, it turns him nowhere
+		if ( Current is null || _away ) return false;
 		bool blocked = _blocked && !_blockedWay.IsNearZeroLength;
 		if ( !blocked && (_ready <= 0 || _player.State != GuerrillaPlayer.States.Standard) )
 		{
@@ -479,7 +480,8 @@ public sealed partial class PlayerWeapons : Component
 	/// <summary>Puts the weapon in the hand, the other hand on the weapon and what that holds in it.</summary>
 	void Hold( Transform[] bones, int[] parents )
 	{
-		if ( Current is null || _tags is null ) return;
+		// Put away (player::hide_weapon), they stay hidden: placing them would show the one in his hands again
+		if ( Current is null || _tags is null || _away ) return;
 		var data = Current.Data;
 		float delta = Time.Delta;
 		var root = _player.WorldTransform;
