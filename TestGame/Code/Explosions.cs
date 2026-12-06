@@ -98,6 +98,7 @@ public sealed class Explosions : GameObjectSystem<Explosions>
 		CameraShakes.Near( Scene, kind.Shake, one.Place.Position, kind.ShakeTimes, kind.ShakeFalloff );
 		Decals.Blast( Scene, kind, one.Place, one.Material );
 		Salvage.Blast( Scene, kind.Name, one.Place.Position );
+		VoxelTerrain.Blast( Scene, one.Place.Position, kind.Radius );
 		if ( kind.Duration > -1 ) _cutters.Add( new Cutter { From = one } );
 		else
 		{

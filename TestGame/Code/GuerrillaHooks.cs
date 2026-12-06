@@ -2,7 +2,7 @@ namespace RfgMountTest;
 
 /// <summary>
 /// Connects the engine (Engine/Code) to Guerrilla's gameplay in every scene, before anything in it runs: the effects of what happens to
-/// buildings, the loose props its people push, and the walks the fly camera starts.
+/// buildings, the loose props its people push, the walks the fly camera starts, and our voxel terrain's ground in place of a zone's.
 /// </summary>
 public sealed class GuerrillaHooks : GameObjectSystem
 {
@@ -10,6 +10,8 @@ public sealed class GuerrillaHooks : GameObjectSystem
 	{
 		WorldBuilding.HitEffectsOf = x => x.GetSystem<HitEffects>();
 		WorldStreamer.LooseProp = PushedProp.Add;
+		WorldStreamer.GroundReplaced = VoxelTerrain.Replaces;
+		WorldStreamer.GroundLowered = VoxelTerrain.Lowered;
 		FlyCamera.PlayerHasCamera = x => x.GetAllComponents<GuerrillaPlayer>().FirstOrDefault() is { Flying: false };
 		FlyCamera.Keys = WalkStart.FlyKeys;
 		FlyCameraSystem.Begin = x => WalkStart.Walk();

@@ -36,6 +36,11 @@ public sealed class WorldStreamer : Component
 	/// </summary>
 	public static Func<GameObject, ZoneData.Thing, IWorldSurface> LooseProp { get; set; }
 
+	/// <summary>Ours (the test game's voxel terrain): whether something else draws a zone's ground and makes it solid, so the world doesn't.</summary>
+	public static Func<WorldStreamer, string, bool> GroundReplaced { get; set; }
+	/// <summary>Ours: the ground's height at a place in a zone once something else changed it, from the height its file has there.</summary>
+	public static Func<WorldStreamer, string, Vector3, float, float> GroundLowered { get; set; }
+
 	public int ZonesLoaded => _zones.Count( x => x.Value.Ready );
 	public int ThingsDrawn { get; private set; }
 	public int Growths => _zones.Values.Sum( x => x.Growth.Count( g => g is not null ) );
@@ -207,6 +212,7 @@ public sealed class WorldStreamer : Component
 	bool DrawGround( Zone zone, Vector3 at, Stopwatch watch )
 	{
 		float size = ZoneSize / 3;
+		bool replaced = GroundReplaced?.Invoke( this, zone.Name ) ?? false;
 		for ( int n = 0; n < 9; n++ )
 		{
 			// A ninth's column is along Guerrilla's x, which is s&box's -y
@@ -231,14 +237,15 @@ public sealed class WorldStreamer : Component
 					zone.GroundChanged = Time.Now;
 					if ( old is not null ) _ = DeleteLater( old );
 				} );
-			if ( zone.Bodies[n] is null && away < SolidWithin && zone.Detail[n]?.Physics is { } physics )
+			if ( zone.Ground[n] is not null ) zone.Ground[n].RenderingEnabled = !replaced;
+			if ( zone.Bodies[n] is null && away < SolidWithin && !replaced && zone.Detail[n]?.Physics is { } physics )
 				Make( $"{zone.Name} ground {n} collision", () =>
 				{
 					zone.Bodies[index] = NewBody( new Transform( zone.Data.Corner ) );
 					foreach ( var part in physics.Parts )
 						foreach ( var mesh in part.Meshes ) zone.Bodies[index].AddShape( mesh, global::Transform.Zero, false, false );
 				} );
-			else if ( zone.Bodies[n] is not null && away > SolidWithin * 1.4f )
+			else if ( zone.Bodies[n] is not null && (away > SolidWithin * 1.4f || replaced) )
 			{
 				zone.Bodies[n].Remove();
 				zone.Bodies[n] = null;
@@ -250,6 +257,8 @@ public sealed class WorldStreamer : Component
 				zone.Growth[n] = null;
 				zone.GrowthAsked[n] = false;
 			}
+			// What replaces the ground draws the grass on it too
+			if ( zone.Growth[n] is not null ) zone.Growth[n].RenderingEnabled = !replaced;
 			if ( watch.Elapsed.TotalMilliseconds > Budget ) return false;
 		}
 		return true;
@@ -768,6 +777,20 @@ public sealed class WorldStreamer : Component
 		if ( zone.Drawn.Remove( index, out var whole ) ) whole.Delete();
 	}
 
+	/// <summary>Ours (the test game's voxel terrain): a zone's rocks that are drawn, by their index in its things, with their models and places.</summary>
+	public List<(int Index, Model Model, Transform Place)> Rocks( string zone ) => _zones.TryGetValue( zone, out var its )
+		? its.Drawn.Where( x => its.Data.Things[x.Key].Rock && x.Value.IsValid() ).Select( x => (x.Key, x.Value.Model, x.Value.Transform) ).ToList()
+		: new();
+
+	/// <summary>Ours: a rock goes from the world while its zone is loaded, its drawing and its collision, for something else to move instead.</summary>
+	public void TakeRock( string zone, int index )
+	{
+		if ( !_zones.TryGetValue( zone, out var its ) ) return;
+		its.Gone.Add( index );
+		if ( its.Solid.Remove( index, out var body ) && body.IsValid() ) body.Remove();
+		if ( its.Drawn.Remove( index, out var drawn ) ) drawn.Delete();
+	}
+
 	/// <summary>A loose prop goes from the world while its zone is loaded.</summary>
 	public void Take( GameObject prop )
 	{
@@ -968,7 +991,7 @@ public sealed class WorldStreamer : Component
 	public float? HeightAt( Vector3 at )
 	{
 		foreach ( var zone in _zones.Values )
-			if ( zone.Ready && zone.Data.HeightAt( at ) is { } height ) return height;
+			if ( zone.Ready && zone.Data.HeightAt( at ) is { } height ) return GroundLowered?.Invoke( this, zone.Name, at, height ) ?? height;
 		return null;
 	}
 
