@@ -102,8 +102,8 @@ public sealed partial class GuerrillaMap : GameObjectSystem<GuerrillaMap>
 		else MinimapKeys();
 	}
 
-	/// <summary>Keeps the keys and the mouse from the player for the rest of the frame.</summary>
-	static void Hold()
+	/// <summary>Keeps the keys and the mouse from the player for the rest of the frame (the weapon cabinet's too).</summary>
+	public static void Hold()
 	{
 		Input.ClearActions();
 		Input.AnalogMove = default;

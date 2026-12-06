@@ -64,7 +64,9 @@ You need s&box and at least one of the games, installed through Steam.
    off the charges). F flies: then Shift is faster, Space and Ctrl go up and down, and 1 and 2 start in Parker and in Dust. In the console,
    `rfg_weapon <name>` takes a weapon (alone it lists them), `rfg_give` gives ammunition (`rfg_give <name>` a weapon, `rfg_give all` every one),
    `rfg_home` goes back to the start, `rfg_walk parker` or `rfg_walk dust` starts there, `rfg_sound <name>` plays a sound (the names are in `mount://rfg/sounds.txt`),
-   `rfg_effects` lists what runs near by, `rfg_fov` sets how wide the camera sees (45 to 85) and `rfg_edition rfgr` changes to Re-Mars-tered
+   `rfg_effects` lists what runs near by, `rfg_fov` sets how wide the camera sees (45 to 85),
+   `rfg_weapon_wheel_time` sets how many seconds the weapon wheel stays up after you change weapons (3 unless you change it, Guerrilla's is 1; it is saved)
+   and `rfg_edition rfgr` changes to Re-Mars-tered
    (`rfg` changes back).
    `rfg_vehicle <name>` puts a vehicle before you (without a name it lists them): E gets in and out, then the move keys drive, Space is the handbrake,
    C changes how far off the camera is and Shift is the horn.

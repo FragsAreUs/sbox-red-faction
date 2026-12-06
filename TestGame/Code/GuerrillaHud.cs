@@ -5,7 +5,7 @@ namespace RfgMountTest;
 /// (rfg_ui_hud_health), the weapon's reticle, ammunition and weapon select (<see cref="WeaponHud"/>), the minimap
 /// (<see cref="GuerrillaMap"/>); the world map instead of all of them while it is open. Places and sizes are Guerrilla's documents',
 /// laid out for a screen 1280 x 720: a layout unit is a 720th of the screen's height; what Guerrilla anchored at the right keeps its
-/// distance from the right edge on wider screens.
+/// distance from the right edge on wider screens, and what sits in the middle (reticle, ammunition, health meter) from the middle.
 /// </summary>
 public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 {
@@ -29,6 +29,13 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 	public static Vector2 At( Vector2 layout, bool right = false ) => right ? new Vector2( Screen.Width - (LayoutWidth - layout.x) * Unit, layout.y * Unit ) : layout * Unit;
 
 	/// <summary>
+	/// A point of the layout that keeps its distance from the screen's middle: the reticle and what is placed from it, and the health
+	/// meter. Vint fits the 1280 x 720 document in the window and centres it, so these sit on the true middle at any shape, where the
+	/// shots go (anchored at the left they'd be off by half the difference from 16:9).
+	/// </summary>
+	public static Vector2 AtMiddle( Vector2 layout ) => new( Screen.Width / 2 + (layout.x - LayoutWidth / 2) * Unit, layout.y * Unit );
+
+	/// <summary>
 	/// The player walking or driving, or null while the camera flies. A driver's player component is off while he drives
 	/// (<see cref="VehicleDriver"/>), so he is found through his driving then.
 	/// </summary>
@@ -43,8 +50,15 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 	/// <summary>Whether the player drives: Guerrilla shows no reticle or ammunition then.</summary>
 	static bool Drives( GuerrillaPlayer player ) => player.GetComponent<VehicleDriver>() is { Drives: true };
 
+	public override void Dispose()
+	{
+		if ( LooseWeapons.Picked == _picked ) LooseWeapons.Picked = null;
+		base.Dispose();
+	}
+
 	void Draw()
 	{
+		LooseWeapons.Picked = _picked ??= Picked;
 		if ( Scene.IsEditor || Edition.Ident is not ("rfg" or "rfgr") || !Scene.Camera.IsValid() ) return;
 		var player = Player( Scene );
 		if ( !player.IsValid() ) return;
@@ -57,8 +71,16 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 				map.DrawFullMap( ref painter, player );
 				return;
 			}
+			// Guerrilla hides its HUD while the weapon cabinet is open (hud_ui_unload_items)
+			if ( Scene.GetSystem<WeaponCabinet>() is { Open: true } cabinet )
+			{
+				cabinet.Draw( ref painter );
+				return;
+			}
 			DrawHealth( ref painter, player );
 			if ( !Drives( player ) && player.GetComponent<WeaponHud>() is { } weapon ) weapon.Draw( ref painter );
+			if ( !Drives( player ) ) DrawUse( ref painter, player );
+			DrawPickup( ref painter );
 			map?.DrawMinimap( ref painter, player );
 		}
 		finally
@@ -94,7 +116,7 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 		if ( shown >= 1 || shown <= 0 && vehicle is null ) return;
 		bool blink = shown <= (vehicle is null ? 0.6f : 0.3f);
 		float alpha = blink ? 0.5f + 0.5f * MathF.Cos( RealTime.Now * MathF.Tau * 2 ) : 1;
-		var bar = new Rect( At( MeterAt ), MeterSize * unit );
+		var bar = new Rect( AtMiddle( MeterAt ), MeterSize * unit );
 		Fill( ref painter, bar, Color.Black.WithAlpha( 0.33f * alpha ) );
 		var filled = bar with { Width = bar.Width * shown.Clamp( 0, 1 ) };
 		if ( vehicle is not null ) Fill( ref painter, filled, new Color( 1, 0.74f, 0.26f, alpha ) );
@@ -143,6 +165,147 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 			if ( across || down ) painter.Transform = Matrix.CreateScale( new Vector3( across ? -1 : 1, down ? -1 : 1, 1 ), new Vector3( box.Center.x, box.Center.y, 0 ) );
 			painter.Texture( texture, box, tint );
 		}
+	}
+
+	// ---- Guerrilla's documents' elements as Vint draws them, for its full screens (the weapon cabinet) and the prompts ----
+
+	/// <summary>Screen pixels a layout unit for a whole document: Vint fits its 1280 x 720 in the window and centres it.</summary>
+	public static float FitUnit => MathF.Min( Screen.Width / LayoutWidth, Screen.Height / LayoutHeight );
+
+	/// <summary>A point of a whole document on the screen (see <see cref="FitUnit"/>).</summary>
+	public static Vector2 Fit( Vector2 layout ) => Screen.Size / 2 + (layout - new Vector2( LayoutWidth, LayoutHeight ) / 2) * FitUnit;
+
+	/// <summary>One of the interface's pictures by its name in bitmap_sheets.xtbl; null while it loads, and for none.</summary>
+	public static Texture Picture( string name ) => string.IsNullOrEmpty( name ) || name == "none" ? null : HudPictures.Get( $"pictures/{name.ToLowerInvariant()}" );
+
+	/// <summary>An angle in -π to π.</summary>
+	static float Wrapped( float angle ) => angle - MathF.Tau * MathF.Floor( angle / MathF.Tau + 0.5f );
+
+	/// <summary>
+	/// A document's bitmap, all in layout units (<see cref="Fit"/>): its picture's top left at its anchor moved by its offset (in the picture's pixels;
+	/// auto_offset "c" is minus half its size), scaled and turned about the anchor (radians, clockwise). Scaled by -1 across and down is a half turn, and
+	/// a mirror turned half way round the other mirror; a mirror turned any other way isn't in the documents drawn. ui_hud_base_square, one white
+	/// pixel, is a filled box.
+	/// </summary>
+	public static void Bitmap( ref Painter painter, string picture, Vector2 anchor, Vector2 size, Vector2 scale, float turn, Vector2 offset, Color tint ) =>
+		BitmapAt( ref painter, picture, Fit( anchor ), FitUnit, size, scale, turn, offset, tint );
+
+	/// <summary>A document's bitmap as <see cref="Bitmap"/> draws it, its anchor given on the screen and so many screen pixels a unit (the HUD's documents at its edges).</summary>
+	public static void BitmapAt( ref Painter painter, string picture, Vector2 at, float unit, Vector2 size, Vector2 scale, float turn, Vector2 offset, Color tint )
+	{
+		bool square = picture == "ui_hud_base_square";
+		var texture = square ? null : Picture( picture );
+		if ( !square && texture is null ) return;
+		if ( scale.x < 0 && scale.y < 0 )
+		{
+			scale = -scale;
+			turn += MathF.PI;
+		}
+		else if ( (scale.x < 0 || scale.y < 0) && MathF.Abs( MathF.Abs( Wrapped( turn ) ) - MathF.PI ) < 0.01f )
+		{
+			scale = -scale;
+			turn = 0;
+		}
+		bool mirrored = scale.x < 0 || scale.y < 0;
+		Vector2 a = offset * scale, b = (offset + size) * scale;
+		var box = new Rect( at + new Vector2( MathF.Min( a.x, b.x ), MathF.Min( a.y, b.y ) ) * unit, new Vector2( MathF.Abs( b.x - a.x ), MathF.Abs( b.y - a.y ) ) * unit );
+		using ( painter.Scope() )
+		{
+			if ( mirrored ) painter.Transform = Matrix.CreateScale( new Vector3( scale.x < 0 ? -1 : 1, scale.y < 0 ? -1 : 1, 1 ), new Vector3( box.Center.x, box.Center.y, 0 ) );
+			else if ( MathF.Abs( Wrapped( turn ) ) > 0.0001f ) painter.Transform = Matrix.CreateRotationZ( turn.RadianToDegree(), new Vector3( at.x, at.y, 0 ) );
+			if ( square )
+			{
+				painter.Fill = tint;
+				painter.Rect( box, default );
+			}
+			else painter.Texture( texture, box, tint );
+		}
+	}
+
+	/// <summary>A document's text at its anchor (<see cref="Fit"/>): its top left (auto_offset "nw"), or given an align, the middle of its height at its left, middle or right (-1, 0, 1).</summary>
+	public static void Words( ref Painter painter, string font, string text, Vector2 anchor, Vector2 scale, Color tint, float? align = null )
+	{
+		if ( string.IsNullOrEmpty( text ) || GuerrillaFont.Get( font ) is not { } guerrilla ) return;
+		if ( align is { } side ) guerrilla.Draw( ref painter, text, Fit( anchor ), side, scale * FitUnit, tint );
+		else guerrilla.Draw( ref painter, text, Fit( anchor ), scale * FitUnit, tint );
+	}
+
+	/// <summary>
+	/// Guerrilla's use prompt (rfg_ui_messages' message_use, use_info) at an ammo crate he can open or a weapon lying about he can pick up, a propane
+	/// tank most of all: player_process_usable_items (RM 0xADDF30) gives both use icon 1, the default (0xADE3A3, 0xADE427), whose picture is
+	/// ui_hud_hand_icon. The hand at 0.8 in its orange, the use key's picture (E, key_24 on ui_bms_pc_buttons) and the dust behind them. A weapon that
+	/// would need a slot when none is free gets icon 0 instead, the swap prompt; none such lies about: the campaign's are propane tanks, and singularity
+	/// caches, which touching gives. Nothing while he carries a tank: Guerrilla clears what he may use while the weapon in his hands is non-inventory
+	/// (player_process_object_interaction, 0xADE584); nor while the pickup message shows at alpha 0.1 or more (hud_ui_process_use_action_info,
+	/// 0x8E94BF-0x8E952C). It shows and goes at once in Guerrilla too: the document has no use_anim, and use_anim_out fades the group after the
+	/// script has hidden it.
+	/// </summary>
+	void DrawUse( ref Painter painter, GuerrillaPlayer player )
+	{
+		if ( player.GetComponent<PlayerWeapons>() is { Carrying: true } || PickupAlpha >= 0.1f ) return;
+		bool crate = player.GetComponent<CrateOpener>() is { Uses: true } opener && opener.Usable() is not null;
+		if ( !crate && player.GetComponent<WeaponPicker>() is not { Uses: true } ) return;
+		var use = new Vector2( 658, 441.334f );
+		Bitmap( ref painter, "ui_hud_dust1", use + new Vector2( -92, -10.5f ), new( 195, 120 ), new( 0.8f ), -0.401425f, default, Color.White );
+		Bitmap( ref painter, "key_24", use + new Vector2( -38, 9.5f ), new( 32, 32 ), Vector2.One, 0, new( -16, -16 ), Color.White );
+		Bitmap( ref painter, "ui_hud_hand_icon", use + new Vector2( 2, -3.5f ), new( 40, 53 ), new( 0.8f ), 0, new( -20, -26.5f ), new Color( 0.96f, 0.65f, 0.20f ) );
+	}
+
+	// ---- Guerrilla's pickup message (rfg_ui_messages' message_ammo) ----
+
+	/// <summary>The message shown: the weapon's icon, the rounds given (-1: FULL), and since when.</summary>
+	(string Icon, int Rounds, float At)? _pickup;
+	Action<LooseWeapons.Loose, int> _picked;
+
+	/// <summary>ammo_anim's fade of the whole message (ammo_alpha_twn_3): from 2.66665 s, over 0.166665 s.</summary>
+	const float PickupFades = 2.66665f, PickupFade = 0.166665f;
+
+	/// <summary>
+	/// What Guerrilla's touch hands hud_ui_add_item_pickup_message (RM 0x895700): the weapon's icon_name and the rounds. A new one takes the old one's
+	/// place and starts again: a touch gives one, AmmoData's item 1, updated (hud_ui_process_item_pickup_info, 0x8951B0).
+	/// </summary>
+	void Picked( LooseWeapons.Loose loose, int rounds ) => _pickup = (loose.Weapon.Icon ?? "", rounds, RealTime.Now);
+
+	/// <summary>The message's alpha now, 0 without one.</summary>
+	float PickupAlpha => _pickup is { } p ? 1 - ((RealTime.Now - p.At - PickupFades) / PickupFade).Clamp( 0, 1 ) : 0;
+
+	/// <summary>
+	/// Guerrilla's pickup message (message_ammo, filled by rfg_ui_messages.lua's ammo_info, played by ammo_anim), its group at 639.5 490.499 scaled
+	/// 0.8: the dust (message_ammobg3, depth 10), the plate turned 2.37365 and the weapon's icon at 0.8 on it (message_ammo_icon_group at -43.5 -0.5),
+	/// and the text (message_ammo_text, 1.2 in its orange): "+ %i" of the rounds in font_numbers, or MENU_FULL ("FULL") in font_body for -1, and
+	/// none for the gutter, nor dust then (0x8957A4-0x895839). ammo_anim: the plate and icon grow from 0.2 as they come in over 0.266664 s; then the
+	/// dust grows from 0.4 and moves up from -70.5 -32.5 as it comes in over 0.166665 s; then the text rises from 0.5 19.5 as it comes in over
+	/// 0.166665 s; all of it fades from 2.66665 s.
+	/// </summary>
+	void DrawPickup( ref Painter painter )
+	{
+		if ( _pickup is not { } p ) return;
+		float t = RealTime.Now - p.At;
+		if ( t > PickupFades + PickupFade )
+		{
+			_pickup = null;
+			return;
+		}
+		float alpha = PickupAlpha;
+		const float scale = 0.8f;
+		static Vector2 In( Vector2 local ) => new Vector2( 639.5f, 490.499f ) + local * scale;
+		static float Part( float t, float start, float length ) => ((t - start) / length).Clamp( 0, 1 );
+		string text = p.Icon == "ui_hud_weapon_icon_gutter" ? "" : p.Rounds == -1 ? WeaponCabinet.GameWord( "MENU_FULL" ) : $"+ {p.Rounds}";
+
+		// Each part is at alpha 0 until its tweens start (ammobg3_alpha_twn_1, ammo_text_alpha_twn_1)
+		float dust = Part( t, 0.266664f, 0.166665f );
+		if ( text.Length > 0 && t >= 0.266664f )
+			Bitmap( ref painter, "ui_hud_dust1", In( Vector2.Lerp( new( -70.5f, -32.5f ), new( -79.5f, -67.5f ), dust ) ), new( 195, 120 ), new Vector2( scale * MathX.Lerp( 0.4f, 1, dust ) ),
+				0.261799f, default, Color.White.WithAlpha( alpha * dust ) );
+		float grow = Part( t, 0, 0.266664f ), size = MathX.Lerp( 0.2f, 1, grow );
+		var icons = new Vector2( -43.5f, -0.5f );
+		var white = Color.White.WithAlpha( alpha * grow );
+		Bitmap( ref painter, "ui_hud_weapon_plate", In( icons ), new( 106, 121 ), new Vector2( scale * size ), 2.37365f, new( -53, -60.5f ), white );
+		Bitmap( ref painter, p.Icon, In( icons + new Vector2( -1, 0 ) * size ), new( 78, 78 ), new Vector2( scale * size * 0.8f ), 0, new( -39, -39 ), white );
+		if ( text.Length == 0 || t < 0.433329f ) return;
+		float rise = Part( t, 0.433329f, 0.166665f );
+		Words( ref painter, p.Rounds == -1 ? "font_body" : "font_numbers", text, In( Vector2.Lerp( new( 0.5f, 19.5f ), new( 1.5f, -10.5f ), rise ) ), new Vector2( scale * 1.2f ),
+			new Color( 0.980392f, 0.690196f, 0.0196078f, alpha * rise ) );
 	}
 
 	/// <summary>Guerrilla's text in one of its fonts by a point of it (align -1 left, 0 middle, 1 right), its letters scaled across and down; with a shadow behind it if given (its offset, in layout units).</summary>
