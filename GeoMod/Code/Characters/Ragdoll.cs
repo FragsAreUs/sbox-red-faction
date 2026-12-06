@@ -12,7 +12,12 @@ public static class Ragdoll
 	/// <summary>One of the parts: from one bone to another, joined to its parent.</summary>
 	/// <param name="Radius">In metres.</param>
 	/// <param name="Mass">In kilograms.</param>
-	/// <param name="Friction">The joint's max_friction_torque.</param>
+	/// <param name="Friction">
+	/// The joint's max_friction_torque, in newton metres: Havok's most torque the joint's friction resists with, a fraction of what the part's weight
+	/// turns it by. It isn't given to s&amp;box: its joints' friction is no torque but a much stronger brake (a friction of 0.25 stops a 1 kg body
+	/// within a second, s&amp;box's JointTests), and with these numbers the limbs held where they were and the ragdoll stayed stiff. Ours: no
+	/// friction at all, given as 0, since a ball joint given none brakes with its component's 0.5 (seen on a dead body's joints in the editor).
+	/// </param>
 	/// <param name="Low">The cone's least, or a hinge's least bend, in degrees.</param>
 	/// <param name="High">The most.</param>
 	/// <param name="Twist">The axis it twists about, in the base pose (right, up, forward); zero for along the part.</param>
@@ -71,7 +76,9 @@ public static class Ragdoll
 			if ( a.Distance( b ) < radius ) body.AddSphere( new Sphere( Vector3.Zero, radius ), null );
 			else body.AddCapsule( new Capsule( Vector3.Zero, b - a, radius ), null );
 		}
-		// Each joint where its part begins, its twist about its frame's x (create_ragdoll_contraint 0x82DB10; the notes' "ragdoll.md" has its table)
+		// Each joint where its part begins (create_ragdoll_contraint 0x82DB10; the notes' "ragdoll.md" has its table). s&box's joints are Box3D's,
+		// whose axes are its frames' z: a ball joint's cone is about the parent frame's z and its twist about the child frame's z (spherical_joint.c),
+		// a hinge turns about its frame's z (revolute_joint.c)
 		var forward = Units.Direction( Ahead );
 		for ( int p = 0; p < s_parts.Length; p++ )
 		{
@@ -84,25 +91,33 @@ public static class Ragdoll
 			if ( part.Hinge )
 			{
 				// About what is square to the part and the way it bends: Guerrilla's cross of its parent's and its own directions, knees across, elbows
-				// in the plane of the arm and the front
-				var axis = Vector3.Cross( toward, along );
+				// in the plane of the arm and the front. s&box's hinge turns about its frame's up (its JointTests: "an unrotated auto hinge should spin
+				// around up"), and a bend by a positive angle takes the part toward the way it bends, turning right-handed about this axis
+				var axis = Vector3.Cross( along, toward );
 				axis = axis.Length > 0.1f ? axis.Normal : right;
-				var turn = Rotation.LookAt( axis, MathF.Abs( axis.Dot( forward ) ) > 0.9f ? Vector3.Up : forward );
-				builder.AddHingeJoint( part.Parent, p, new Transform( its, turn ), new Transform( Vector3.Zero, turn ), false ).WithTwistLimit( part.Low, part.High ).WithFriction( part.Friction );
+				var turn = Frame( axis, along );
+				builder.AddHingeJoint( part.Parent, p, new Transform( its, turn ), new Transform( Vector3.Zero, turn ), false ).WithTwistLimit( part.Low, part.High ).WithFriction( 0 );
 				continue;
 			}
 			var twist = part.Twist == default ? along : Units.Direction( part.Twist ).Normal;
 			var up = MathF.Abs( twist.Dot( Vector3.Up ) ) > 0.9f ? forward : Vector3.Up;
-			var rest = Rotation.LookAt( twist, up );
+			var rest = Frame( twist, up );
 			// The cone is half as wide as its limits and its middle leans by their middle (Guerrilla turns twist A about the plane axis by it)
 			var middle = rest;
 			float lean = MathF.Abs( part.Low + part.High ) / 2;
 			var side = toward - twist * twist.Dot( toward );
-			if ( lean > 0 && side.Length > 0.01f ) middle = Rotation.LookAt( Lean( twist, twist, side.Normal, lean ), Lean( up, twist, side.Normal, lean ) );
+			if ( lean > 0 && side.Length > 0.01f ) middle = Frame( Lean( twist, twist, side.Normal, lean ), Lean( up, twist, side.Normal, lean ) );
 			builder.AddBallJoint( part.Parent, p, new Transform( its, middle ), new Transform( Vector3.Zero, rest ), false )
-				.WithSwingLimit( (part.High - part.Low) / 2 ).WithTwistLimit( part.TwistLow, part.TwistHigh ).WithFriction( part.Friction );
+				.WithSwingLimit( (part.High - part.Low) / 2 ).WithTwistLimit( part.TwistLow, part.TwistHigh ).WithFriction( 0 );
 		}
 		return true;
+	}
+
+	/// <summary>A joint's frame whose z is the axis, and whose x is as near the other direction as is square to it.</summary>
+	static Rotation Frame( Vector3 axis, Vector3 other )
+	{
+		var square = other - axis * other.Dot( axis );
+		return Rotation.LookAt( square.Length > 0.01f ? square.Normal : axis.Cross( Vector3.Up ).Normal, axis );
 	}
 
 	/// <summary>Turns a direction in the plane of a and b, from a toward b, by so many degrees.</summary>

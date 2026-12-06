@@ -16,6 +16,11 @@ public static class BodyDamage
 	{
 		if ( WorldThing.Of( hit.Object ) is not { } thing ) return false;
 		if ( hit.Weapon.HasProjectile || hit.Weapon.IsThrown ) return true;
+		// Ours: a body already limp, dead or knocked down, is moved by every shot that strikes it, by the weapon's Ragdoll_Force_Shoot as the shot
+		// that kills does (Person.Die), so the rest of a shotgun's pellets and shots into a body push it too. Guerrilla pushes a ragdoll at a point
+		// (havok_ragdoll_apply_point_impulse 0x81D480); which hits call it isn't checked
+		if ( thing.GetComponentInChildren<BodyRagdoll>() is { Limp: true } ragdoll && hit.Weapon.Values.Number( "ragdoll_force_shoot" ) is > 0 and var shove )
+			ragdoll.Nudge( hit.Place, hit.Way * shove );
 		thing.Take( new Hurt( ShotDamage( hit, thing.Kind == ThingKind.Player ), DamagedBy.Bullet, null, hit.Place, hit.Way, hit.Weapon ) );
 		return true;
 	}
@@ -87,7 +92,7 @@ public static class BodyDamage
 				// (human_combat_process_explosion_hit 0xADC480, human_combat_apply_explosion_ragdoll_impulse 0xAD4440)
 				var spin = Vector3.Cross( Vector3.Up, way ) * speed;
 				if ( spin.Length > 2 * MathF.PI ) spin = spin.Normal * 4 * MathF.PI;
-				ragdoll.Throw( thrown * speed, spin );
+				ragdoll.Blast( at, thrown, speed, spin );
 			}
 		}
 	}

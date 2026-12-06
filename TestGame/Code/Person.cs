@@ -79,11 +79,17 @@ public sealed class Person : Component
 	/// <summary>Its weapon in its hand.</summary>
 	void Hold( Transform[] bones, int[] parents )
 	{
+		var root = WorldTransform;
+		Hold( x => root.ToWorld( bones[x] ) );
+	}
+
+	/// <summary>Its weapon in its hand, from where each bone is in the world.</summary>
+	void Hold( Func<int, Transform> bones )
+	{
 		if ( _held is null || _tags is null ) return;
 		string holds = _held.Data.InLeftHand ? "l-hand" : "r-hand", other = _held.Data.InLeftHand ? "r-hand" : "l-hand";
 		if ( !_tags.Find( holds, out int bone, out var place ) || !_tags.Find( other, out int otherBone, out var otherPlace ) ) return;
-		var root = WorldTransform;
-		_held.Place( root.ToWorld( bones[bone].ToWorld( place ) ), root.ToWorld( bones[otherBone].ToWorld( otherPlace ) ), Time.Delta );
+		_held.Place( bones( bone ).ToWorld( place ), bones( otherBone ).ToWorld( otherPlace ), Time.Delta );
 	}
 
 	static readonly string[] s_states = { "stand" };
@@ -96,6 +102,12 @@ public sealed class Person : Component
 
 	protected override void OnUpdate()
 	{
+		// Limp, its animations are off: the weapon stays in the hand the ragdoll moves
+		if ( GetComponent<BodyRagdoll>() is { Limp: true } && _body.IsValid() && _body.SceneModel is { } model )
+		{
+			Hold( x => model.GetBoneWorldTransform( x ) );
+			return;
+		}
 		if ( _mixed?.Mixer is not { } mixer || !_mixed.Enabled ) return;
 		if ( !_loaded ) _loaded = mixer.Load( s_states, s_actions );
 		mixer.Play( "stand", 0.4f );
