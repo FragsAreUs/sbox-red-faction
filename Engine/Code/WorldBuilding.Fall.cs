@@ -106,7 +106,7 @@ public sealed partial class WorldBuilding
 		if ( share < PressesWith || chunk.Velocity.Length > PressesUnder * M ) return;
 		foreach ( var ((piece, shape), place) in rests.OrderBy( _ => Game.Random.Float() ).Take( MostHits ) )
 		{
-			if ( !shape.IsValid() || !_held.TryGetValue( shape, out var held ) || chunk.Age < 1 && held.Building == this || held.Building.Structure.PartOf( held.Piece ) != 0 ) continue;
+			if ( !shape.IsValid() || !_held.TryGetValue( shape, out var held ) || chunk.Age < 1 && held.Building == this || held.Building.Sturdy || held.Building.Structure.PartOf( held.Piece ) != 0 ) continue;
 			float damage = share * 9.81f * PressesAs;
 			held.Building.Strike( null, held.Piece, place, Vector3.Up, damage );
 			Strike( chunk, piece, place, Vector3.Up, damage );
@@ -170,7 +170,7 @@ public sealed partial class WorldBuilding
 			float energy = (a * ma + b * mb) / 2;
 			var normal = touch.Normal.Length > 0.1f ? touch.Normal.Normal : Vector3.Up;
 			if ( touch.First ) Sound( world, chunk, touch.Piece, touch.Place, other, touch.Other, body, va, vb, moves, normal );
-			if ( a + b < 1 || energy < 200 ) continue;
+			if ( a + b < 1 || energy < 200 || struckOwn && Sturdy ) continue;
 			// What only rubs along the other, or comes apart from its own building, doesn't break it
 			float against = (va - vb).Dot( normal ), apart = (va - vb).LengthSquared;
 			if ( struckOwn && MathF.Abs( against ) < OwnFrom ) continue;
@@ -183,7 +183,7 @@ public sealed partial class WorldBuilding
 			var blow = new Blow( touch.Piece, other?.Building, other?.Piece ?? 0, loose?.Part ?? 0, against * against );
 			chunk.Blows.Add( blow );
 			loose?.Blows.Add( new Blow( other.Value.Piece, this, touch.Piece, chunk.Part, against * against ) );
-			if ( other is not { } struck )
+			if ( other is not { } struck || struck.Building.Sturdy )
 			{
 				Strike( chunk, touch.Piece, touch.Place, normal, energy );
 				continue;
@@ -280,7 +280,7 @@ public sealed partial class WorldBuilding
 	/// <returns>The mass of what came off with it, in kilograms; 0 if it holds.</returns>
 	public float Struck( int piece, Vector3 place, float energy, Vector3 way )
 	{
-		if ( Structure.PartOf( piece ) != 0 ) return 0;
+		if ( Sturdy || Structure.PartOf( piece ) != 0 ) return 0;
 		Strike( null, piece, place, way, energy, way );
 		Settle();
 		int part = Structure.PartOf( piece );
@@ -468,7 +468,7 @@ public sealed partial class WorldBuilding
 	/// <summary>What lies on each piece, in kilograms.</summary>
 	float[] LiesOnIt()
 	{
-		if ( Lying is null ) return null;
+		if ( Lying is null || Sturdy ) return null;
 		var around = Box;
 		around.Maxs.z += 0.25f * M;
 		float[] weighs = null;

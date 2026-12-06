@@ -10,6 +10,7 @@ public sealed class GuerrillaHooks : GameObjectSystem
 	{
 		WorldBuilding.HitEffectsOf = x => x.GetSystem<HitEffects>();
 		WorldStreamer.LooseProp = PushedProp.Add;
+		WorldStreamer.RockPieces = FracturedRocks.Pieces;
 		FlyCamera.PlayerHasCamera = x => x.GetAllComponents<GuerrillaPlayer>().FirstOrDefault() is { Flying: false };
 		FlyCamera.Keys = WalkStart.FlyKeys;
 		FlyCameraSystem.Begin = x => WalkStart.Walk();

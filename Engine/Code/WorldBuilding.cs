@@ -110,6 +110,15 @@ public sealed partial class WorldBuilding
 	public ZoneData.Thing Thing { get; init; }
 	/// <summary>Called when it no longer is drawn whole.</summary>
 	public Action Breaks { get; init; }
+	/// <summary>What its groups and pieces are drawn with by their names ("piece_0_3"), for one that isn't the mount's: a rock cut up by game code.</summary>
+	public Func<string, Model> Models { get; init; }
+	/// <summary>
+	/// What stands of it isn't broken by loose parts, its own or another's, which hit it as they would the ground, nor by vehicles, nor weighed
+	/// on by what lies on it: a rock cut up by game code, which only explosions break. Its pieces are many tonnes, and rocks lie in each
+	/// other and in buildings, so one piece that came loose would knock the rocks round it apart, and those the next (what lies on a piece is
+	/// found by boxes, and a rock's pieces' boxes overlap). Guerrilla's rocks don't break at all.
+	/// </summary>
+	public bool Sturdy { get; init; }
 
 	readonly Dictionary<PhysicsShape, Held> _held;
 	readonly string _path;
@@ -276,7 +285,7 @@ public sealed partial class WorldBuilding
 
 	Model Load( string part )
 	{
-		if ( Model.Load( $"{_path}/{part}.vmdl" ) is not { IsError: false } model ) return null;
+		if ( (Models is null ? Model.Load( $"{_path}/{part}.vmdl" ) : Models( part )) is not { IsError: false } model ) return null;
 		if ( !_removed && !_ahead.ContainsKey( model ) )
 		{
 			var ahead = new SceneObject( Scene.SceneWorld, model, new Transform( Vector3.Down * OutOfSight ) );

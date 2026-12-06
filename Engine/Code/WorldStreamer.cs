@@ -36,6 +36,12 @@ public sealed class WorldStreamer : Component
 	/// </summary>
 	public static Func<GameObject, ZoneData.Thing, IWorldSurface> LooseProp { get; set; }
 
+	/// <summary>
+	/// A rock that breaks as buildings do, which the game cuts into pieces itself (Guerrilla's never break): its pieces and what each is drawn with.
+	/// No task: the rock is solid as its model is. A task that gives nothing: the same, once it has.
+	/// </summary>
+	public static Func<ZoneData.Thing, Task<(PieceFile File, Func<string, Model> Models)?>> RockPieces { get; set; }
+
 	public int ZonesLoaded => _zones.Count( x => x.Value.Ready );
 	public int ThingsDrawn { get; private set; }
 	public int Growths => _zones.Values.Sum( x => x.Growth.Count( g => g is not null ) );
@@ -417,8 +423,13 @@ public sealed class WorldStreamer : Component
 		{
 			var thing = zone.Data.Things[n];
 			if ( zone.Solid.ContainsKey( n ) || zone.Reading.Contains( n ) || thing.Prop is { Loose: true } || zone.Freed.Contains( n ) || zone.Gone.Contains( n ) || thing.Place.Position.Distance( at ) > near ) continue;
+			if ( thing.Rock && !WholeBuildings && RockPieces?.Invoke( thing ) is { } pieces )
+			{
+				zone.Reading.Add( n );
+				_ = Solidify( zone, n, thing, pieces );
+			}
 			// Rocks, and buildings drawn whole, are solid as their model is
-			if ( thing.Rock || WholeBuildings )
+			else if ( thing.Rock || WholeBuildings )
 			{
 				if ( !_models.TryGetValue( PathOf( thing ), out var model ) || model?.Physics is null ) continue;
 				Make( thing.Name + " collision", () =>
@@ -524,14 +535,33 @@ public sealed class WorldStreamer : Component
 		if ( prop.IsValid() && file?.Pieces.FirstOrDefault() is { } piece ) prop.Surface = (piece.Material, piece.Shape);
 	}
 
-	async Task Solidify( Zone zone, int index, ZoneData.Thing thing )
+	/// <param name="rock">A rock's pieces, from <see cref="RockPieces"/>.</param>
+	async Task Solidify( Zone zone, int index, ZoneData.Thing thing, Task<(PieceFile File, Func<string, Model> Models)?> rock = null )
 	{
-		var loader = _mount.GetByPath( $"mount://{Edition.Ident}/buildings/{thing.Name}.vmdl/object_{thing.Uid}.pieces" );
 		PieceFile file = null;
-		try { if ( loader is not null ) file = await GameTask.RunInThreadAsync( async () => await loader.GetOrCreate() is byte[] bytes ? new PieceFile( bytes ) : null ); }
+		Func<string, Model> models = null;
+		try
+		{
+			if ( thing.Rock ) (file, models) = await (rock ?? RockPieces?.Invoke( thing ) ?? Task.FromResult<(PieceFile, Func<string, Model>)?>( null )) ?? default;
+			else if ( _mount.GetByPath( $"mount://{Edition.Ident}/buildings/{thing.Name}.vmdl/object_{thing.Uid}.pieces" ) is { } loader )
+				file = await GameTask.RunInThreadAsync( async () => await loader.GetOrCreate() is byte[] bytes ? new PieceFile( bytes ) : null );
+		}
 		catch ( Exception e ) { Log.Warning( $"{thing.Name}: {e.Message}" ); }
 		await GameTask.MainThread();
 		if ( !this.IsValid() || !_zones.ContainsValue( zone ) ) return;
+		// A rock that isn't cut is solid as its model is, when that is there
+		if ( thing.Rock && file is null )
+		{
+			if ( _models.TryGetValue( PathOf( thing ), out var model ) && model?.Physics is not null )
+			{
+				var whole = NewBody( thing.Place );
+				foreach ( var part in model.Physics.Parts )
+					foreach ( var mesh in part.Meshes ) whole.AddShape( mesh, global::Transform.Zero, false, false );
+				zone.Solid[index] = whole;
+			}
+			zone.Reading.Remove( index );
+			return;
+		}
 		var slow = Slow.Time( "solidify" );
 		var body = NewBody( thing.Place );
 		if ( !_structures.TryGetValue( (zone.Name, index), out var structure ) ) structure = new Structure( file ?? PieceFile.None, box => OnGround( box.Transform( thing.Place ) ) );
@@ -541,6 +571,8 @@ public sealed class WorldStreamer : Component
 			Lying = LooseIn,
 			Kind = thing.Kind,
 			Thing = thing,
+			Models = models,
+			Sturdy = thing.Rock,
 			Breaks = () =>
 			{
 				_structures[(zone.Name, index)] = structure;
