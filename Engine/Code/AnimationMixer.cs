@@ -15,6 +15,8 @@ public sealed class AnimationMixer
 		/// <summary>How far through it is, 0 to 1; one that is played once stops at 1.</summary>
 		public float Phase;
 		public bool Once;
+		/// <summary>Whether it is played as much as Weigh gives it, without fading.</summary>
+		public bool Weighed;
 		public float Input;
 		public AnimationClip[] Clips;
 		/// <summary>How much of each of its clips.</summary>
@@ -93,7 +95,7 @@ public sealed class AnimationMixer
 		}
 	}
 	/// <summary>How far the state is faded in.</summary>
-	public float StateShare => _now is null ? 0 : Eased( _now.Share );
+	public float StateShare => _now is null ? 0 : ShareOf( _now );
 	/// <summary>How long until the state is the only one.</summary>
 	public float FadeLeft => _now is null ? 0 : (1 - _now.Share) * _fade;
 	/// <summary>How far a state's clips move the whole character forward: below 0, it goes backwards.</summary>
@@ -127,7 +129,8 @@ public sealed class AnimationMixer
 	/// <param name="once">Whether it is played once, from its start, and then holds.</param>
 	public void Play( string id, float seconds, float input = 0, bool once = false )
 	{
-		if ( _set.State( id ) is not { } entry || _now?.Entry == entry || entry.Blend.Parts.Count == 0 || !_set.Ready( entry ) ) return;
+		if ( _set.State( id ) is not { } entry || _now?.Entry == entry && !_now.Weighed || entry.Blend.Parts.Count == 0 || !_set.Ready( entry ) ) return;
+		foreach ( var state in _states ) state.Weighed = false;
 		// The same with another weapon goes on where it was
 		bool same = _now?.Entry.Id == id;
 		_fade = same ? _changing : seconds;
@@ -145,6 +148,38 @@ public sealed class AnimationMixer
 		else if ( once ) _now.Phase = 0;
 		else if ( before is not null && !before.Once && LeftFoot( before ) is { } had && LeftFoot( _now ) is { } has ) _now.Phase = Wrap( before.Phase - had + has );
 		if ( before is null ) _now.Share = 1;
+	}
+
+	/// <summary>
+	/// Plays these states at once, each as much as it is given, as Guerrilla's vanim_set_state_blend_pose sets each state's share: their blends go
+	/// by Input, all in step; the others fade out. The most given is the state. Play fades from them again.
+	/// </summary>
+	public void Weigh( IReadOnlyList<(string Id, float Share)> shares, float seconds )
+	{
+		Playing most = null;
+		foreach ( var state in _states ) state.Weighed = false;
+		foreach ( var (id, share) in shares )
+		{
+			if ( _set.State( id ) is not { } entry || entry.Blend.Parts.Count == 0 || !_set.Ready( entry ) ) continue;
+			Playing state = null;
+			foreach ( var playing in _states )
+				if ( playing.Entry == entry ) state = playing;
+			if ( state is null )
+			{
+				var parts = entry.Blend.Parts;
+				state = new Playing { Entry = entry, Input = Input, Clips = new AnimationClip[parts.Count], Parts = new float[parts.Count] };
+				for ( int n = 0; n < parts.Count; n++ ) (state.Clips[n], state.Parts[n]) = (_set.Clip( parts[n].Clip ), parts[n].ShareAt( Within( entry.Blend, Input ) ));
+				if ( _now is not null ) state.Phase = _now.Phase;
+				_states.Add( state );
+			}
+			state.Weighed = true;
+			state.Once = false;
+			state.Share = share.Clamp( 0, 1 );
+			if ( most is null || state.Share > most.Share ) most = state;
+		}
+		if ( most is null ) return;
+		_fade = seconds;
+		_now = most;
 	}
 
 	/// <summary>Puts the state's clips half way through, as after a landing.</summary>
@@ -202,7 +237,7 @@ public sealed class AnimationMixer
 		phase = 0;
 		foreach ( var state in _states )
 			for ( int n = 0; n < state.Parts.Length; n++ )
-				if ( Eased( state.Share ) * state.Parts[n] is var part && part > share ) (most, share, phase) = (state.Clips[n], part, state.Phase);
+				if ( ShareOf( state ) * state.Parts[n] is var part && part > share ) (most, share, phase) = (state.Clips[n], part, state.Phase);
 		return most;
 	}
 
@@ -212,6 +247,9 @@ public sealed class AnimationMixer
 
 	/// <summary>Faded slowly at first and at the end.</summary>
 	static float Eased( float x ) => x < 0.5f ? 2 * x * x : 1 - 2 * (1 - x) * (1 - x);
+
+	/// <summary>How much of a state is played: one that fades eased, one that is weighed as it is.</summary>
+	static float ShareOf( Playing state ) => state.Weighed ? state.Share : Eased( state.Share );
 
 	/// <summary>When the left foot comes down in what a state plays most.</summary>
 	static float? LeftFoot( Playing state )
@@ -237,7 +275,8 @@ public sealed class AnimationMixer
 		if ( _now is null ) return;
 		float rate = _fade > 0 ? delta / _fade : 1;
 		float less = rate * Math.Max( 1, _states.Count - 1 );
-		foreach ( var state in _states ) state.Share = (state.Share + (state == _now ? rate : -less)).Clamp( 0, 1 );
+		foreach ( var state in _states )
+			if ( !state.Weighed ) state.Share = (state.Share + (state == _now ? rate : -less)).Clamp( 0, 1 );
 		_states.RemoveAll( x => x != _now && x.Share <= 0 );
 
 		float all = 0, length = 0, movement = 0;
@@ -246,7 +285,7 @@ public sealed class AnimationMixer
 			var blend = state.Entry.Blend;
 			if ( blend.Rate > 0 )
 			{
-				if ( state == _now ) state.Input = Towards( state.Input, Within( blend, Input ), blend.Rate * delta );
+				if ( state == _now || state.Weighed ) state.Input = Towards( state.Input, Within( blend, Input ), blend.Rate * delta );
 				for ( int n = 0; n < state.Parts.Length; n++ )
 				{
 					var part = blend.Parts[n];
@@ -257,7 +296,7 @@ public sealed class AnimationMixer
 			if ( parts <= 0 ) continue;
 			for ( int n = 0; n < state.Parts.Length; n++ )
 			{
-				float share = Eased( state.Share ) * state.Parts[n] / parts;
+				float share = ShareOf( state ) * state.Parts[n] / parts;
 				all += share;
 				length += share * state.Clips[n].Length;
 				movement += share * state.Clips[n].Movement.Length;
@@ -326,7 +365,7 @@ public sealed class AnimationMixer
 				{
 					any = state.Clips[n];
 					if ( state.Parts[n] <= 0 ) continue;
-					float share = Eased( state.Share ) * state.Parts[n] / parts * any.At( b, state.Phase * any.Length, out var at, out var turn );
+					float share = ShareOf( state ) * state.Parts[n] / parts * any.At( b, state.Phase * any.Length, out var at, out var turn );
 					if ( share <= 0 ) continue;
 					all += share;
 					place += at * share;

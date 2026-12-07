@@ -170,7 +170,6 @@ public sealed class WeaponHud : Component
 		if ( !Weapons.IsValid() || !Scene.Camera.IsValid() ) return;
 		if ( _selectFor > 0 ) DrawSelect( ref painter );
 		if ( Weapons.Away || Weapons.Current is not { } slot ) return;
-		float unit = GuerrillaHud.Unit;
 		var middle = GuerrillaHud.AtMiddle( new Vector2( 640, 360 ) );
 		var data = slot.Data;
 		bool empty = !slot.Endless && slot.Total == 0;
@@ -178,12 +177,7 @@ public sealed class WeaponHud : Component
 		// weapons_read_table leaves it null, RM 0xBDDF50), so it shows no reticle and no ammunition. Of the player's only the propane tank.
 		if ( string.IsNullOrEmpty( data.Reticle ) ) return;
 
-		if ( !Weapons.Equipping && Picture( Weapons.Stance.Fine ? data.FineReticle : data.Reticle ) is { } reticle )
-		{
-			// Re-Mars-tered's pictures are larger for the same size on the screen
-			var size = reticle.Size * unit / (Edition.Ident == "rfgr" ? 4 : 1);
-			painter.Texture( reticle, new Rect( middle - size / 2, size ), Yellow.WithAlpha( empty ? ReticleInactive : ReticleAlpha ) );
-		}
+		if ( !Weapons.Equipping ) DrawReticle( ref painter, Weapons.Stance.Fine ? data.FineReticle : data.Reticle, !empty );
 		if ( ShowSpread && data.IsFirearm )
 		{
 			float focal = Screen.Height / 2 / MathF.Tan( Scene.Camera.FieldOfView.DegreeToRadian() / 2 );
@@ -400,6 +394,16 @@ public sealed class WeaponHud : Component
 			if ( turn != 0 ) painter.Transform = Matrix.CreateRotationZ( turn.RadianToDegree(), new Vector3( at.x, at.y, 0 ) );
 			guerrilla.Draw( ref painter, text, at, align, new Vector2( scale * _unit * _group.Scale ), tint.WithAlpha( alpha ) );
 		}
+	}
+
+	/// <summary>A reticle (a weapon's reticule_name or fine_aim_reticule) in the screen's middle, faint when it can't fire.</summary>
+	public static void DrawReticle( ref Painter painter, string name, bool fires )
+	{
+		if ( Picture( name ) is not { } reticle ) return;
+		// Re-Mars-tered's pictures are larger for the same size on the screen
+		var size = reticle.Size * GuerrillaHud.Unit / (Edition.Ident == "rfgr" ? 4 : 1);
+		var middle = GuerrillaHud.AtMiddle( new Vector2( 640, 360 ) );
+		painter.Texture( reticle, new Rect( middle - size / 2, size ), Yellow.WithAlpha( fires ? ReticleAlpha : ReticleInactive ) );
 	}
 
 	static Texture Picture( string name ) => string.IsNullOrEmpty( name ) || name == "none" ? null : HudPictures.Get( $"pictures/{name.ToLowerInvariant()}" );

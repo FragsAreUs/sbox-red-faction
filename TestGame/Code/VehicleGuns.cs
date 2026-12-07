@@ -5,7 +5,8 @@ namespace RfgMountTest;
 /// <summary>
 /// Fires turrets (VehicleTurret.Pull), vehicles' and standing ones, with their weapons, the rows of the mount's turret_weapons.txt: bullets that hit at once,
 /// with their tracers, or projectiles that explode where they end (their Explosion), each shot with its muzzle flash and sound, as often as
-/// Default_Refire_Delay lets. One whose Trigger_Type is automatic fires while the trigger is held, another each time it is pressed.
+/// Default_Refire_Delay lets, and shakes the camera by its Fire_Camera_Shake (turret_mg, turret_gauss, turret_rocket_guerrilla...). One whose
+/// Trigger_Type is automatic fires while the trigger is held, another each time it is pressed.
 /// Blanks (the artillery gun's), flame and electricity (cut turrets') don't fire yet.
 /// </summary>
 public sealed class VehicleGuns : GameObjectSystem<VehicleGuns>
@@ -41,6 +42,10 @@ public sealed class VehicleGuns : GameObjectSystem<VehicleGuns>
 		return mount?.GetByPath( $"mount://{edition}/turret_weapons.txt" ) is { } loader && await loader.GetOrCreate() is string list ? new WeaponData.List( list ) : null;
 	}
 
+	/// <summary>A turret weapon's row by its name, in lower case; null until they are read.</summary>
+	public static WeaponData Data( string name ) =>
+		name is not null && Weapons() is { IsCompletedSuccessfully: true } list ? list.Result?.Weapons.GetValueOrDefault( name ) : null;
+
 	WorldStreamer World => Scene.GetAllComponents<WorldStreamer>().FirstOrDefault();
 
 	/// <summary>Asked each frame a turret's trigger is held, with the name of the weapon (as in weapons.xtbl, in lower case), its muzzle in the world
@@ -62,6 +67,8 @@ public sealed class VehicleGuns : GameObjectSystem<VehicleGuns>
 		// Where it is aimed if that is before it, else straight on
 		var way = turret.Aim is { } aim && turret.InArc ? (aim - muzzle.Position).Normal : muzzle.Rotation.Forward;
 		Sound( key, data, muzzle.Position, owner );
+		// Only the player pulls turrets' triggers: each shot shakes his camera by its Fire_Camera_Shake, as his hand weapons' do
+		CameraShakes.Start( Scene, data.Shake );
 		if ( data.Values.Text( "visuals/muzzle_flash" ) is { Length: > 0 } flash ) Scene.GetSystem<EffectSystem>()?.Run( flash, new Transform( muzzle.Position, Rotation.LookAt( way ) ) );
 		if ( data.HasProjectile ) Launch( data, muzzle.Position, way * data.Values.Number( "projectile_info/start_speed" ) + turret.Velocity / M, owner );
 		else if ( data.Ammo == "bullet" ) Bullet( key, data, muzzle.Position, way, data.Values.Number( "range_max", 120 ), owner );

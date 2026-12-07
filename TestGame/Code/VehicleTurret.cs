@@ -58,6 +58,8 @@ public sealed class VehicleTurret
 	public float Pitch { get; private set; }
 	/// <summary>What it is aimed at, in the world; null: at nothing.</summary>
 	public Vector3? Aim { get; set; }
+	/// <summary>It turns to Aim at once rather than at its speed, as Guerrilla's mouse turns a turret (see TurretGunner).</summary>
+	public bool AtOnce { get; set; }
 	/// <summary>Whether what it is aimed at is within 15 degrees of where it points.</summary>
 	public bool InArc { get; private set; }
 
@@ -159,6 +161,9 @@ public sealed class VehicleTurret
 		}
 	}
 
+	/// <summary>Where its gun turns up and down, in the world.</summary>
+	public Vector3 Pivot => Body.Position;
+
 	/// <summary>Where its shots come from, in the world.</summary>
 	public Transform Muzzle
 	{
@@ -167,6 +172,15 @@ public sealed class VehicleTurret
 			if ( _gun is not null && _gun.Tags.TryGetValue( "muzzle_flash", out var tag ) ) return _gun.Place.ToWorld( tag );
 			return GunPlace;
 		}
+	}
+
+	/// <summary>Where a place on its gun is in the world, if it has it: its weapon_handle and secondary_handle are where hands hold it.</summary>
+	public bool OnGun( string name, out Vector3 at )
+	{
+		at = default;
+		if ( _gun is null || !_gun.Tags.TryGetValue( name, out var tag ) ) return false;
+		at = _gun.Place.ToWorld( tag ).Position;
+		return true;
 	}
 
 	/// <summary>Where its second weapon's shots come from.</summary>
@@ -229,7 +243,7 @@ public sealed class VehicleTurret
 		if ( MathF.Abs( turn ) > 0.5f ) speed *= 1.5f * 1.3f;
 		else if ( MathF.Abs( turn ) > 0.2f ) speed *= 1.5f;
 		float step = speed * delta, all = MathF.Sqrt( turn * turn + rise * rise );
-		float part = all > step ? step / all : 1;
+		float part = all > step && !AtOnce ? step / all : 1;
 		Heading = MathF.IEEERemainder( Heading + turn * part, MathF.Tau );
 		Pitch += rise * part;
 

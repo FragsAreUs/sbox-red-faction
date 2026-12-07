@@ -18,11 +18,14 @@ public class TagsLoader : ResourceLoader<CharacterMount>
 
 	protected override object Load() => _of.ReadTags();
 
-	/// <summary>A mesh that doesn't bend has only its tags' hashes: these are the names that are known of weapons'.</summary>
+	/// <summary>
+	/// A mesh that doesn't bend has only its tags' hashes: these are the names that are known of weapons', and of turrets' pieces, where the next piece
+	/// stands (rfg.exe's tag names at 0x1311BF0, read by create_item_component RM 0xA736F0).
+	/// </summary>
 	static readonly string[] s_names =
 	{
 		"weapon_handle", "secondary_handle", "muzzle_flash", "shell_eject", "clip_bone", "attach_clip", "clip_attach", "attach_pack", "attach_nano_forge",
-		"destruction", "destruction2", "blood", "attach_point", "blinking_light", "vent",
+		"destruction", "destruction2", "blood", "attach_point", "blinking_light", "vent", "turret_swivel", "turret_body", "turret_head",
 	};
 
 	/// <param name="mesh">A .csmesh_pc.</param>

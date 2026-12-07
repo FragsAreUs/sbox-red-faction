@@ -484,6 +484,26 @@ public sealed partial class PlayerWeapons : Component
 
 	bool TwoHanded => Current.Model.HasTag( "weapon_handle" ) && Current.Model.HasTag( "secondary_handle" );
 
+	/// <summary>
+	/// What has his hands while his weapons are away, a turret's grips: where a hand goes in the world (the left one if true) and how strongly
+	/// it holds on, or null.
+	/// </summary>
+	public Func<bool, (Vector3 At, float Strength)?> Grips { get; set; }
+
+	/// <summary>His hands on what has them (<see cref="Grips"/>), for a mixer of his that poses him instead of his own.</summary>
+	public void HoldGrips( Transform[] bones, int[] parents )
+	{
+		if ( Grips is null ) return;
+		var root = _player.WorldTransform;
+		for ( int i = 0; i < 2; i++ )
+		{
+			bool left = i == 0;
+			string side = left ? "l" : "r";
+			if ( Grips( left ) is not { } grip || _tags is null || !_tags.Find( $"{side}-hand", out int bone, out var place ) ) continue;
+			HandIk.Reach( bones, parents, _bone( $"{side}-upperarmtwist1" ), _bone( $"{side}-foretwist" ), bones[bone].ToWorld( place ).Position, root.PointToLocal( grip.At ), grip.Strength );
+		}
+	}
+
 	/// <summary>Puts the weapon in the hand, the other hand on the weapon and what that holds in it.</summary>
 	void Hold( Transform[] bones, int[] parents )
 	{

@@ -36,15 +36,17 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 	public static Vector2 AtMiddle( Vector2 layout ) => new( Screen.Width / 2 + (layout.x - LayoutWidth / 2) * Unit, layout.y * Unit );
 
 	/// <summary>
-	/// The player walking or driving, or null while the camera flies. A driver's player component is off while he drives
-	/// (<see cref="VehicleDriver"/>), so he is found through his driving then.
+	/// The player walking, driving or at a turret, or null while the camera flies. His player component is off while he drives
+	/// (<see cref="VehicleDriver"/>) or mans a turret (<see cref="TurretGunner"/>), so he is found through those then.
 	/// </summary>
 	public static GuerrillaPlayer Player( Scene scene )
 	{
 		var walking = scene.GetAllComponents<GuerrillaPlayer>().FirstOrDefault( x => !x.Flying );
 		if ( walking.IsValid() ) return walking;
 		var driver = scene.GetAllComponents<VehicleDriver>().FirstOrDefault( x => x.Drives );
-		return driver.IsValid() ? driver.GetComponent<GuerrillaPlayer>( true ) : null;
+		if ( driver.IsValid() ) return driver.GetComponent<GuerrillaPlayer>( true );
+		var gunner = scene.GetAllComponents<TurretGunner>().FirstOrDefault( x => x.Busy );
+		return gunner.IsValid() ? gunner.GetComponent<GuerrillaPlayer>( true ) : null;
 	}
 
 	/// <summary>Whether the player drives: Guerrilla shows no reticle or ammunition then.</summary>
@@ -78,8 +80,12 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 				return;
 			}
 			DrawHealth( ref painter, player );
-			if ( !Drives( player ) && player.GetComponent<WeaponHud>() is { } weapon ) weapon.Draw( ref painter );
-			if ( !Drives( player ) ) DrawUse( ref painter, player );
+			if ( player.GetComponent<TurretGunner>() is { Busy: true } gunner ) gunner.Draw( ref painter );
+			else if ( !Drives( player ) )
+			{
+				if ( player.GetComponent<WeaponHud>() is { } weapon ) weapon.Draw( ref painter );
+				DrawUse( ref painter, player );
+			}
 			DrawPickup( ref painter );
 			DrawMinor( ref painter );
 			map?.DrawMinimap( ref painter, player );
