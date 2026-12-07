@@ -72,7 +72,16 @@ public sealed partial class GuerrillaMap : GameObjectSystem<GuerrillaMap>
 	static float HeadingOf( Vector3 forward ) => MathF.Atan2( -forward.y, forward.x );
 
 	/// <summary>The name of a zone's own map picture.</summary>
-	static string ZonePicture( int column, int row ) => $"textures/terr01_{column:00}_{row:00}_map";
+	static string ZonePicture( int column, int row ) => s_zonePictures[column * 16 + row] ??= $"textures/terr01_{column:00}_{row:00}_map";
+	static readonly string[] s_zonePictures = new string[16 * 16];
+
+	/// <summary>An icon's picture's path, made once.</summary>
+	static string PicturePath( string picture )
+	{
+		if ( !s_picturePaths.TryGetValue( picture, out var path ) ) s_picturePaths[picture] = path = "pictures/" + picture;
+		return path;
+	}
+	static readonly Dictionary<string, string> s_picturePaths = new();
 
 	static bool IsGuerrilla => Edition.Ident is "rfg" or "rfgr";
 
@@ -112,14 +121,15 @@ public sealed partial class GuerrillaMap : GameObjectSystem<GuerrillaMap>
 		Input.MouseDelta = default;
 	}
 
-	/// <summary>What the maps show this frame (<see cref="GuerrillaHud"/> draws them).</summary>
+	/// <summary>What the maps show this frame (<see cref="GuerrillaHud"/> draws them): one list, filled again each frame.</summary>
 	List<MapIcon> GatherIcons()
 	{
-		var icons = new List<MapIcon>();
+		_icons.Clear();
 		foreach ( var source in Icons )
-			foreach ( var icon in source( Scene ) ) icons.Add( icon );
-		return icons;
+			foreach ( var icon in source( Scene ) ) _icons.Add( icon );
+		return _icons;
 	}
+	readonly List<MapIcon> _icons = new();
 
 	/// <summary>The vehicles: Guerrilla's vehicle marker, grey (nobody's), drawn 9.75 m wide and turned as the vehicle is (RFA-Mod's port of render_vehicles).</summary>
 	static IEnumerable<MapIcon> Vehicles( Scene scene )

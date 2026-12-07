@@ -4,8 +4,8 @@ namespace RfgMountTest;
 /// Guerrilla's minimap: the map around the player turned so the camera looks up, cut by Guerrilla's octagon (map_mini_mask), under its
 /// frame (ui_map_overlay: the frame, its shading and the player's arrow). Its place and background are Guerrilla's HUD document's
 /// (rfg_ui_hud: hud_group, mini_map_main, map_overlay, mini_map_bg_main); its reach, zoom, north marker and icons Guerrilla's cartographer's,
-/// as RFA-Mod read them (rfg_ui_hud.lua). The map inside the octagon is put together on the CPU, a texture a frame: the HUD's painter
-/// has no masks of a picture.
+/// as RFA-Mod read them (rfg_ui_hud.lua). The map inside the octagon is put together on the CPU, the HUD's painter has no masks of a
+/// picture; Ours: on a worker thread, and only when what it shows has changed.
 /// </summary>
 public sealed partial class GuerrillaMap
 {
@@ -41,6 +41,8 @@ public sealed partial class GuerrillaMap
 	float _radius = NearRadius;
 	float _speed;
 	readonly Color32[] _composed = new Color32[Composed * Composed];
+	Task _composing;
+	(Vector2 Here, float Heading, float Radius, int Zones) _composedFor = (default, float.NaN, 0, -1);
 	readonly Color32[][] _zones = new Color32[16 * 16][];
 	readonly (int Width, int Height)[] _zoneSizes = new (int, int)[16 * 16];
 	Texture _minimap;
@@ -74,12 +76,8 @@ public sealed partial class GuerrillaMap
 		float heading = HeadingOf( Scene.Camera.WorldRotation.Forward );
 		var here = PlaceOf( player );
 
-		if ( Compose( Metres( here ), heading, radius ) )
-		{
-			_minimap ??= Texture.Create( Composed, Composed, ImageFormat.RGBA8888 ).WithDynamicUsage().Finish();
-			_minimap.Update( new ReadOnlySpan<Color32>( _composed ), 0, 0, Composed, Composed );
-			GuerrillaHud.Texture( ref painter, _minimap, frame, Color.White );
-		}
+		ComposeLater( Metres( here ), heading, radius );
+		if ( _minimap is not null ) GuerrillaHud.Texture( ref painter, _minimap, frame, Color.White );
 
 		// Frame units a metre, and where a place is in the frame (from its middle)
 		float scale = Frame / 2 / radius;
@@ -100,7 +98,7 @@ public sealed partial class GuerrillaMap
 			var at = InFrame( icon.Place );
 			if ( !InOctagon( at ) ) continue;
 			float size = MathF.Max( icon.Metres * scale, 4 ) * unit;
-			GuerrillaHud.Picture( ref painter, HudPictures.Get( $"pictures/{icon.Picture}" ), middle + at * unit, size, (icon.Heading ?? heading) - heading, icon.Tint );
+			GuerrillaHud.Picture( ref painter, HudPictures.Get( PicturePath( icon.Picture ) ), middle + at * unit, size, (icon.Heading ?? heading) - heading, icon.Tint );
 		}
 
 		GuerrillaHud.Texture( ref painter, HudPictures.Get( "pictures/ui_map_overlay" ), frame, Color.White );
@@ -111,7 +109,7 @@ public sealed partial class GuerrillaMap
 		// Icons, upright and over the frame; sticky ones further than the rim sit on it
 		foreach ( var icon in icons )
 			if ( icon.OnMinimap && icon.Metres <= 0 && OnMinimap( InFrame( icon.Place ), icon.Sticky ) is { } at )
-				GuerrillaHud.Picture( ref painter, HudPictures.Get( $"pictures/{icon.Picture}" ), middle + at * unit, iconUnits * unit, 0, icon.Tint );
+				GuerrillaHud.Picture( ref painter, HudPictures.Get( PicturePath( icon.Picture ) ), middle + at * unit, iconUnits * unit, 0, icon.Tint );
 		if ( Beacon is { } beacon && OnMinimap( InFrame( beacon ), true ) is { } beaconAt )
 			GuerrillaHud.Picture( ref painter, HudPictures.Get( "pictures/ui_map_icon_end_point" ), middle + beaconAt * unit, iconUnits * Bob * unit, 0, BeaconColour );
 	}
@@ -134,18 +132,41 @@ public sealed partial class GuerrillaMap
 	}
 
 	/// <summary>
-	/// Puts the map inside the octagon together: each pixel from the zone's own picture where it is loaded, else from the world picture,
-	/// the mask's alpha as its own. False until the mask and the world picture are loaded.
+	/// Shows the map last put together once it is done, and starts putting it together again when the player, the camera's heading, the reach
+	/// or the zone pictures loaded have changed. Ours: it took 2.8 ms of every frame on the main thread; the map shown is a frame or so behind.
+	/// Nothing until the mask and the world picture are loaded.
 	/// </summary>
 	/// <param name="here">The player, in metres east and north.</param>
-	bool Compose( Vector2 here, float heading, float radius )
+	void ComposeLater( Vector2 here, float heading, float radius )
 	{
+		if ( _composing is { IsCompleted: true } done )
+		{
+			_composing = null;
+			if ( done.IsCompletedSuccessfully )
+			{
+				_minimap ??= Texture.Create( Composed, Composed, ImageFormat.RGBA8888 ).WithDynamicUsage().Finish();
+				_minimap.Update( new ReadOnlySpan<Color32>( _composed ), 0, 0, Composed, Composed );
+			}
+		}
+		if ( _composing is not null ) return;
+
 		var mask = HudPictures.Pixels( "textures/map_mini_mask", out int maskWidth, out int maskHeight );
 		var world = HudPictures.Pixels( "textures/terr01_map", out int worldWidth, out int worldHeight );
-		if ( mask is null || world is null ) return false;
+		if ( mask is null || world is null ) return;
+		int zones = Reached( here, radius );
 
-		// The zones the octagon can reach (its corners are at most 1.42 of the reach away)
+		// Ours: closer than a tenth of a pixel of the map is the same
+		var (wasHere, wasHeading, wasRadius, wasZones) = _composedFor;
+		if ( zones == wasZones && MathF.Abs( heading - wasHeading ) < 0.0005f && MathF.Abs( radius - wasRadius ) < 0.001f && (here - wasHere).LengthSquared < 0.0001f ) return;
+		_composedFor = (here, heading, radius, zones);
+		_composing = GameTask.RunInThreadAsync( () => Compose( here, heading, radius, mask, maskWidth, maskHeight, world, worldWidth, worldHeight ) );
+	}
+
+	/// <summary>Takes the zone pictures the octagon can reach (its corners are at most 1.42 of the reach away); how many are loaded.</summary>
+	int Reached( Vector2 here, float radius )
+	{
 		Array.Clear( _zones );
+		int loaded = 0;
 		float reach = radius * 1.42f;
 		int firstColumn = (int)MathF.Floor( (here.x - reach) / ZoneMetres + 8 ), lastColumn = (int)MathF.Floor( (here.x + reach) / ZoneMetres + 8 );
 		int firstRow = (int)MathF.Floor( 8 - (here.y + reach) / ZoneMetres ), lastRow = (int)MathF.Floor( 8 - (here.y - reach) / ZoneMetres );
@@ -154,28 +175,38 @@ public sealed partial class GuerrillaMap
 			{
 				_zones[column * 16 + row] = HudPictures.Pixels( ZonePicture( column, row ), out int width, out int height );
 				_zoneSizes[column * 16 + row] = (width, height);
+				if ( _zones[column * 16 + row] is not null ) loaded++;
 			}
+		return loaded;
+	}
 
-		// Metres a frame unit
-		float metres = radius / (Frame / 2);
+	/// <summary>
+	/// Puts the map inside the octagon together, on a worker thread: each pixel from the zone's own picture where it is loaded, else from the
+	/// world picture, the mask's alpha as its own.
+	/// </summary>
+	void Compose( Vector2 here, float heading, float radius, Color32[] mask, int maskWidth, int maskHeight, Color32[] world, int worldWidth, int worldHeight )
+	{
+		// Metres a frame unit, and frame units a pixel of the map
+		float metres = radius / (Frame / 2), pixel = Frame / Composed;
 		float sine = MathF.Sin( heading ), cosine = MathF.Cos( heading );
+		// The frame's right and down turned back with the camera to east and south, in zones: a pixel to the right moves this much
+		float columnStep = cosine * pixel * metres / ZoneMetres, rowStep = sine * pixel * metres / ZoneMetres;
 		for ( int y = 0; y < Composed; y++ )
 		{
-			float down = (y + 0.5f) * Frame / Composed - Frame / 2;
+			float down = (y + 0.5f) * pixel - Frame / 2, right = 0.5f * pixel - Frame / 2;
+			float columnAt = (here.x + (right * cosine - down * sine) * metres) / ZoneMetres + 8 - columnStep;
+			float rowAt = 8 - (here.y - (right * sine + down * cosine) * metres) / ZoneMetres - rowStep;
 			int maskRow = Math.Min( y * maskHeight / Composed, maskHeight - 1 ) * maskWidth;
 			for ( int x = 0; x < Composed; x++ )
 			{
+				columnAt += columnStep;
+				rowAt += rowStep;
 				var alpha = mask[maskRow + Math.Min( x * maskWidth / Composed, maskWidth - 1 )].a;
 				if ( alpha == 0 )
 				{
 					_composed[y * Composed + x] = default;
 					continue;
 				}
-				float right = (x + 0.5f) * Frame / Composed - Frame / 2;
-				// The frame's right and down turned back with the camera to east and south
-				float east = here.x + (right * cosine - down * sine) * metres;
-				float north = here.y - (right * sine + down * cosine) * metres;
-				float columnAt = east / ZoneMetres + 8, rowAt = 8 - north / ZoneMetres;
 				int column = (int)MathF.Floor( columnAt ), row = (int)MathF.Floor( rowAt );
 				Color32 colour;
 				if ( column is >= 0 and < 16 && row is >= 0 and < 16 && _zones[column * 16 + row] is { } zone )
@@ -190,7 +221,6 @@ public sealed partial class GuerrillaMap
 				_composed[y * Composed + x] = colour;
 			}
 		}
-		return true;
 	}
 
 	/// <summary>A picture's colour between its pixels.</summary>

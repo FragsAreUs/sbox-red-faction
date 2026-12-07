@@ -20,6 +20,11 @@ public sealed class EffectSystem : GameObjectSystem<EffectSystem>
 	readonly Dictionary<string, Zone> _zones = new();
 	readonly HashSet<EffectHost> _started = new();
 	readonly Kiosks _kiosks = new();
+	/// <summary>Lists filled again each frame.</summary>
+	readonly List<(string Name, ZoneData Data)> _there = new();
+	readonly List<string> _gone = new();
+	readonly List<EffectHost> _kioskHosts = new();
+	readonly List<(GuerrillaEffect Effect, float Until)> _onceNow = new();
 	EffectLists _lists;
 	string _edition;
 	float _since;
@@ -49,14 +54,17 @@ public sealed class EffectSystem : GameObjectSystem<EffectSystem>
 			foreach ( var host in _started ) host.SetNight( Night );
 		}
 		var world = Scene.GetAllComponents<WorldStreamer>().FirstOrDefault();
-		var there = world.IsValid() ? world.Zones.ToList() : new();
-		foreach ( var (name, zone) in _zones.ToList() )
+		_there.Clear();
+		if ( world.IsValid() ) world.ZonesInto( _there );
+		_gone.Clear();
+		foreach ( var (name, zone) in _zones )
+			if ( !_there.Contains( (name, zone.Data) ) ) _gone.Add( name );
+		foreach ( var name in _gone )
 		{
-			if ( there.Any( x => x.Name == name && x.Data == zone.Data ) ) continue;
-			Stop( zone );
+			Stop( _zones[name] );
 			_zones.Remove( name );
 		}
-		foreach ( var (name, data) in there )
+		foreach ( var (name, data) in _there )
 			if ( !_zones.ContainsKey( name ) ) _zones[name] = Begin( name, data );
 
 		foreach ( var (name, zone) in _zones )
@@ -69,12 +77,16 @@ public sealed class EffectSystem : GameObjectSystem<EffectSystem>
 				if ( world.WhereIs( name, host.Number ) is { } where ) host.Update( where.Place, Time.Delta );
 				else if ( !host.Destroyed ) host.Gone();
 			}
-		var kiosks = new List<EffectHost>();
-		foreach ( var zone in _zones.Values ) kiosks.AddRange( zone.Hosts.Where( x => x.Thing.Kiosk && x.Ready && !x.Destroyed ) );
-		_kiosks.Update( _lists, kiosks, Scene );
+		_kioskHosts.Clear();
+		foreach ( var zone in _zones.Values )
+			foreach ( var host in zone.Hosts )
+				if ( host.Thing.Kiosk && host.Ready && !host.Destroyed ) _kioskHosts.Add( host );
+		_kiosks.Update( _lists, _kioskHosts, Scene );
 
 		MoveFlying();
-		foreach ( var (effect, until) in _once.ToList() )
+		_onceNow.Clear();
+		_onceNow.AddRange( _once );
+		foreach ( var (effect, until) in _onceNow )
 		{
 			effect.Update();
 			if ( !effect.Over && Time.Now < until ) continue;

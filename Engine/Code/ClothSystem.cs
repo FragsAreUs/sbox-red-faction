@@ -12,9 +12,13 @@ public sealed class ClothSystem : GameObjectSystem<ClothSystem>
 		public Model Model;
 		public List<ClothSimulation> Clothes = new();
 		public Transform[] Bones;
+		/// <summary>Sets a bone of the scene model it was made for, made once.</summary>
+		public SceneModel Scene;
+		public Action<int, Transform> Set;
 	}
 
 	readonly Dictionary<SkinnedModelRenderer, Worn> _worn = new();
+	readonly List<SkinnedModelRenderer> _gone = new();
 
 	public ClothSystem( Scene scene ) : base( scene )
 	{
@@ -28,7 +32,10 @@ public sealed class ClothSystem : GameObjectSystem<ClothSystem>
 	void Swing()
 	{
 		if ( Scene.IsEditor || !Enabled ) return;
-		foreach ( var gone in _worn.Keys.Where( x => !x.IsValid() ).ToArray() ) _worn.Remove( gone );
+		_gone.Clear();
+		foreach ( var renderer in _worn.Keys )
+			if ( !renderer.IsValid() ) _gone.Add( renderer );
+		foreach ( var gone in _gone ) _worn.Remove( gone );
 		foreach ( var renderer in Scene.GetAllComponents<SkinnedModelRenderer>() )
 		{
 			var model = renderer.SceneModel;
@@ -38,10 +45,11 @@ public sealed class ClothSystem : GameObjectSystem<ClothSystem>
 
 			var root = renderer.WorldTransform;
 			for ( int i = 0; i < worn.Bones.Length; i++ ) worn.Bones[i] = model.GetBoneWorldTransform( i );
+			if ( worn.Scene != model ) (worn.Scene, worn.Set) = (model, model.SetBoneWorldTransform);
 			foreach ( var cloth in worn.Clothes )
 			{
 				cloth.Update( root, worn.Bones, Time.Delta, Vector3.Down * 386, Wind );
-				cloth.Pose( root, worn.Bones, model.SetBoneWorldTransform );
+				cloth.Pose( root, worn.Bones, worn.Set );
 			}
 		}
 	}

@@ -1042,6 +1042,13 @@ public sealed class WorldStreamer : Component
 	/// <summary>The zones there are by now.</summary>
 	public IEnumerable<(string Name, ZoneData Data)> Zones => _zones.Values.Where( x => x.Ready ).Select( x => (x.Name, x.Data) );
 
+	/// <summary>The same as <see cref="Zones"/>, into a list the caller keeps.</summary>
+	public void ZonesInto( List<(string Name, ZoneData Data)> into )
+	{
+		foreach ( var zone in _zones.Values )
+			if ( zone.Ready ) into.Add( (zone.Name, zone.Data) );
+	}
+
 	/// <summary>Where a zone's thing is, and what it moves with while it is loose. Null if it is there no more.</summary>
 	public (Transform Place, GameObject Loose)? WhereIs( string zone, int thing )
 	{

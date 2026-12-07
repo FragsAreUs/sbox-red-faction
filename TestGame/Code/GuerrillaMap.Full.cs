@@ -169,7 +169,7 @@ public sealed partial class GuerrillaMap
 		{
 			if ( !icon.OnWorldMap ) continue;
 			float size = icon.Metres > 0 ? MathF.Max( icon.Metres * metres, VehicleLeast * unit ) : FullIconUnits * unit;
-			GuerrillaHud.Picture( ref painter, HudPictures.Get( $"pictures/{icon.Picture}" ), OnScreen( PictureAt( icon.Place ) ), size, icon.Heading ?? 0, icon.Tint );
+			GuerrillaHud.Picture( ref painter, HudPictures.Get( PicturePath( icon.Picture ) ), OnScreen( PictureAt( icon.Place ) ), size, icon.Heading ?? 0, icon.Tint );
 		}
 		if ( Beacon is { } beacon )
 			GuerrillaHud.Picture( ref painter, HudPictures.Get( "pictures/ui_map_icon_end_point" ), OnScreen( PictureAt( beacon ) ), FullIconUnits * Bob * unit, 0, BeaconColour );

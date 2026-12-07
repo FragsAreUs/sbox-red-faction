@@ -97,22 +97,23 @@ public sealed class WorldLook : Component
 
 		// Which districts' sets, and how much of each: zones' middles are whole columns and rows (see WorldStreamer's map)
 		float column = 7.5f - at.y / WorldStreamer.ZoneSize, row = 7.5f - at.x / WorldStreamer.ZoneSize;
-		var blend = new List<(TimeOfDaySet Set, float Weight)>();
+		_blend.Clear();
 		foreach ( var (district, weight) in _territory.Blend( column, row ) )
-			if ( (_sets.GetValueOrDefault( district ) ?? _sets.GetValueOrDefault( -1 )) is { } set ) blend.Add( (set, weight) );
-		float total = blend.Sum( x => x.Weight );
+			if ( (_sets.GetValueOrDefault( district ) ?? _sets.GetValueOrDefault( -1 )) is { } set ) _blend.Add( (set, weight) );
+		float total = 0;
+		foreach ( var (_, weight) in _blend ) total += weight;
 		if ( total <= 0 ) return;
-
-		Vector3 Color( string name, Vector3 empty ) => blend.Aggregate( Vector3.Zero, ( sum, x ) => sum + (x.Set.Color( name, hour ) is { } c ? Of( c ) : empty) * x.Weight ) / total;
-		float Number( string name, float empty ) => blend.Sum( x => x.Set.Number( name, hour, empty ) * x.Weight ) / total;
+		(_hour, _total) = (hour, total);
 
 		// The colour correction: the picture × the tint, divided by its brightest channel
-		var hue = blend.Aggregate( Vector3.Zero, ( sum, x ) => sum + (x.Set.Hue( "color_correct_tint", hour ) is { } c ? Of( c ) : Vector3.One) * x.Weight ) / total;
+		var hue = Vector3.Zero;
+		foreach ( var (set, weight) in _blend ) hue += (set.Hue( "color_correct_tint", hour ) is { } c ? Of( c ) : Vector3.One) * weight;
+		hue /= total;
 		var tint = hue / MathF.Max( MathF.Max( hue.x, hue.y ), MathF.Max( hue.z, 0.0001f ) );
 
 		// The sun by day, Phobos by night; never from below
-		var sun = _world.Orbitals.FirstOrDefault( x => x.Name.Equals( "Sun", StringComparison.OrdinalIgnoreCase ) );
-		var moon = _world.Orbitals.FirstOrDefault( x => x.Name.Equals( "Phobos", StringComparison.OrdinalIgnoreCase ) );
+		var sun = Orbital( "Sun" );
+		var moon = Orbital( "Phobos" );
 		var sunWay = sun is null ? new Vector3( 0, 0, 1 ) : FromGame( sun.Direction( hour ) );
 		var lightWay = sunWay.z > 0 || moon is null ? sunWay : FromGame( moon.Direction( hour ) );
 		lightWay = lightWay.WithZ( MathF.Max( lightWay.z, 0.1f ) ).Normal;
@@ -140,18 +141,17 @@ public sealed class WorldLook : Component
 
 		// The sky: west0 to 3 and the zenith, east0 to 3 and the zenith
 		_sky ??= Material.Create( "rfg sky", "shaders/rfg_sky.shader" );
-		string[] bands = { "west0", "west1", "west2", "west3", "zenith", "east0", "east1", "east2", "east3", "zenith" };
-		for ( int n = 0; n < bands.Length; n++ ) Both( $"RfgSky{n}", Color( bands[n], Vector3.Zero ) * tint * SkyBrightness );
-		Both( "RfgSkyFog", skyFog );
+		for ( int n = 0; n < Bands.Length; n++ ) Both( attributes, SkyNames[n], Color( Bands[n], Vector3.Zero ) * tint * SkyBrightness );
+		Both( attributes, "RfgSkyFog", skyFog );
 		_sky.Set( "RfgFogDist", fogDist );
 		_sky.Set( "RfgFogColor", fogColor );
 
 		// The sun's disc: half its square's width is its scale ÷ 100, its colour its tint × how much shows
-		float size = sun?.Scale.At( hour ) is [var s, ..] ? s / 100 : 0;
-		var sunTint = sun?.Tint.At( hour ) is [var r, var g, var b, var w, ..] ? new Vector3( r, g, b ) * w : Vector3.One;
-		float opacity = sun?.Opacity.At( hour ) is [var o, ..] ? o : 1;
-		Both( "RfgSun", new Vector4( sunWay, size ) );
-		Both( "RfgSunColor", sunTint * opacity * tint * SkyBrightness );
+		float size = sun is not null && sun.Scale.Parts( hour ) > 0 ? sun.Scale.Part( hour, 0 ) / 100 : 0;
+		var sunTint = sun is not null && sun.Tint.Parts( hour ) >= 4 ? new Vector3( sun.Tint.Part( hour, 0 ), sun.Tint.Part( hour, 1 ), sun.Tint.Part( hour, 2 ) ) * sun.Tint.Part( hour, 3 ) : Vector3.One;
+		float opacity = sun is not null && sun.Opacity.Parts( hour ) > 0 ? sun.Opacity.Part( hour, 0 ) : 1;
+		Both( attributes, "RfgSun", new Vector4( sunWay, size ) );
+		Both( attributes, "RfgSunColor", sunTint * opacity * tint * SkyBrightness );
 
 		_skyBox ??= Scene.GetAllComponents<SkyBox2D>().FirstOrDefault();
 		if ( _skyBox.IsValid() && _skyBox.SkyMaterial != _sky )
@@ -161,21 +161,47 @@ public sealed class WorldLook : Component
 			_skyBox.SkyMaterial = _sky;
 			_skyBox.SkyIndirectLighting = false;
 		}
+	}
 
-		void Both( string name, object value )
-		{
-			switch ( value )
-			{
-				case Vector3 v3:
-					attributes.Set( name, v3 );
-					_sky.Set( name, v3 );
-					break;
-				case Vector4 v4:
-					attributes.Set( name, v4 );
-					_sky.Set( name, v4 );
-					break;
-			}
-		}
+	/// <summary>The sky's bands from the horizon up: west0 to 3 and the zenith, east0 to 3 and the zenith; and their names in the shader.</summary>
+	static readonly string[] Bands = { "west0", "west1", "west2", "west3", "zenith", "east0", "east1", "east2", "east3", "zenith" };
+	static readonly string[] SkyNames = Enumerable.Range( 0, 10 ).Select( n => $"RfgSky{n}" ).ToArray();
+
+	/// <summary>The districts' sets blended where the camera is this frame, at this hour, their weights adding up to this.</summary>
+	readonly List<(TimeOfDaySet Set, float Weight)> _blend = new();
+	float _hour, _total;
+
+	Vector3 Color( string name, Vector3 empty )
+	{
+		var sum = Vector3.Zero;
+		foreach ( var (set, weight) in _blend ) sum += (set.Color( name, _hour ) is { } c ? Of( c ) : empty) * weight;
+		return sum / _total;
+	}
+
+	float Number( string name, float empty )
+	{
+		float sum = 0;
+		foreach ( var (set, weight) in _blend ) sum += set.Number( name, _hour, empty ) * weight;
+		return sum / _total;
+	}
+
+	Orbital Orbital( string name )
+	{
+		foreach ( var orbital in _world.Orbitals )
+			if ( orbital.Name.Equals( name, StringComparison.OrdinalIgnoreCase ) ) return orbital;
+		return null;
+	}
+
+	void Both( RenderAttributes attributes, string name, Vector3 value )
+	{
+		attributes.Set( name, value );
+		_sky.Set( name, value );
+	}
+
+	void Both( RenderAttributes attributes, string name, Vector4 value )
+	{
+		attributes.Set( name, value );
+		_sky.Set( name, value );
 	}
 
 	protected override void OnDestroy()

@@ -28,22 +28,48 @@ public sealed class TimeCurve
 	/// <summary>The value at an hour (0 to 24), or null if the curve has no keys.</summary>
 	public float[] At( float hour )
 	{
-		if ( _keys.Length == 0 ) return null;
+		if ( !Between( hour, out var from, out var to, out float f ) ) return null;
 		if ( _keys.Length == 1 ) return _keys[0].Value;
+		int count = Math.Min( from.Value.Length, to.Value.Length );
+		var value = new float[count];
+		for ( int i = 0; i < count; i++ ) value[i] = from.Value[i] + (to.Value[i] - from.Value[i]) * f;
+		return value;
+	}
+
+	/// <summary>How many numbers the value at an hour has: none if the curve has no keys.</summary>
+	public int Parts( float hour ) => Between( hour, out var from, out var to, out _ ) ? Math.Min( from.Value.Length, to.Value.Length ) : 0;
+
+	/// <summary>One number of the value at an hour (below <see cref="Parts"/>), without making an array.</summary>
+	public float Part( float hour, int index )
+	{
+		Between( hour, out var from, out var to, out float f );
+		return from.Value[index] + (to.Value[index] - from.Value[index]) * f;
+	}
+
+	/// <summary>The keys either side of an hour and how far it is from the first to the second; false if the curve has no keys.</summary>
+	bool Between( float hour, out (float Time, float[] Value) from, out (float Time, float[] Value) to, out float f )
+	{
+		from = to = default;
+		f = 0;
+		if ( _keys.Length == 0 ) return false;
+		if ( _keys.Length == 1 )
+		{
+			from = to = _keys[0];
+			return true;
+		}
 		float t = ((hour * 2) % 48 + 48) % 48;
-		int next = Array.FindIndex( _keys, x => x.Time > t );
-		var (from, to) = next switch
+		int next = -1;
+		for ( int k = 0; k < _keys.Length && next < 0; k++ )
+			if ( _keys[k].Time > t ) next = k;
+		(from, to) = next switch
 		{
 			-1 => (_keys[^1], _keys[0]),
 			0 => (_keys[^1], _keys[0]),
 			_ => (_keys[next - 1], _keys[next]),
 		};
 		float span = ((to.Time - from.Time) % 48 + 48) % 48, along = ((t - from.Time) % 48 + 48) % 48;
-		float f = span > 0 ? along / span : 0;
-		int count = Math.Min( from.Value.Length, to.Value.Length );
-		var value = new float[count];
-		for ( int i = 0; i < count; i++ ) value[i] = from.Value[i] + (to.Value[i] - from.Value[i]) * f;
-		return value;
+		f = span > 0 ? along / span : 0;
+		return true;
 	}
 }
 
@@ -69,18 +95,21 @@ public sealed class TimeOfDaySet
 
 	public float[] At( string name, float hour ) => _curves.TryGetValue( name, out var curve ) ? curve.At( hour ) : null;
 
-	public float Number( string name, float hour, float empty ) => At( name, hour ) is [var x, ..] ? x : empty;
+	public float Number( string name, float hour, float empty ) => _curves.TryGetValue( name, out var curve ) && curve.Parts( hour ) > 0 ? curve.Part( hour, 0 ) : empty;
 
 	/// <summary>A colour, its red, green and blue times its fourth number (how bright it is), as Guerrilla uses it.</summary>
-	public Vec3? Color( string name, float hour ) => At( name, hour ) switch
+	public Vec3? Color( string name, float hour )
 	{
-		[var r, var g, var b, var w, ..] => new Vec3( r, g, b ) * w,
-		[var r, var g, var b] => new Vec3( r, g, b ),
-		_ => null,
-	};
+		if ( !_curves.TryGetValue( name, out var curve ) ) return null;
+		int parts = curve.Parts( hour );
+		if ( parts < 3 ) return null;
+		var colour = new Vec3( curve.Part( hour, 0 ), curve.Part( hour, 1 ), curve.Part( hour, 2 ) );
+		return parts >= 4 ? colour * curve.Part( hour, 3 ) : colour;
+	}
 
 	/// <summary>A colour's red, green and blue without its brightness (the colour correction's tint, whose fourth number Guerrilla never reads).</summary>
-	public Vec3? Hue( string name, float hour ) => At( name, hour ) is [var r, var g, var b, ..] ? new Vec3( r, g, b ) : null;
+	public Vec3? Hue( string name, float hour ) =>
+		_curves.TryGetValue( name, out var curve ) && curve.Parts( hour ) >= 3 ? new Vec3( curve.Part( hour, 0 ), curve.Part( hour, 1 ), curve.Part( hour, 2 ) ) : null;
 }
 
 /// <summary>

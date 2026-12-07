@@ -33,6 +33,11 @@ public sealed class ClothSimulation
 	/// <summary>The longest step, in seconds: the game's clothes were made for 30 a second.</summary>
 	const float LongestStep = 1 / 60f;
 	const float LongestFrame = 1 / 15f;
+	/// <summary>
+	/// Ours: the shortest time it steps over, so it steps at most 72 times a second however fast the frames come (each step took 0.3 ms for
+	/// Mason's coat at 500 frames a second). Between steps each point is carried along with the place on the body it hangs from.
+	/// </summary>
+	const float ShortestStep = 1 / 72f;
 	/// <summary>The game passes over some clothes only once, which leaves them trembling where they lie on the body.</summary>
 	const int FewestPasses = 4;
 	/// <summary>Cloth that moves this far in a frame, in inches, was put somewhere else and starts again.</summary>
@@ -53,6 +58,9 @@ public sealed class ClothSimulation
 	readonly Vector3[] _direction;
 
 	readonly Vector3[] _at, _speed, _before, _still, _stillBefore;
+	/// <summary>Where each point is drawn: where it was at the last step, carried along with the body since; and how far that was from the body then.</summary>
+	readonly Vector3[] _shown, _offset;
+	float _waiting;
 	readonly bool[] _touching;
 	/// <summary>The way out of what each touches.</summary>
 	readonly Vector3[] _out;
@@ -62,7 +70,7 @@ public sealed class ClothSimulation
 	bool _started;
 
 	public ClothShape Shape => _shape;
-	public IReadOnlyList<Vector3> Points => _at;
+	public IReadOnlyList<Vector3> Points => _shown;
 	/// <summary>Where each point would be if the cloth were stiff.</summary>
 	public IReadOnlyList<Vector3> Still => _still;
 
@@ -95,6 +103,8 @@ public sealed class ClothSimulation
 		_before = new Vector3[nodes];
 		_still = new Vector3[nodes];
 		_stillBefore = new Vector3[nodes];
+		_shown = new Vector3[nodes];
+		_offset = new Vector3[nodes];
 		_touching = new bool[nodes];
 		_out = new Vector3[nodes];
 		_from = new Vector3[capsules];
@@ -119,7 +129,8 @@ public sealed class ClothSimulation
 			_to[i] = On( root, bones, _capsuleBones[i], _shape.Capsules[i].To, scale );
 		}
 
-		if ( !_started || root.Position.Distance( _rootBefore ) > Jump * scale )
+		bool jumped = !_started || root.Position.Distance( _rootBefore ) > Jump * scale;
+		if ( jumped )
 		{
 			_started = true;
 			_still.CopyTo( _at, 0 );
@@ -127,7 +138,14 @@ public sealed class ClothSimulation
 			Remember( root );
 		}
 
-		seconds = MathF.Min( seconds, LongestFrame );
+		_waiting += seconds;
+		if ( !jumped && _waiting < ShortestStep )
+		{
+			for ( int i = 0; i < _at.Length; i++ ) _shown[i] = _still[i] + _offset[i];
+			return;
+		}
+		seconds = MathF.Min( _waiting, LongestFrame );
+		_waiting = 0;
 		if ( seconds > 0 )
 		{
 			Blow( seconds );
@@ -137,6 +155,7 @@ public sealed class ClothSimulation
 				Step( seconds / steps, (float)step / steps, (float)(step + 1) / steps, moved / steps, moved / seconds, gravity, wind, scale );
 		}
 		Remember( root );
+		for ( int i = 0; i < _at.Length; i++ ) (_shown[i], _offset[i]) = (_at[i], _at[i] - _still[i]);
 	}
 
 	static Vector3 On( Transform root, ReadOnlySpan<Transform> bones, int bone, Vector3 place, float scale )
@@ -308,18 +327,20 @@ public sealed class ClothSimulation
 		return (uu < 0.0001f ? 0 : ((uv * q - uw) / uu).Clamp( 0, 1 ), q);
 	}
 
+	Rotation[] _turns;
+
 	/// <summary>Where the cloth's bones are now, in the world.</summary>
 	public void Pose( Transform root, ReadOnlySpan<Transform> bones, Action<int, Transform> set )
 	{
 		float scale = root.Scale.x;
-		var turns = new Rotation[_at.Length];
+		var turns = _turns ??= new Rotation[_at.Length];
 		for ( int i = 0; i < _at.Length; i++ ) turns[i] = TurnOf( i, root, bones );
 		for ( int i = 0; i < _at.Length; i++ )
-			if ( _nodeBones[i] >= 0 ) set( _nodeBones[i], new Transform( _at[i], turns[i], scale ) );
+			if ( _nodeBones[i] >= 0 ) set( _nodeBones[i], new Transform( _shown[i], turns[i], scale ) );
 		for ( int i = 0; i < _followerBones.Length; i++ )
 		{
 			var follower = _shape.Followers[i];
-			if ( _followerBones[i] >= 0 ) set( _followerBones[i], new Transform( _at[follower.Node] + turns[follower.Node] * (follower.Place * scale), turns[follower.Node], scale ) );
+			if ( _followerBones[i] >= 0 ) set( _followerBones[i], new Transform( _shown[follower.Node] + turns[follower.Node] * (follower.Place * scale), turns[follower.Node], scale ) );
 		}
 	}
 
@@ -333,7 +354,7 @@ public sealed class ClothSimulation
 			(node, end) = (_shape.Nodes[node].Parent, node);
 		}
 		var body = Turn( node, root, bones );
-		Vector3 still = _still[end] - _still[node], now = _at[end] - _at[node];
+		Vector3 still = _still[end] - _still[node], now = _shown[end] - _shown[node];
 		if ( still.Length < 0.01f || now.Length < 0.01f ) return body;
 		return Between( still.Normal, now.Normal ) * body;
 	}
