@@ -16,7 +16,7 @@ public sealed class EffectLook
 	/// <summary>An emitter's texture and how many tiles across and down it is.</summary>
 	public sealed record Sprite( Texture Texture, int Across, int Down );
 
-	sealed record Parts( byte[] Bytes, string[] Lines, EffectSummary Summary, IReadOnlyList<LightSettings> Lights );
+	sealed record Parts( byte[] Bytes, string[] Lines, EffectSummary Summary, IReadOnlyList<LightSettings> Lights, IReadOnlyList<CoronaSettings> Coronas );
 
 	/// <summary>
 	/// How far off it is seen, in metres, from vfx.xtbl's LOD: it fades from Fading_start to Fading_end (0 without), whether it comes back
@@ -36,6 +36,10 @@ public sealed class EffectLook
 
 	/// <summary>Its lights (most have none: Guerrilla's 23 are in muzzle flashes, explosions and the multiplayer flags).</summary>
 	public IReadOnlyList<LightSettings> Lights { get; private init; } = [];
+
+	/// <summary>Its coronas (60 of Guerrilla's 434 visuals have some, 188 in all), and each one's texture, null where it can't be read.</summary>
+	public IReadOnlyList<CoronaSettings> Coronas { get; private init; } = [];
+	public Sprite[] CoronaSprites { get; private init; } = [];
 
 	/// <summary>Whether an emitter isn't drawn.</summary>
 	public bool IsHidden( int emitter ) => Hidden is { } hidden && emitter < hidden.Length && hidden[emitter];
@@ -117,7 +121,8 @@ public sealed class EffectLook
 			if ( await effect.GetOrCreate() is not byte[] bytes || await tiles.GetOrCreate() is not string lines ) return null;
 			try
 			{
-				return new Parts( bytes, lines.Split( '\n', StringSplitOptions.RemoveEmptyEntries ), EffectSummary.Read( bytes ), LightSettings.ReadAll( bytes ) );
+				return new Parts( bytes, lines.Split( '\n', StringSplitOptions.RemoveEmptyEntries ), EffectSummary.Read( bytes ), LightSettings.ReadAll( bytes ),
+					CoronaSettings.ReadAll( bytes ) );
 			}
 			catch ( Exception e ) when ( e is InvalidDataException or NotSupportedException or IndexOutOfRangeException or ArgumentException )
 			{
@@ -133,15 +138,36 @@ public sealed class EffectLook
 		for ( int n = 0; n < sprites.Length; n++ )
 		{
 			hidden[n] = parts.Summary.Emitters[n].Material?.Distorts == true;
-			var textures = parts.Summary.Emitters[n].Material?.Textures;
-			if ( textures is not { Count: > 0 } ) continue;
-			int bitmap = textures.FirstOrDefault( x => x.Sampler == ColourSampler, textures[0] ).Bitmap;
-			if ( bitmap < 0 || bitmap >= parts.Lines.Length ) continue;
-			var line = parts.Lines[bitmap].Split( '\t' );
-			if ( line.Length < 3 || Load( mount, line[0] ) is not { } texture ) continue;
-			sprites[n] = new Sprite( texture, Math.Max( 1, int.Parse( line[1] ) ), Math.Max( 1, int.Parse( line[2] ) ) );
+			sprites[n] = SpriteOf( mount, parts.Lines, parts.Summary.Emitters[n].Material );
 		}
-		return new EffectLook( name, parts.Bytes, sprites, hidden ) { Seen = s_reaches.GetValueOrDefault( visual ), Lights = parts.Lights };
+		var coronaSprites = new Sprite[parts.Coronas.Count];
+		for ( int n = 0; n < coronaSprites.Length && n < parts.Summary.Coronas.Count; n++ )
+			coronaSprites[n] = SpriteOf( mount, parts.Lines, parts.Summary.Coronas[n].Material );
+		return new EffectLook( name, parts.Bytes, sprites, hidden )
+		{
+			Seen = s_reaches.GetValueOrDefault( visual ),
+			Lights = parts.Lights,
+			Coronas = parts.Coronas,
+			CoronaSprites = coronaSprites,
+		};
+	}
+
+	/// <summary>A material's colour texture, as a flip book of its tiles; null if it has none or it can't be read.</summary>
+	static Sprite SpriteOf( Sandbox.Mounting.BaseGameMount mount, string[] lines, EffectSummary.Material material )
+	{
+		var textures = material?.Textures;
+		if ( textures is not { Count: > 0 } ) return null;
+		int bitmap = textures[0].Bitmap;
+		foreach ( var (sampler, each, _) in textures )
+			if ( sampler == ColourSampler )
+			{
+				bitmap = each;
+				break;
+			}
+		if ( bitmap < 0 || bitmap >= lines.Length ) return null;
+		var line = lines[bitmap].Split( '\t' );
+		if ( line.Length < 3 || Load( mount, line[0] ) is not { } texture ) return null;
+		return new Sprite( texture, Math.Max( 1, int.Parse( line[1] ) ), Math.Max( 1, int.Parse( line[2] ) ) );
 	}
 
 	/// <summary>A texture by its name, or null.</summary>

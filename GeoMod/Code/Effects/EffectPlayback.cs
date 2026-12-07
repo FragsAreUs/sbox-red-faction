@@ -42,7 +42,20 @@ public sealed class KeyCurve
 		return values[^1];
 	}
 
-	public float Number( float time ) => At( time )[0];
+	/// <summary>Its first number at a time, as <see cref="At"/> but making nothing.</summary>
+	public float Number( float time )
+	{
+		if ( times.Length == 0 || values[0].Length == 0 ) return 0;
+		if ( time <= times[0] || times.Length == 1 ) return values[0][0];
+		for ( int k = 1; k < times.Length; k++ )
+		{
+			if ( time > times[k] ) continue;
+			float span = times[k] - times[k - 1];
+			float f = span <= 0 ? 1 : (time - times[k - 1]) / span;
+			return values[k - 1][0] + (values[k][0] - values[k - 1][0]) * f;
+		}
+		return values[^1][0];
+	}
 
 	/// <summary>
 	/// One of its numbers at a part (0 to 1) of the effect's time, its keys spread evenly over it whatever their times say: Guerrilla's
@@ -594,27 +607,49 @@ public sealed class EffectSimulation
 }
 
 /// <summary>
-/// A corona: a glow facing the camera, drawn added to what is behind it (Guerrilla's PDB:
-/// vfx_effect_template::corona, laid out with 4-byte offsets: 0x108 bytes). Its curves run over the effect's time:
-/// position, radius at near and far (blended by the camera's distance between the radius distances), its width as a
-/// part of its height (a streak when small), its colour at near and far (blended by the colour distances), saturation
-/// and an intensity it is multiplied by. Distances in metres.
+/// A corona: a glow facing the camera, added to what is behind it (Guerrilla's PDB: vfx_effect_template::corona, laid out with
+/// 4-byte offsets: 0x108 bytes). Type 0 is laid on the screen, its sizes parts of half the screen's width; type 1 lies in the
+/// world, its sizes in metres (rl_corona's vertex shader: a type over 0.5 is placed in the world). Its numbers are keyed by the
+/// effect's seconds, each two keys blended by their times (vfx_effect::update_render, RM 0xCB3B9C on); its place and colours by
+/// the part of the effect's time gone, their keys spread evenly whatever their times say (vfx_interpolate_vector and
+/// vfx_interpolate_vector4, RM 0xC9B990, as <see cref="KeyCurve.Across"/>). How they are drawn: rl_corona's shaders.
+/// +0x00 name, +0x04 material (0x30), +0x34 type, then (offset, count) of the rotation offset's keys at +0x38, and (count, offset)
+/// pairs: +0x40 position (+0x44 two flags), +0x4C rotation, +0x54 scale, +0x5C radius at near, +0x64 at far, +0x6C width scale,
+/// +0x74 visibility radius, +0x7C colour at near, +0x84 at far, +0x8C position offset, +0x94 saturation, +0x9C rotation scale,
+/// +0xA4 intensity scale, +0xAC intensity's exponential decay, +0xB4 opacity's (unused by the shader), +0xBC/+0xC4 the radius's
+/// distances, +0xCC/+0xD4 the colour's, +0xDC radius exponential decay, +0xE4 view fade scale, +0xEC its decay, +0xF4 opacity's
+/// and +0xFC radius's visibility decays; +0x104 whether the view fade changes its intensity, opacity and radius. Distances in metres.
 /// </summary>
 public sealed class CoronaSettings
 {
+	public const int OnScreen = 0, InWorld = 1;
+
 	public required string Name { get; init; }
+	public required int Type { get; init; }
 	public required KeyCurve Position { get; init; }
 	public required KeyCurve RadiusNear { get; init; }
 	public required KeyCurve RadiusFar { get; init; }
 	public required KeyCurve WidthScale { get; init; }
+	public required KeyCurve VisibilityRadius { get; init; }
 	public required KeyCurve ColourNear { get; init; }
 	public required KeyCurve ColourFar { get; init; }
+	public required KeyCurve PositionOffset { get; init; }
 	public required KeyCurve Saturation { get; init; }
+	public required KeyCurve RotationScale { get; init; }
+	public required KeyCurve RotationOffset { get; init; }
 	public required KeyCurve Intensity { get; init; }
+	public required KeyCurve IntensityDecay { get; init; }
 	public required KeyCurve RadiusDistanceNear { get; init; }
 	public required KeyCurve RadiusDistanceFar { get; init; }
 	public required KeyCurve ColourDistanceNear { get; init; }
 	public required KeyCurve ColourDistanceFar { get; init; }
+	public required KeyCurve ViewFadeScale { get; init; }
+	public required KeyCurve ViewFadeDecay { get; init; }
+	public required KeyCurve OpacityVisibilityDecay { get; init; }
+	public required KeyCurve RadiusVisibilityDecay { get; init; }
+	public required bool ViewFadeIntensity { get; init; }
+	public required bool ViewFadeOpacity { get; init; }
+	public required bool ViewFadeRadius { get; init; }
 
 	public static IReadOnlyList<CoronaSettings> ReadAll( byte[] bytes )
 	{
@@ -624,7 +659,7 @@ public sealed class CoronaSettings
 		for ( int i = 0; i < count && list != 0xFFFFFFFF && list + 0x108L * (i + 1) <= bytes.Length; i++ )
 		{
 			int c = (int)list + 0x108 * i;
-			// A float curve: (count, offset) at +at; a 4-number one has 32-byte keys (time, 12 bytes of padding, the colour).
+			// A float curve: (count, offset) at +at, 8-byte keys (time, value); a 4-number one has 32-byte keys (time, 12 bytes of padding, the colour).
 			KeyCurve Float( int at, float fallback ) =>
 				KeyCurve.Read( bytes, BitConverter.ToInt32( bytes, c + at ), BitConverter.ToUInt32( bytes, c + at + 4 ), 1, 8, 4, KeyCurve.Constant( fallback ) );
 			KeyCurve Colour( int at ) =>
@@ -633,35 +668,36 @@ public sealed class CoronaSettings
 			coronas.Add( new CoronaSettings
 			{
 				Name = nameAt < bytes.Length ? System.Text.Encoding.Latin1.GetString( bytes, (int)nameAt, Math.Max( 0, Array.IndexOf( bytes, (byte)0, (int)nameAt ) - (int)nameAt ) ) : "",
+				Type = BitConverter.ToInt32( bytes, c + 0x34 ),
 				// The position's count is at +0x40, its keys' offset at +0x48 (+0x44 holds two flags).
 				Position = KeyCurve.Read( bytes, BitConverter.ToInt32( bytes, c + 0x40 ), BitConverter.ToUInt32( bytes, c + 0x48 ), 3, 16, 4, KeyCurve.Constant( 0, 0, 0 ) ),
+				// The rotation offset's offset comes before its count.
+				RotationOffset = KeyCurve.Read( bytes, BitConverter.ToInt32( bytes, c + 0x3C ), BitConverter.ToUInt32( bytes, c + 0x38 ), 1, 8, 4, KeyCurve.Constant( 0 ) ),
 				RadiusNear = Float( 0x5C, 1 ),
 				RadiusFar = Float( 0x64, 1 ),
 				WidthScale = Float( 0x6C, 1 ),
+				VisibilityRadius = Float( 0x74, 0 ),
 				ColourNear = Colour( 0x7C ),
 				ColourFar = Colour( 0x84 ),
+				PositionOffset = Float( 0x8C, 0 ),
 				Saturation = Float( 0x94, 1 ),
-				Intensity = Float( 0xA4, 1 ),
+				RotationScale = Float( 0x9C, 0 ),
+				Intensity = Float( 0xA4, 0 ),
+				IntensityDecay = Float( 0xAC, 1 ),
 				RadiusDistanceNear = Float( 0xBC, 0 ),
 				RadiusDistanceFar = Float( 0xC4, 100 ),
 				ColourDistanceNear = Float( 0xCC, 0 ),
 				ColourDistanceFar = Float( 0xD4, 100 ),
+				ViewFadeScale = Float( 0xE4, 0 ),
+				ViewFadeDecay = Float( 0xEC, 1 ),
+				OpacityVisibilityDecay = Float( 0xF4, 1 ),
+				RadiusVisibilityDecay = Float( 0xFC, 1 ),
+				ViewFadeIntensity = bytes[c + 0x104] != 0,
+				ViewFadeOpacity = bytes[c + 0x105] != 0,
+				ViewFadeRadius = bytes[c + 0x106] != 0,
 			} );
 		}
 		return coronas;
-	}
-
-	static float Between( float distance, float near, float far ) => far <= near ? 0 : Math.Clamp( (distance - near) / (far - near), 0, 1 );
-
-	/// <summary>Its size (half its height, half its width) and colour at a time, seen from a distance.</summary>
-	public (float HalfHeight, float HalfWidth, Vec4 Colour, float Saturation) At( float time, float distance )
-	{
-		float r = Between( distance, RadiusDistanceNear.Number( time ), RadiusDistanceFar.Number( time ) );
-		float radius = RadiusNear.Number( time ) + (RadiusFar.Number( time ) - RadiusNear.Number( time )) * r;
-		float c = Between( distance, ColourDistanceNear.Number( time ), ColourDistanceFar.Number( time ) );
-		Vec4 colour = Vec4.Lerp( ColourNear.Vector4( time ), ColourFar.Vector4( time ), c );
-		return (radius, radius * Math.Max( 0.01f, WidthScale.Number( time ) ), colour * new Vec4( Intensity.Number( time ), Intensity.Number( time ), Intensity.Number( time ), 1 ),
-				Math.Clamp( Saturation.Number( time ), 0, 1 ));
 	}
 }
 

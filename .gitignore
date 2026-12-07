@@ -30,6 +30,7 @@ TestGame/Code/GeoMod/
 TestGame/Code/Engine/
 TestGame/Assets/shaders/*
 !TestGame/Assets/shaders/rfg_voxel_ground.shader
+!TestGame/Assets/shaders/rfg_corona.shader
 RfaTest/Code/GeoMod/
 RfaTest/Code/Engine/
 RfaTest/Assets/shaders/

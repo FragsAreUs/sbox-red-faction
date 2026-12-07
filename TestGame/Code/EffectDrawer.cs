@@ -73,7 +73,7 @@ public sealed class EffectVisual
 /// turned by its angle or stretched along its flight; one an orientor turns lying in the world; a ribbon a strip through its
 /// particles. Back to front, with rfg_particle.shader.
 /// </summary>
-public sealed class EffectDrawer : GameObjectSystem<EffectDrawer>
+public sealed partial class EffectDrawer : GameObjectSystem<EffectDrawer>
 {
 	const float M = 39.37f;
 	/// <summary>The most squares drawn at once.</summary>
@@ -212,6 +212,7 @@ public sealed class EffectDrawer : GameObjectSystem<EffectDrawer>
 		(_right, _up, _ahead) = (turn.Right, turn.Up, turn.Forward);
 		_pieces.Clear();
 		_lights.Begin();
+		BeginCoronas();
 		foreach ( var visual in _running )
 		{
 			if ( _far.Contains( visual ) ) continue;
@@ -219,11 +220,13 @@ public sealed class EffectDrawer : GameObjectSystem<EffectDrawer>
 			_tint = visual.Tint;
 			Add( visual );
 			_lights.Light( visual );
+			AddCoronas( visual );
 		}
 		_lights.End();
 		_opacity = 1;
 		_tint = Vector3.One;
 		Draw();
+		DrawCoronas();
 	}
 
 	/// <summary>Keeps what it sent where it was in the world, as it moves.</summary>
@@ -510,6 +513,7 @@ public sealed class EffectDrawer : GameObjectSystem<EffectDrawer>
 	{
 		if ( _drawn.IsValid() ) _drawn.Delete();
 		_buffer?.Dispose();
+		RemoveCoronas();
 		_running.Clear();
 		_lights.Clear();
 		base.Dispose();
