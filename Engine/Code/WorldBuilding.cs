@@ -411,11 +411,12 @@ public sealed partial class WorldBuilding
 		// The biggest first, as they don't all come loose in one frame
 		bool fell = false;
 		var settled = Structure.Settle();
+		Hush( settled );
 		if ( settled.Count > 1 ) settled.Sort( ( a, b ) => b.Pieces.Count.CompareTo( a.Pieces.Count ) );
 		foreach ( var (part, was, pieces) in settled )
 		{
-			fell |= was == 0;
-			if ( was == 0 && pieces.Count > 0 && CameOff is { } off )
+			fell |= was == 0 && !Quiet( part );
+			if ( was == 0 && pieces.Count > 0 && CameOff is { } off && !Quiet( part ) )
 			{
 				var middle = Vector3.Zero;
 				foreach ( int n in pieces ) middle += File.Pieces[n].Centre;
@@ -469,7 +470,8 @@ public sealed partial class WorldBuilding
 
 	void MakeChunk( int part, Chunk from, List<int> pieces )
 	{
-		if ( from is null ) Lost?.Invoke( this, pieces );
+		bool quiet = _quietParts.Remove( part );
+		if ( from is null && !quiet ) Lost?.Invoke( this, pieces );
 		// Each shape that goes has what moves weighed anew, all of it
 		var moves = from?.Body is { } body0 && body0.IsValid() && body0.BodyType == PhysicsBodyType.Dynamic && (long)pieces.Count * from.Pieces.Count > ManyOff ? body0 : null;
 		var (was, turned, asleep) = moves is null ? default : (moves.Velocity, moves.AngularVelocity, moves.Sleeping);
@@ -519,7 +521,7 @@ public sealed partial class WorldBuilding
 		var size = Size( pieces );
 		float longest = MathF.Max( size.x, MathF.Max( size.y, size.z ) ), mass = MathF.Max( 1, pieces.Sum( x => File.Pieces[x].Mass ) );
 		bool small = longest < 1.5f || size.x * size.y * size.z < 0.1f || mass < 200;
-		if ( small && pieces.Count <= 2 && Crowded?.Invoke() == true )
+		if ( small && pieces.Count <= 2 && !quiet && Crowded?.Invoke() == true )
 		{
 			foreach ( int n in pieces )
 			{
@@ -547,7 +549,7 @@ public sealed partial class WorldBuilding
 		// A push gives it no more than 20 metres a second
 		if ( push.Length > 0.01f ) body.Velocity += place.NormalToWorld( push.Normal ) * MathF.Min( 20, push.Length / body.Mass ) * M;
 		if ( from is not null ) (chunk.Heavy, chunk.HeavyFor, chunk.SliceIn, chunk.HasHit) = (from.Heavy, from.HeavyFor, from.SliceIn, from.HasHit);
-		if ( from is null && Structure.TornAt( pieces ) is { } torn )
+		if ( from is null && !quiet && Structure.TornAt( pieces ) is { } torn )
 		{
 			bool pushed = push.LengthSquared > mass;
 			bool leans = chunk.Large && Lean( chunk, pieces );
@@ -556,6 +558,7 @@ public sealed partial class WorldBuilding
 		}
 		(chunk.Velocity, chunk.Spin, chunk.Middle) = (body.Velocity, body.AngularVelocity, body.MassCenter);
 		Watch( chunk );
+		if ( quiet ) CameLoose?.Invoke( this );
 	}
 
 	/// <summary>How big pieces are together, in metres.</summary>

@@ -8,7 +8,7 @@ namespace RedFaction;
 /// A game's map round a viewer (Guerrilla's campaign, Armageddon's plan): zones load and unload as it moves. Files are read and unpacked on
 /// other threads; what must be made on the main thread is made a little each frame.
 /// </summary>
-public sealed class WorldStreamer : Component
+public sealed partial class WorldStreamer : Component
 {
 	/// <summary>The width of a zone in s&amp;box's units: the game's, see <see cref="Edition"/>.</summary>
 	public static float ZoneSize => Edition.ZoneSize;
@@ -83,6 +83,9 @@ public sealed class WorldStreamer : Component
 		public Dictionary<uint, string> Uses = new();
 		/// <summary>The pieces its buildings hold on to the world by (ZoneLinks.Anchors), by handle.</summary>
 		public Dictionary<uint, int[]> Anchors = new();
+		/// <summary>Its hinges (ZoneJoints), and the handles of what hangs on them.</summary>
+		public List<ZoneJoints.Hinge> Hinges = new();
+		public HashSet<uint> Hung = new();
 		public readonly Dictionary<uint, List<uint>> Holds = new();
 		public readonly Dictionary<uint, int> Index = new();
 		public readonly HashSet<int> Reading = new();
@@ -154,6 +157,7 @@ public sealed class WorldStreamer : Component
 			if ( !on ) break;
 		}
 		UpdateBuildings( at );
+		using ( Slow.Time( "joints" ) ) UpdateJoints();
 		using ( Slow.Time( "far" ) ) DrawFar( at, watch );
 		ThingsDrawn = _zones.Values.Sum( x => x.Drawn.Count );
 	}
@@ -171,8 +175,12 @@ public sealed class WorldStreamer : Component
 			var loader = _mount.GetByPath( $"mount://{Edition.Ident}/zones/{zone.Name}.zone" );
 			zone.Data = await GameTask.RunInThreadAsync( async () => new ZoneData( (byte[])await loader.GetOrCreate() ) );
 			if ( _mount.GetByPath( $"mount://{Edition.Ident}/zones/{zone.Name}.objects" ) is { } listing )
-				(zone.Links, zone.Uses, zone.Anchors) = await GameTask.RunInThreadAsync( async () =>
-					await listing.GetOrCreate() is string text ? (ZoneLinks.Read( text ), ZoneLinks.Uses( text ), ZoneLinks.Anchors( text )) : (new(), new(), new()) );
+				(zone.Links, zone.Uses, zone.Anchors, zone.Hinges) = await GameTask.RunInThreadAsync( async () =>
+					await listing.GetOrCreate() is string text
+						? (ZoneLinks.Read( text ), ZoneLinks.Uses( text ), ZoneLinks.Anchors( text ), Edition.IsArmageddon ? new() : ZoneJoints.Read( text ))
+						: (new(), new(), new(), new()) );
+			foreach ( var hinge in zone.Hinges )
+				if ( !zone.Anchors.ContainsKey( hinge.Child ) ) zone.Hung.Add( hinge.Child );
 			await GameTask.MainThread();
 			if ( !this.IsValid() ) return;
 			for ( int n = 0; n < zone.Data.Things.Count; n++ )
@@ -202,6 +210,7 @@ public sealed class WorldStreamer : Component
 
 	void Unload( Zone zone )
 	{
+		RemoveJoints( zone );
 		foreach ( var drawn in zone.Drawn.Values ) drawn.Delete();
 		foreach ( var loose in zone.Loose.Values ) loose.Destroy();
 		foreach ( var ground in zone.Ground ) ground?.Delete();
@@ -666,6 +675,9 @@ public sealed class WorldStreamer : Component
 			Models = models,
 			Sturdy = thing.Rock,
 			Use = zone.Uses.GetValueOrDefault( thing.Handle ),
+			Hangs = Hangs( zone, thing ),
+			CameLoose = Loosened,
+			OnJoint = Joined,
 			Breaks = () =>
 			{
 				_structures[(zone.Name, index)] = structure;
@@ -916,6 +928,7 @@ public sealed class WorldStreamer : Component
 	List<int> AnchorsOf( Zone zone, ZoneData.Thing thing, PieceFile file )
 	{
 		if ( Edition.IsArmageddon || thing.Prop is not null || thing.Rock || file is null ) return null;
+		if ( Hangs( zone, thing ) ) return new();
 		if ( zone.Anchors.TryGetValue( thing.Handle, out var listed ) ) return listed.Where( x => x < file.Pieces.Count ).ToList();
 		var touching = Enumerable.Range( 0, file.Pieces.Count ).Where( n => OnGround( file.Pieces[n].Box.Transform( thing.Place ), GroundTouch ) ).ToList();
 		return touching.Count > 0 || zone.Links.ContainsKey( thing.Handle ) ? touching : null;
@@ -964,11 +977,11 @@ public sealed class WorldStreamer : Component
 			using var holding = Slow.Time( "holding" );
 			foreach ( var chunk in building.Chunks )
 			{
-				// Further away there is no ground it could lie on
+				// Further away there is no ground it could lie on; what hangs on a joint needs none, and waits for what it hangs on (WorldStreamer.Joints)
 				if ( chunk.Going > 0 ) continue;
 				float off = chunk.Middle.Distance( at );
-				if ( off > hold ) chunk.Hold( true );
-				else if ( off < free ) chunk.Hold( false );
+				if ( off > hold || Waits( building ) ) chunk.Hold( true );
+				else if ( off < free || Joined( chunk ) ) chunk.Hold( false );
 				loose++;
 			}
 			float away = building.Prepared ? float.MaxValue : building.Box.ClosestPoint( at ).Distance( at );
@@ -989,9 +1002,10 @@ public sealed class WorldStreamer : Component
 
 	IEnumerable<(BBox Box, float Mass)> LooseIn( BBox box )
 	{
+		// Ours: what hangs on a joint (WorldStreamer.Joints) lies on nothing; Guerrilla's turbines' blades don't weigh on their towers
 		foreach ( var building in Buildings )
 			foreach ( var chunk in building.Chunks )
-				if ( chunk.Body.IsValid() && chunk.Body.GetBounds() is var its && its.Overlaps( box ) ) yield return (its, chunk.Mass);
+				if ( chunk.Body.IsValid() && !Joined( chunk ) && !Waits( building ) && chunk.Body.GetBounds() is var its && its.Overlaps( box ) ) yield return (its, chunk.Mass);
 	}
 
 	/// <summary>Has the oldest loose parts go.</summary>
@@ -1002,7 +1016,7 @@ public sealed class WorldStreamer : Component
 		var still = new List<(WorldBuilding Building, WorldBuilding.Chunk Chunk)>();
 		foreach ( var building in Buildings )
 			foreach ( var chunk in building.Chunks )
-				if ( chunk.Going <= 0 && (chunk.Held || chunk.Body.Sleeping) && chunk.Middle.Distance( eye ) > KeptWithin * 39.37f ) still.Add( (building, chunk) );
+				if ( chunk.Going <= 0 && (chunk.Held || chunk.Body.Sleeping) && chunk.Middle.Distance( eye ) > KeptWithin * 39.37f && !Joined( chunk ) && !Waits( building ) ) still.Add( (building, chunk) );
 		foreach ( var (building, chunk) in still.OrderByDescending( x => x.Chunk.Age ).Take( Math.Min( count, MostGoing ) ) ) building.LetGo( chunk );
 	}
 

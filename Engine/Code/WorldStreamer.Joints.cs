@@ -1,0 +1,154 @@
+using Sandbox.Physics;
+
+namespace RedFaction;
+
+/// <summary>
+/// Guerrilla's hinges (<see cref="ZoneJoints"/>) as s&amp;box's physics joints between the buildings they join: the wind turbines' blades, the
+/// cranes' arms and hooks, the mining machine's blade. What hangs on one is let go once what it hangs on is solid (<see cref="WorldBuilding.Hangs"/>),
+/// so it swings or turns; the joint is made once it is loose, and kept while both are solid. As constraint::stream (RM 0xA39690): at the place and about the axis
+/// of the child's frame as the child stands then, the child and its host not colliding with each other (ours: Guerrilla's world filter leaves
+/// out what a constraint joins, havok_constraint_create RM 0x83CD40 updating it once it is added), limited, with friction, or turned by a motor.
+/// It holds by the piece of each that is nearest its place (rfg_mover::attach_index RM 0x73C8F0; ours: the nearest of all, Guerrilla's within a
+/// metre or the whole mover) and goes with that piece when it comes off (transfer_attached_objects RM 0x71BB40, object_constraint_transfer):
+/// here it is made again on the body that holds that piece now, its limits counted from where it had turned to. Gone with the piece, or with
+/// either building's solidity; taken apart when its zone streams out. None of Guerrilla's breaks by force (every threshold is -1).
+/// </summary>
+public sealed partial class WorldStreamer
+{
+	/// <summary>A hinge as it is made: the joint and the bodies it joins, the pieces it holds by, how far it has turned since it was first made.</summary>
+	sealed class Made
+	{
+		public Sandbox.Physics.HingeJoint Joint;
+		public PhysicsBody Child, Host;
+		/// <summary>The building that hangs, as it was when its pieces were found: made anew when its zone streams in again.</summary>
+		public WorldBuilding Of;
+		public bool Found;
+		public int ChildPiece, HostPiece;
+		/// <summary>In degrees: how far it had turned when it was last made, and since then.</summary>
+		public float Turned, Angle;
+	}
+
+	/// <summary>By zone and hinge; kept while its building is (what it had turned to).</summary>
+	readonly Dictionary<(string Zone, uint Hinge), Made> _joints = new();
+	/// <summary>The bodies joined now: their loose parts aren't tidied away.</summary>
+	readonly HashSet<PhysicsBody> _joinedBodies = new();
+	/// <summary>
+	/// What hangs, loose already, while what it hangs on isn't solid yet: held still until it is (ours: a zone that streams in again lays its
+	/// loose parts where they were, and its buildings are made solid one by one; it would fall, and its joint pull it back into its host).
+	/// </summary>
+	readonly HashSet<WorldBuilding> _waiting = new();
+
+	/// <summary>Ours: s&amp;box's torques are in kilograms × inches² a second², Guerrilla's (Havok's) in newton metres.</summary>
+	const float Torque = 39.37f * 39.37f;
+
+	/// <summary>Whether one of a zone's buildings hangs on a hinge: nothing holds it to the world.</summary>
+	bool Hangs( Zone zone, ZoneData.Thing thing ) => !WholeBuildings && !thing.Rock && thing.Handle != 0 && zone.Hung.Contains( thing.Handle );
+
+	bool Joined( WorldBuilding.Chunk chunk ) => _joinedBodies.Contains( chunk.Body );
+
+	bool Waits( WorldBuilding building ) => _waiting.Contains( building );
+
+	WorldBuilding BuildingOf( Zone zone, uint handle ) => zone.Index.TryGetValue( handle, out int index ) ? zone.Buildings.GetValueOrDefault( index ) : null;
+
+	void UpdateJoints()
+	{
+		_joinedBodies.Clear();
+		_waiting.Clear();
+		foreach ( var zone in _zones.Values )
+		{
+			if ( !zone.Ready ) continue;
+			foreach ( var hinge in zone.Hinges ) UpdateJoint( zone, hinge );
+		}
+	}
+
+	/// <summary>What hangs came loose: its joints are made now, before the physics are stepped.</summary>
+	void Loosened( WorldBuilding building )
+	{
+		foreach ( var zone in _zones.Values )
+		{
+			if ( !zone.Ready || !zone.Index.TryGetValue( building.Thing.Handle, out int index ) || zone.Buildings.GetValueOrDefault( index ) != building ) continue;
+			foreach ( var hinge in zone.Hinges )
+				if ( hinge.Child == building.Thing.Handle ) UpdateJoint( zone, hinge );
+		}
+	}
+
+	void UpdateJoint( Zone zone, ZoneJoints.Hinge hinge )
+	{
+		if ( !_joints.TryGetValue( (zone.Name, hinge.Handle), out var joined ) ) _joints[(zone.Name, hinge.Handle)] = joined = new Made();
+		var child = BuildingOf( zone, hinge.Child );
+		var host = BuildingOf( zone, hinge.Host );
+		if ( child is null || host is null )
+		{
+			if ( child is not null ) _waiting.Add( child );
+			TakeApart( joined );
+			return;
+		}
+		if ( !joined.Found || joined.Of != child )
+		{
+			// Where the pieces are in their file's places, as Guerrilla's are when they stream in; one laid where it was loose has turned as far as it had
+			joined.ChildPiece = child.PieceNearest( hinge.Place ).Piece;
+			joined.HostPiece = host.PieceNearest( host.Place.PointToLocal( child.Place.PointToWorld( hinge.Place ) ) ).Piece;
+			if ( child.Structure.PartOf( joined.ChildPiece ) == 0 ) joined.Turned = 0;
+			(joined.Of, joined.Angle, joined.Found) = (child, 0, true);
+		}
+		var childBody = child.BodyOf( joined.ChildPiece );
+		var hostBody = host.BodyOf( joined.HostPiece );
+		int childPart = child.Structure.PartOf( joined.ChildPiece ), hostPart = host.Structure.PartOf( joined.HostPiece );
+		if ( childPart != 0 && hostPart == 0 && hostBody is null ) _waiting.Add( child );
+		// What hangs comes loose once what it hangs on is there
+		if ( childBody is not null && hostBody is not null ) child.LetGo();
+		// Nothing to join while neither can move (what hangs is being made loose); one held still is joined all the same
+		if ( childBody is null || hostBody is null || childBody == hostBody || childPart == 0 && hostPart == 0 )
+		{
+			TakeApart( joined );
+			return;
+		}
+		_joinedBodies.Add( childBody );
+		_joinedBodies.Add( hostBody );
+		if ( joined.Joint.IsValid() && joined.Child == childBody && joined.Host == hostBody )
+		{
+			joined.Angle = joined.Joint.Angle;
+			// A motor turns on: what was laid asleep, or held still, wakes once it may move
+			if ( hinge.Torque > 0 && childBody.Sleeping && childBody.MotionEnabled ) childBody.Sleeping = false;
+			return;
+		}
+		TakeApart( joined );
+		Join( joined, hinge, childBody, hostBody );
+	}
+
+	/// <summary>The joint made where the child is now: its place and axis are the child's, in the space its pieces have in their building.</summary>
+	static void Join( Made joined, ZoneJoints.Hinge hinge, PhysicsBody child, PhysicsBody host )
+	{
+		var at = child.Transform.PointToWorld( hinge.Place );
+		// s&box's hinge turns about its frame's up
+		var frame = Rotation.FromToRotation( Vector3.Up, child.Transform.NormalToWorld( hinge.Axis ) );
+		var joint = PhysicsJoint.CreateHinge( PhysicsPoint.World( child, at, frame ), PhysicsPoint.World( host, at, frame ) );
+		if ( !joint.IsValid() ) return;
+		joint.Collisions = false;
+		if ( hinge.Limited )
+		{
+			joint.MinAngle = hinge.Least - joined.Turned;
+			joint.MaxAngle = hinge.Most - joined.Turned;
+		}
+		if ( hinge.Torque > 0 ) joint.SetAngularMotor( hinge.Speed, hinge.Torque * Torque );
+		else if ( hinge.Friction > 0 ) joint.Friction = hinge.Friction * Torque;
+		child.Sleeping = false;
+		(joined.Joint, joined.Child, joined.Host) = (joint, child, host);
+	}
+
+	/// <summary>Takes a joint apart, keeping how far it had turned.</summary>
+	static void TakeApart( Made joined )
+	{
+		if ( joined.Joint is null ) return;
+		if ( joined.Joint.IsValid() ) joined.Joint.Remove();
+		joined.Turned += joined.Angle;
+		(joined.Joint, joined.Child, joined.Host, joined.Angle) = (null, null, null, 0);
+	}
+
+	/// <summary>A zone streams out: its joints go before its buildings do.</summary>
+	void RemoveJoints( Zone zone )
+	{
+		foreach ( var ((name, _), joined) in _joints )
+			if ( name == zone.Name ) TakeApart( joined );
+	}
+}

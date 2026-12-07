@@ -62,7 +62,7 @@ public sealed partial class WorldBuilding
 	void GoThrough( WorldStreamer world, Chunk chunk, float delta )
 	{
 		chunk.Slowed = 1;
-		if ( !GoesThrough || chunk.Mass < ThroughFrom || chunk.Held || (chunk.ThroughIn -= delta) > 0 ) return;
+		if ( !GoesThrough || chunk.Mass < ThroughFrom || chunk.Held || Turns( chunk ) || (chunk.ThroughIn -= delta) > 0 ) return;
 		var body = chunk.Body;
 		float speed = body.Velocity.Length / M, turns = body.AngularVelocity.Length * chunk.Largest / 2;
 		if ( body.Sleeping || MathF.Max( speed, turns ) < ThroughAt ) return;

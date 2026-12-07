@@ -96,7 +96,7 @@ public sealed partial class WorldBuilding
 	/// <summary>What lies on what stands breaks it, if it is too heavy for that.</summary>
 	void Press( Chunk chunk, float delta )
 	{
-		bool tells = !chunk.Held && (chunk.Ploughs || GoesThrough && chunk.Mass >= PressesFrom);
+		bool tells = !chunk.Held && !Turns( chunk ) && (chunk.Ploughs || GoesThrough && chunk.Mass >= PressesFrom);
 		if ( tells != chunk.Tells ) chunk.Body.EnableTouchPersists = chunk.Tells = tells;
 		if ( !tells || chunk.Mass < PressesFrom || (chunk.PressIn -= delta) > 0 ) return;
 		chunk.PressIn = PressesEvery;
