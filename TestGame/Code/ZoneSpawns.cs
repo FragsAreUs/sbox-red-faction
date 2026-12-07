@@ -78,7 +78,8 @@ public sealed class ZoneSpawns : GameObjectSystem<ZoneSpawns>
 	static readonly Queue<string> s_readOrder = new();
 	const int ReadsKept = 24;
 
-	static async Task<IReadOnlyList<Thing>> ReadOnce( string zone )
+	/// <summary>A zone's objects, read again and not kept: for going over every zone once without pushing out those kept.</summary>
+	public static async Task<IReadOnlyList<Thing>> ReadOnce( string zone )
 	{
 		var mount = await Sandbox.Mounting.Directory.Mount( Edition.Ident );
 		if ( mount?.GetByPath( $"mount://{Edition.Ident}/zones/{zone}.objects" ) is not { } loader ) return new List<Thing>();

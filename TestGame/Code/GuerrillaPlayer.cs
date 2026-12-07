@@ -101,7 +101,7 @@ public sealed class GuerrillaPlayer : Component
 	public bool Down => GetComponent<BodyRagdoll>()?.Limp ?? false;
 	/// <summary>When he comes back after dying (Time.Now).</summary>
 	float _backAt = -1;
-	/// <summary>How long after dying he comes back where he started, in seconds. Ours: Guerrilla's death screen and safehouses are still to come.</summary>
+	/// <summary>How long after dying he comes back at a safehouse, in seconds. Ours: Guerrilla's death screen is still to come.</summary>
 	const float DeadFor = 6;
 
 	async Task Dress()
@@ -739,11 +739,18 @@ public sealed class GuerrillaPlayer : Component
 		var ragdoll = BodyRagdoll.Start( _body, true, 0 );
 		if ( ragdoll is not null && hurt.Push > 0 ) ragdoll.Push( hurt.Place, hurt.Way * hurt.Push );
 		_backAt = Time.Now + DeadFor;
+		_ = Safehouses.Read();
 	}
 
-	/// <summary>Back where he started, whole.</summary>
+	/// <summary>Back at the nearest safehouse, whole; where he started if there is none.</summary>
 	void ComeBack()
 	{
+		// The safehouses are read from every zone the first time he dies
+		if ( !Safehouses.Read().IsCompleted )
+		{
+			_backAt = Time.Now + 0.5f;
+			return;
+		}
 		_backAt = -1;
 		if ( GetComponent<BodyRagdoll>() is { } ragdoll )
 		{
@@ -752,7 +759,7 @@ public sealed class GuerrillaPlayer : Component
 		}
 		Thing.Heal();
 		if ( _weapons.IsValid() ) _weapons.PutAway( this, false );
-		PutAt( Home );
+		PutAt( Safehouses.SpotFor( WorldPosition )?.Position ?? Home );
 	}
 
 	/// <summary>His voice, pain at most every 2 s (human_play_pain_sound).</summary>
