@@ -3,8 +3,9 @@ using GeoMod.Characters;
 namespace GeoMod.Guerrilla;
 
 /// <summary>
-/// Every mesh file as it is (mount://rfg/meshes/...), every thing of items_3d.xtbl (mount://rfg/items/...), the mountains outside the map
-/// (mount://rfg/landmarks/...) and the textures in texture packs that aren't files of their own (mount://rfg/textures/...).
+/// Every mesh file as it is (mount://rfg/meshes/...), the sky's clouds and far mountains for game code (mount://rfg/meshes/skybox_clouds.sky),
+/// every thing of items_3d.xtbl (mount://rfg/items/...), the mountains outside the map (mount://rfg/landmarks/...) and the textures in texture
+/// packs that aren't files of their own (mount://rfg/textures/...).
 /// </summary>
 public partial class GuerrillaMount
 {
@@ -20,6 +21,7 @@ public partial class GuerrillaMount
 				context.Add( ResourceType.Model, $"meshes/{BaseName( file )}", new MeshLoader( BaseName( file ), null, null, true ) );
 				models++;
 			}
+			if ( HasFile( SkyLoader.Mesh + ".csmesh_pc" ) ) context.Add( ResourceType.Binary, $"meshes/{SkyLoader.Mesh}.sky", new SkyLoader() );
 			foreach ( var file in FilesNamed( "", ".ccmesh_pc" ) )
 			{
 				context.Add( ResourceType.Model, $"meshes/{BaseName( file )}", new MeshLoader( BaseName( file ), rigs.GetValueOrDefault( BaseName( file ) ), null, false ) );

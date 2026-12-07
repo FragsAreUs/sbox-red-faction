@@ -5,7 +5,7 @@ namespace RedFaction;
 /// <summary>
 /// Guerrilla's time of day on its world: each district's curves (terr01_&lt;district&gt;.dtodx), blended by where the camera is as
 /// Guerrilla blends them, give the sun's and the ambient light's colour, the haze (rfg_*.shader's RfgFogged), the sky's colours
-/// (rfg_sky.shader) and the picture's colour correction; terr01.gtodx gives where the sun is. The clock runs as Guerrilla's: a
+/// (rfg_sky.shader), its clouds and far mountains (<see cref="WorldSky"/>) and the picture's colour correction; terr01.gtodx gives where the sun is. The clock runs as Guerrilla's: a
 /// day in half an hour.
 /// </summary>
 public sealed class WorldLook : Component
@@ -46,6 +46,9 @@ public sealed class WorldLook : Component
 	SkyBox2D _skyBox;
 	Material _skyBefore;
 	bool _indirectBefore;
+	WorldSky _clouds;
+	Func<string, Vector3, Vector3> _colorOf;
+	Func<string, float, float> _numberOf;
 
 	protected override void OnUpdate()
 	{
@@ -159,6 +162,12 @@ public sealed class WorldLook : Component
 		Both( attributes, "RfgSun", new Vector4( sunWay, size ) );
 		Both( attributes, "RfgSunColor", sunTint * opacity * tint * SkyBrightness );
 
+		// The clouds and far mountains over it
+		_clouds ??= new WorldSky();
+		_colorOf ??= Color;
+		_numberOf ??= Number;
+		_clouds.Update( camera, Edition.Ident, new WorldSky.Look( hour, _colorOf, _numberOf, tint, SkyBrightness, fogDist, fogColor, FarClip, eye, _world.FogCameraFollow ) );
+
 		_skyBox ??= Scene.GetAllComponents<SkyBox2D>().FirstOrDefault();
 		if ( _skyBox.IsValid() && _skyBox.SkyMaterial != _sky )
 		{
@@ -212,6 +221,8 @@ public sealed class WorldLook : Component
 
 	protected override void OnDestroy()
 	{
+		_clouds?.Dispose();
+		_clouds = null;
 		var attributes = Scene.RenderAttributes;
 		attributes.Set( "RfgFogDist", Vector4.Zero );
 		if ( _skyBox.IsValid() && _skyBefore is not null )
