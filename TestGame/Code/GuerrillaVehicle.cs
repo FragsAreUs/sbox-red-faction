@@ -187,7 +187,8 @@ public sealed class GuerrillaVehicle : Component, Component.ICollisionListener
 	bool WaitForGround()
 	{
 		var world = Scene.GetAllComponents<WorldStreamer>().FirstOrDefault();
-		bool there = !world.IsValid() || world.HeightAt( WorldPosition ) is not null;
+		// Ours: the ground is solid only near the viewer (WorldStreamer.SolidWithin), so it waits until something is under it, not only the height map
+		bool there = !world.IsValid() || world.HeightAt( WorldPosition ) is not null && Scene.Trace.Ray( WorldPosition + Vector3.Up * 4 * M, WorldPosition + Vector3.Down * 100 * M ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "player" ).Run().Hit;
 		if ( !Waiting )
 		{
 			// The world went away from under it

@@ -45,6 +45,8 @@ public sealed class VehicleDriver : Component
 	Transform _from;
 
 	public GuerrillaVehicle Vehicle { get; private set; }
+	/// <summary>The one he last got into (Guerrilla's player keeps its handle at +0x294C; read by 0xA3E590).</summary>
+	public GuerrillaVehicle Last { get; private set; }
 	/// <summary>Whether he sits at the wheel.</summary>
 	public bool Drives => _doing == Steps.Drive;
 	/// <summary>Whether the key for it is for a vehicle now: he is at one, or near enough to get into it.</summary>
@@ -119,6 +121,7 @@ public sealed class VehicleDriver : Component
 		}
 		var best = ways.MinBy( x => x.Away );
 		Vehicle.Driver = this;
+		Last = Vehicle;
 		_at = best.Place;
 		_ahead.Clear();
 		foreach ( var step in best.Steps ) _ahead.Enqueue( step );
