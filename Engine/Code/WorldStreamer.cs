@@ -83,6 +83,8 @@ public sealed partial class WorldStreamer : Component
 		public Dictionary<uint, string> Uses = new();
 		/// <summary>The pieces its buildings hold on to the world by (ZoneLinks.Anchors), by handle.</summary>
 		public Dictionary<uint, int[]> Anchors = new();
+		/// <summary>The shape cutters that reach its buildings (ZoneShapeCutters), by handle: those are in parts from the start.</summary>
+		public Dictionary<uint, List<ZoneShapeCutters.Cutter>> Cutters = new();
 		/// <summary>Its hinges (ZoneJoints), and the handles of what hangs on them.</summary>
 		public List<ZoneJoints.Hinge> Hinges = new();
 		public HashSet<uint> Hung = new();
@@ -175,10 +177,11 @@ public sealed partial class WorldStreamer : Component
 			var loader = _mount.GetByPath( $"mount://{Edition.Ident}/zones/{zone.Name}.zone" );
 			zone.Data = await GameTask.RunInThreadAsync( async () => new ZoneData( (byte[])await loader.GetOrCreate() ) );
 			if ( _mount.GetByPath( $"mount://{Edition.Ident}/zones/{zone.Name}.objects" ) is { } listing )
-				(zone.Links, zone.Uses, zone.Anchors, zone.Hinges) = await GameTask.RunInThreadAsync( async () =>
+				(zone.Links, zone.Uses, zone.Anchors, zone.Cutters, zone.Hinges) = await GameTask.RunInThreadAsync( async () =>
 					await listing.GetOrCreate() is string text
-						? (ZoneLinks.Read( text ), ZoneLinks.Uses( text ), ZoneLinks.Anchors( text ), Edition.IsArmageddon ? new() : ZoneJoints.Read( text ))
-						: (new(), new(), new(), new()) );
+						? (ZoneLinks.Read( text ), ZoneLinks.Uses( text ), ZoneLinks.Anchors( text ), Edition.IsArmageddon ? new() : ZoneShapeCutters.Read( text ),
+							Edition.IsArmageddon ? new() : ZoneJoints.Read( text ))
+						: (new(), new(), new(), new(), new()) );
 			foreach ( var hinge in zone.Hinges )
 				if ( !zone.Anchors.ContainsKey( hinge.Child ) ) zone.Hung.Add( hinge.Child );
 			await GameTask.MainThread();
@@ -431,26 +434,30 @@ public sealed partial class WorldStreamer : Component
 			var thing = zone.Data.Things[index];
 			var path = PathOf( thing );
 			if ( !_models.ContainsKey( path ) && !Read( thing, path ) ) return true;  // being read on another thread: the rest waits
-			if ( zone.Buildings.ContainsKey( index ) && zone.Buildings[index].Broken || IsBroken( zone, index ) )
+			if ( zone.Buildings.ContainsKey( index ) && zone.Buildings[index].Broken || IsBroken( zone, index ) || IsCut( zone, thing ) )
 			{
 				if ( !zone.Solid.ContainsKey( index ) && zone.Reading.Add( index ) ) _ = Solidify( zone, index, thing );
 				zone.Next++;
 				continue;
 			}
 
-			using ( Slow.Time( thing.Rock ? "rocks drawn" : "buildings drawn" ) )
-			{
-				Make( thing.Name, () =>
-				{
-					if ( !_models.TryGetValue( path, out var model ) || model is null ) model = _models[path] = Model.Load( path );
-					if ( model is not null && !model.IsError ) zone.Drawn[index] = new SceneObject( Scene.SceneWorld, model, thing.Place );
-					else Failed++;
-				} );
-			}
+			using ( Slow.Time( thing.Rock ? "rocks drawn" : "buildings drawn" ) ) DrawWhole( zone, index, thing );
 			zone.Next++;
 			if ( watch.Elapsed.TotalMilliseconds > Budget ) return false;
 		}
 		return true;
+	}
+
+	/// <summary>A zone's thing drawn whole, with its own model.</summary>
+	void DrawWhole( Zone zone, int index, ZoneData.Thing thing )
+	{
+		var path = PathOf( thing );
+		Make( thing.Name, () =>
+		{
+			if ( !_models.TryGetValue( path, out var model ) || model is null ) model = _models[path] = Model.Load( path );
+			if ( model is not null && !model.IsError ) zone.Drawn[index] = new SceneObject( Scene.SceneWorld, model, thing.Place );
+			else Failed++;
+		} );
 	}
 
 	/// <summary>The model a zone's thing is drawn with: a rock's, or a building's whole object.</summary>
@@ -659,12 +666,24 @@ public sealed partial class WorldStreamer : Component
 			zone.Reading.Remove( index );
 			return;
 		}
+		// A building to cut whose pieces couldn't be read is drawn whole, as one that isn't cut
+		if ( IsCut( zone, thing ) && file is not { Pieces.Count: > 0 } && !IsBroken( zone, index ) )
+		{
+			zone.Cutters.Remove( thing.Handle );
+			DrawWhole( zone, index, thing );
+		}
 		var slow = Slow.Time( "solidify" );
 		var body = NewBody( thing.Place );
 		if ( !_structures.TryGetValue( (zone.Name, index), out var structure ) )
 		{
 			structure = new Structure( file ?? PieceFile.None, box => OnGround( box.Transform( thing.Place ) ), AnchorsOf( zone, thing, file ) );
 			Tie( zone, thing, structure );
+			// Guerrilla's pre-made damage: cut once, and kept as what was broken is
+			if ( IsCut( zone, thing ) )
+			{
+				ZoneShapeCutters.Apply( structure, thing.Place, zone.Cutters[thing.Handle] );
+				_structures[(zone.Name, index)] = structure;
+			}
 		}
 		var building = new WorldBuilding( Scene, structure, thing.Name, thing.Uid, thing.Place, body, _held )
 		{
@@ -775,6 +794,9 @@ public sealed partial class WorldStreamer : Component
 	readonly Dictionary<(string, int), Structure> _structures = new();
 
 	bool IsBroken( Zone zone, int index ) => _structures.ContainsKey( (zone.Name, index) );
+
+	/// <summary>Whether a zone's shape cutters cut a building of it (ZoneShapeCutters): it is in parts from the start.</summary>
+	bool IsCut( Zone zone, ZoneData.Thing thing ) => !WholeBuildings && !thing.Rock && thing.Handle != 0 && zone.Cutters.ContainsKey( thing.Handle );
 
 	/// <summary>A prop held fixed is knocked loose (Guerrilla's dislodging): it is a loose prop from now on, once it is near. Nothing if it is in parts.</summary>
 	/// <param name="now">Whether it moves at once, to be pushed by what knocked it loose; otherwise it does in a while, a few a frame.</param>
