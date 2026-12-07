@@ -50,7 +50,8 @@ public sealed partial class WorldBuilding
 		if ( _heapOf.Remove( n, out var cell ) && _heaps.TryGetValue( cell, out var heap ) )
 		{
 			heap.Pieces.Remove( n );
-			_left.Add( cell );
+			Scatter( heap );
+			_left[cell] = Time.Now;
 		}
 		_returning[n] = ComesBackIn;
 		if ( _pieces.TryGetValue( n, out var drawn ) )

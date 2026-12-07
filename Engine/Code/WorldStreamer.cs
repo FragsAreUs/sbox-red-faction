@@ -961,6 +961,7 @@ public sealed class WorldStreamer : Component
 		foreach ( var building in _updating )
 		{
 			building.Update( this, Time.Delta );
+			using var holding = Slow.Time( "holding" );
 			foreach ( var chunk in building.Chunks )
 			{
 				// Further away there is no ground it could lie on
@@ -975,10 +976,13 @@ public sealed class WorldStreamer : Component
 		}
 		_updating.Clear();
 		_updating.AddRange( Buildings );
-		foreach ( var building in _updating ) building.GoOn();
+		using ( Slow.Time( "going on" ) )
+			foreach ( var building in _updating ) building.GoOn();
 		_loose = loose;
-		if ( next is not null && _preparing is not { IsCompleted: false } ) _preparing = next.Prepare();
-		if ( loose > MostLoose && Time.Now >= _tidyAt ) Tidy( loose - MostLoose );
+		if ( next is not null && _preparing is not { IsCompleted: false } )
+			using ( Slow.Time( "preparing" ) ) _preparing = next.Prepare();
+		if ( loose > MostLoose && Time.Now >= _tidyAt )
+			using ( Slow.Time( "tidying" ) ) Tidy( loose - MostLoose );
 	}
 
 	readonly List<WorldBuilding> _updating = new();

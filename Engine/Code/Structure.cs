@@ -369,7 +369,7 @@ public sealed partial class Structure
 	/// <summary>The groups of a part's pieces that don't lead to the ground.</summary>
 	List<List<int>> Loose( int part )
 	{
-		var seen = new bool[_part.Length];
+		var seen = Unseen();
 		if ( part == 0 )
 			for ( int n = 0; n < _part.Length; n++ )
 				if ( _part[n] == 0 && (_anchored[n] || Tied( n )) && !seen[n] ) Walk( n, seen );
@@ -383,6 +383,19 @@ public sealed partial class Structure
 	{
 		while ( _cracked.TryDequeue( out int n ) )
 			foreach ( int link in File.Pieces[n].Links ) Break( link );
+	}
+
+	bool[] _seen;
+
+	/// <summary>
+	/// A flag for each piece, all cleared, and kept for the next time: one made each time was asked for each part that broke, and at each
+	/// height of each test for tipping over, of buildings of thousands of pieces.
+	/// </summary>
+	bool[] Unseen()
+	{
+		if ( _seen is null ) _seen = new bool[_part.Length];
+		else Array.Clear( _seen );
+		return _seen;
 	}
 
 	/// <summary>All that a piece holds up: glass holds nothing but glass.</summary>

@@ -13,6 +13,9 @@ namespace RedFaction;
 /// drawn until its mesh has been made, some frames later, so a heap's new model is drawn out of sight for a while first: until it
 /// takes over, what joins is still drawn alone beside the old model, and once a piece has left, the old model is gone and the
 /// rest are drawn alone, not to show the piece that left where it was.
+/// Heaps that have lain still a while are drawn together a block of them at a time (ours): a heap costs a draw for each of its
+/// materials, and a building's rubble lay in tens of heaps of much the same materials. Their own models are kept, not drawn: once
+/// one of them changes, the block is gone and they are drawn again at once. A model's mesh can't be changed once it is made.
 /// </summary>
 public sealed partial class WorldBuilding
 {
@@ -24,9 +27,33 @@ public sealed partial class WorldBuilding
 		/// <summary>Its next model, drawn out of sight till its mesh is made; and when it takes over.</summary>
 		public SceneObject Next;
 		public float ReadyAt;
+		/// <summary>How often it has been made: a model made for an earlier one is thrown away.</summary>
+		public int Made;
+		/// <summary>When its model took over; and the block it is drawn in, if any.</summary>
+		public float Since;
+		public Block In;
 	}
 
+	/// <summary>Heaps that lay still, drawn as one model (ours).</summary>
+	sealed class Block
+	{
+		public (int, int, int) Key;
+		public readonly List<Heap> Heaps = new();
+		public SceneObject Drawn, Next;
+		public float ReadyAt;
+		public int Made;
+	}
+
+	/// <summary>One material's part of a heap, put together on another thread.</summary>
+	sealed record Merged( Material Material, SurfaceVertex[] Vertices, int[] Indices, BBox Bounds );
+
+	/// <summary>Heaps being put together on other threads, and how many at most (ours).</summary>
+	static int s_making;
+	const int MostMaking = 2;
+
 	readonly Dictionary<(int, int, int), Heap> _heaps = new();
+	readonly Dictionary<(int, int, int), Block> _blocks = new();
+	readonly Dictionary<(int, int, int), List<Heap>> _still = new();
 	readonly Dictionary<int, (int, int, int)> _heapOf = new();
 	PieceMeshes _meshes;
 	bool _loadingMeshes;
@@ -35,8 +62,9 @@ public sealed partial class WorldBuilding
 	Dictionary<int, Transform> _waitingAt = new();
 	/// <summary>What is to join a heap, made a few a frame.</summary>
 	readonly List<((int, int, int) Cell, List<int> Pieces)> _joins = new();
-	/// <summary>Heaps a piece has left, to be made again; and which quarter of the heaps is looked over this frame.</summary>
-	readonly HashSet<(int, int, int)> _left = new();
+	/// <summary>Heaps a piece has left, to be made again, with when one last left; and which quarter of the heaps is looked over this frame.</summary>
+	readonly Dictionary<(int, int, int), float> _left = new();
+	readonly List<(int, int, int)> _quiet = new();
 	int _heapTurn;
 	/// <summary>The time all buildings have spent making heaps this frame, in milliseconds.</summary>
 	static float _heapFrame;
@@ -49,6 +77,14 @@ public sealed partial class WorldBuilding
 	const int HeapLook = 4;
 	/// <summary>How long a heap's new model is drawn out of sight before it takes over, in seconds.</summary>
 	const float HeapWarm = 2;
+	/// <summary>
+	/// How long no piece may have left a heap before it is made again, in seconds (ours): while a building comes down its pieces leave
+	/// one after the other, and each heap made again for each cost hundreds of megabytes a second, and the collections they bring.
+	/// </summary>
+	const float HeapQuiet = 2;
+	/// <summary>How many heaps wide a block is; how long a heap has lain still before it is drawn in one, in seconds (ours).</summary>
+	const int BlockCells = 4;
+	const float BlockQuiet = 5;
 
 	async Task LoadMeshes()
 	{
@@ -94,43 +130,62 @@ public sealed partial class WorldBuilding
 				_heapOf.Remove( n );
 				if ( drawn.IsValid() ) drawn.RenderingEnabled = true;
 			}
-			_left.Add( cell );
+			// Its model would still show what left: the rest are drawn alone till it is made again, once none has left for a while
+			Scatter( heap );
+			_left[cell] = Time.Now;
 		}
 
 		// New models whose meshes are made by now take over
 		foreach ( var heap in _heaps.Values )
 		{
 			if ( heap.Next is null || Time.Now < heap.ReadyAt ) continue;
+			Unblock( heap );
 			heap.Drawn?.Delete();
-			(heap.Drawn, heap.Next) = (heap.Next, null);
+			(heap.Drawn, heap.Next, heap.Since) = (heap.Next, null, Time.Now);
 			heap.Drawn.Transform = Place;
 			foreach ( var (drawn, _) in heap.Pieces.Values )
 				if ( drawn.IsValid() ) drawn.RenderingEnabled = false;
 		}
+		foreach ( var block in _blocks.Values )
+		{
+			if ( block.Next is null || Time.Now < block.ReadyAt ) continue;
+			block.Drawn?.Delete();
+			(block.Drawn, block.Next) = (block.Next, null);
+			block.Drawn.Transform = Place;
+			foreach ( var heap in block.Heaps )
+				if ( heap.Drawn.IsValid() ) heap.Drawn.RenderingEnabled = false;
+		}
 
 		// As many heaps made as the frame has time for: first those left, then those joined
-		while ( _left.Count > 0 && _heapSpent < HeapBudget )
+		_quiet.Clear();
+		foreach ( var (cell, at) in _left )
+			if ( Time.Now - at >= HeapQuiet ) _quiet.Add( cell );
+		foreach ( var cell in _quiet )
 		{
-			var cell = _left.First();
-			_left.Remove( cell );
-			if ( _heaps.TryGetValue( cell, out var heap ) ) Timed( () => Make( cell, heap, null ) );
+			if ( _heapSpent >= HeapBudget || s_making >= MostMaking ) break;
+			if ( _heaps.TryGetValue( cell, out var heap ) ) MakeTimed( cell, heap, null );
+			else _left.Remove( cell );
 		}
-		while ( _left.Count == 0 && _joins.Count > 0 && _heapSpent < HeapBudget )
+		for ( int j = _joins.Count - 1; j >= 0 && _heapSpent < HeapBudget && s_making < MostMaking; j-- )
 		{
-			var (cell, list) = _joins[^1];
-			_joins.RemoveAt( _joins.Count - 1 );
+			var (cell, list) = _joins[j];
+			// One a piece has just left waits till it is quiet
+			if ( _left.ContainsKey( cell ) ) continue;
+			_joins.RemoveAt( j );
 			if ( !_heaps.TryGetValue( cell, out var heap ) ) _heaps[cell] = heap = new Heap();
-			Timed( () => Make( cell, heap, list ) );
+			MakeTimed( cell, heap, list );
 		}
 		if ( _joins.Count > 0 || (_heapIn -= delta) > 0 ) return;
 		_heapIn = HeapEvery;
+		MakeBlock();
 		// What rests, isn't in a heap yet and hasn't moved since the last look: one that only seems to rest, jittering, would leave
 		// its heap as soon as it joined, and the heap would be made twice
 		var seen = new Dictionary<int, Transform>();
 		Dictionary<(int, int, int), List<int>> joining = null;
 		foreach ( var (n, drawn) in _pieces )
 		{
-			if ( _heapOf.ContainsKey( n ) || !drawn.IsValid() || !Resting( n ) ) continue;
+			// One that can't be put in a heap would join again at each look, and its heap be made again each time
+			if ( _heapOf.ContainsKey( n ) || !drawn.IsValid() || !Resting( n ) || !Fits( n ) ) continue;
 			var now = drawn.Transform;
 			if ( !_waitingAt.TryGetValue( n, out var then ) || !Same( now, then ) )
 			{
@@ -148,11 +203,23 @@ public sealed partial class WorldBuilding
 			foreach ( var (cell, list) in joining ) _joins.Add( (cell, list) );
 	}
 
-	static void Timed( Action make )
+	void MakeTimed( (int, int, int) cell, Heap heap, List<int> joining )
 	{
 		long start = Stopwatch.GetTimestamp();
-		make();
+		Make( cell, heap, joining );
 		_heapSpent += (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
+	}
+
+	/// <summary>Its model gone, and any being made thrown away: its pieces drawn alone.</summary>
+	void Scatter( Heap heap )
+	{
+		Unblock( heap );
+		heap.Drawn?.Delete();
+		heap.Next?.Delete();
+		(heap.Drawn, heap.Next) = (null, null);
+		heap.Made++;
+		foreach ( var (drawn, _) in heap.Pieces.Values )
+			if ( drawn.IsValid() ) drawn.RenderingEnabled = true;
 	}
 
 	/// <summary>Whether a piece stands, or lies in a part that is asleep or held still.</summary>
@@ -177,20 +244,27 @@ public sealed partial class WorldBuilding
 	/// <summary>Makes a heap again: without what left it, with what joins it.</summary>
 	void Make( (int, int, int) cell, Heap heap, List<int> joining )
 	{
+		_left.Remove( cell );
+		Unblock( heap );
+		bool changed = false;
 		foreach ( var (n, (drawn, at)) in heap.Pieces.ToList() )
 		{
 			if ( Kept( n, drawn, at ) ) continue;
 			heap.Pieces.Remove( n );
 			_heapOf.Remove( n );
 			if ( drawn.IsValid() ) drawn.RenderingEnabled = true;
+			changed = true;
 		}
 		if ( joining is not null )
 			foreach ( int n in joining )
-				if ( _pieces.TryGetValue( n, out var drawn ) && Fits( n ) )
+				if ( !_heapOf.ContainsKey( n ) && _pieces.TryGetValue( n, out var drawn ) && Fits( n ) )
 				{
 					heap.Pieces[n] = (drawn, drawn.Transform);
 					_heapOf[n] = cell;
+					changed = true;
 				}
+		// Nothing joined or left: the model it has, or is making, still shows it
+		if ( joining is not null && !changed && (heap.Drawn is not null || heap.Next is not null) ) return;
 
 		heap.Next?.Delete();
 		heap.Next = null;
@@ -208,40 +282,181 @@ public sealed partial class WorldBuilding
 			return;
 		}
 
-		var meshes = new Dictionary<Material, (List<SurfaceVertex> Vertices, List<int> Indices)>();
-		foreach ( var (n, (_, at)) in heap.Pieces )
+		var pieces = new List<(int Piece, Transform Place, Material[] Materials)>( heap.Pieces.Count );
+		AddPieces( heap, pieces );
+		_ = MakeModel( cell, heap, ++heap.Made, pieces );
+	}
+
+	void AddPieces( Heap heap, List<(int Piece, Transform Place, Material[] Materials)> pieces )
+	{
+		foreach ( var (n, (_, at)) in heap.Pieces ) pieces.Add( (n, Place.ToLocal( at ), _pieceModels[n].Materials.ToArray()) );
+	}
+
+	/// <summary>Whether a heap has a model of its own and has lain still long enough to be drawn in a block.</summary>
+	bool Still( (int, int, int) cell, Heap heap ) =>
+		heap.Drawn.IsValid() && heap.Next is null && Time.Now - heap.Since >= BlockQuiet && !_left.ContainsKey( cell );
+
+	/// <summary>
+	/// Draws in one model the heaps that lie still in a block where one isn't drawn in it yet, one block a look; the block's model
+	/// takes over once its mesh is made, like a heap's.
+	/// </summary>
+	void MakeBlock()
+	{
+		if ( s_making >= MostMaking ) return;
+		foreach ( var list in _still.Values ) list.Clear();
+		foreach ( var (cell, heap) in _heaps )
 		{
-			var materials = _pieceModels[n].Materials;
-			var parts = _meshes.Pieces[n];
-			var place = Place.ToLocal( at );
+			if ( !Still( cell, heap ) ) continue;
+			var key = ((int)MathF.Floor( cell.Item1 / (float)BlockCells ), (int)MathF.Floor( cell.Item2 / (float)BlockCells ),
+				(int)MathF.Floor( cell.Item3 / (float)BlockCells ));
+			if ( !_still.TryGetValue( key, out var list ) ) _still[key] = list = new();
+			list.Add( heap );
+		}
+		(int, int, int) found = default;
+		bool any = false;
+		foreach ( var (key, list) in _still )
+		{
+			if ( list.Count < 2 ) continue;
+			foreach ( var heap in list ) any |= heap.In is null;
+			if ( !any ) continue;
+			found = key;
+			break;
+		}
+		if ( !any ) return;
+		if ( _blocks.TryGetValue( found, out var old ) && old.Heaps.Count > 0 ) Unblock( old.Heaps[0] );
+		var block = new Block { Key = found };
+		var pieces = new List<(int Piece, Transform Place, Material[] Materials)>();
+		foreach ( var heap in _still[found] )
+		{
+			heap.In = block;
+			block.Heaps.Add( heap );
+			AddPieces( heap, pieces );
+		}
+		_blocks[found] = block;
+		_ = MakeBlockModel( block, ++block.Made, pieces );
+	}
+
+	/// <summary>A block no longer drawn, nor being made: its heaps drawn again.</summary>
+	void Unblock( Heap heap )
+	{
+		if ( heap.In is not { } block ) return;
+		block.Drawn?.Delete();
+		block.Next?.Delete();
+		(block.Drawn, block.Next) = (null, null);
+		block.Made++;
+		foreach ( var each in block.Heaps )
+		{
+			each.In = null;
+			if ( each.Drawn.IsValid() ) each.Drawn.RenderingEnabled = true;
+		}
+		block.Heaps.Clear();
+		if ( _blocks.TryGetValue( block.Key, out var now ) && now == block ) _blocks.Remove( block.Key );
+	}
+
+	async Task MakeBlockModel( Block block, int made, List<(int Piece, Transform Place, Material[] Materials)> pieces )
+	{
+		s_making++;
+		try
+		{
+			var merged = await MergeAside( pieces );
+			if ( _removed || block.Made != made || !_blocks.TryGetValue( block.Key, out var now ) || now != block ) return;
+			var model = Build( $"{_path}/block_{_uid}_{block.Key.Item1}_{block.Key.Item2}_{block.Key.Item3}", merged );
+			block.Next = new SceneObject( Scene.SceneWorld, model, new Transform( Vector3.Down * OutOfSight ) );
+			block.ReadyAt = Time.Now + HeapWarm;
+		}
+		finally
+		{
+			s_making--;
+		}
+	}
+
+	/// <summary>Puts pieces together on another thread.</summary>
+	async Task<List<Merged>> MergeAside( List<(int Piece, Transform Place, Material[] Materials)> pieces )
+	{
+		var meshes = _meshes;
+		var merged = await GameTask.RunInThreadAsync( () => Merge( meshes, pieces ) );
+		await GameTask.MainThread();
+		return merged;
+	}
+
+	static Model Build( string name, List<Merged> merged )
+	{
+		var builder = Model.Builder.WithName( name );
+		foreach ( var part in merged )
+		{
+			var mesh = new Mesh( part.Material );
+			mesh.CreateVertexBuffer<SurfaceVertex>( part.Vertices.Length, part.Vertices.AsSpan() );
+			mesh.CreateIndexBuffer( part.Indices.Length, part.Indices.AsSpan() );
+			mesh.Bounds = part.Bounds;
+			builder.AddMesh( mesh );
+		}
+		return builder.Create();
+	}
+
+	/// <summary>
+	/// Puts a heap's pieces together on another thread, and makes its model of them here: a heap of thousands of pieces took tens of
+	/// milliseconds of a frame. One made again meanwhile, or gone, keeps none of it.
+	/// </summary>
+	async Task MakeModel( (int, int, int) cell, Heap heap, int made, List<(int Piece, Transform Place, Material[] Materials)> pieces )
+	{
+		s_making++;
+		try
+		{
+			var merged = await MergeAside( pieces );
+			if ( _removed || heap.Made != made || !_heaps.TryGetValue( cell, out var now ) || now != heap ) return;
+			var model = Build( $"{_path}/heap_{_uid}_{cell.Item1}_{cell.Item2}_{cell.Item3}", merged );
+			heap.Next?.Delete();
+			heap.Next = new SceneObject( Scene.SceneWorld, model, new Transform( Vector3.Down * OutOfSight ) );
+			heap.ReadyAt = Time.Now + HeapWarm;
+		}
+		finally
+		{
+			s_making--;
+		}
+	}
+
+	/// <summary>Each material's vertices and indices of the pieces, where each lies in the building: counted first, so each array is made once.</summary>
+	static List<Merged> Merge( PieceMeshes meshes, List<(int Piece, Transform Place, Material[] Materials)> pieces )
+	{
+		var sizes = new Dictionary<Material, (int Vertices, int Indices)>();
+		foreach ( var (n, _, materials) in pieces )
+		{
+			var parts = meshes.Pieces[n];
 			for ( int k = 0; k < parts.Count; k++ )
 			{
-				if ( !meshes.TryGetValue( materials[k], out var mesh ) ) meshes[materials[k]] = mesh = (new(), new());
-				int first = mesh.Vertices.Count;
+				var (v, i) = sizes.GetValueOrDefault( materials[k] );
+				sizes[materials[k]] = (v + parts[k].Vertices.Length, i + parts[k].Indices.Length);
+			}
+		}
+		var filling = new Dictionary<Material, (SurfaceVertex[] Vertices, int[] Indices, int V, int I, Vector3 Low, Vector3 High)>();
+		foreach ( var (material, (v, i)) in sizes )
+			filling[material] = (new SurfaceVertex[v], new int[i], 0, 0, new Vector3( float.MaxValue ), new Vector3( float.MinValue ));
+		foreach ( var (n, place, materials) in pieces )
+		{
+			var parts = meshes.Pieces[n];
+			for ( int k = 0; k < parts.Count; k++ )
+			{
+				var (vertices, indices, at, ia, low, high) = filling[materials[k]];
+				int first = at;
 				foreach ( var v in parts[k].Vertices )
 				{
 					var along = place.Rotation * new Vector3( v.Tangent.x, v.Tangent.y, v.Tangent.z );
-					mesh.Vertices.Add( v with
+					var position = place.PointToWorld( v.Position );
+					vertices[at++] = v with
 					{
-						Position = place.PointToWorld( v.Position ),
+						Position = position,
 						Normal = place.Rotation * v.Normal,
 						Tangent = new Vector4( along.x, along.y, along.z, v.Tangent.w ),
-					} );
+					};
+					(low, high) = (Vector3.Min( low, position ), Vector3.Max( high, position ));
 				}
-				foreach ( int index in parts[k].Indices ) mesh.Indices.Add( first + index );
+				foreach ( int index in parts[k].Indices ) indices[ia++] = first + index;
+				filling[materials[k]] = (vertices, indices, at, ia, low, high);
 			}
 		}
-		var builder = Model.Builder.WithName( $"{_path}/heap_{_uid}_{cell.Item1}_{cell.Item2}_{cell.Item3}" );
-		foreach ( var (material, (vertices, indices)) in meshes )
-		{
-			var mesh = new Mesh( material );
-			mesh.CreateVertexBuffer<SurfaceVertex>( vertices.Count, vertices );
-			mesh.CreateIndexBuffer( indices.Count, indices );
-			mesh.Bounds = BBox.FromPoints( vertices.Select( x => x.Position ) );
-			builder.AddMesh( mesh );
-		}
-		heap.Next = new SceneObject( Scene.SceneWorld, builder.Create(), new Transform( Vector3.Down * OutOfSight ) );
-		heap.ReadyAt = Time.Now + HeapWarm;
+		var merged = new List<Merged>( filling.Count );
+		foreach ( var (material, (vertices, indices, _, _, low, high)) in filling ) merged.Add( new Merged( material, vertices, indices, new BBox( low, high ) ) );
+		return merged;
 	}
 
 	/// <summary>Whether a piece's meshes are there and match its model's materials; else it is drawn alone.</summary>
@@ -251,6 +466,12 @@ public sealed partial class WorldBuilding
 
 	void RemoveHeaps()
 	{
+		foreach ( var block in _blocks.Values )
+		{
+			block.Drawn?.Delete();
+			block.Next?.Delete();
+		}
+		_blocks.Clear();
 		foreach ( var heap in _heaps.Values )
 		{
 			heap.Drawn?.Delete();

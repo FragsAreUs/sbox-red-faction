@@ -91,7 +91,8 @@ public sealed partial class Structure
 	/// <summary>The parts above a height that aren't over what holds them there.</summary>
 	IEnumerable<(float Ratio, List<Hold> Holds)> Tips( List<int> standing, float height, float[] lies )
 	{
-		var seen = new bool[_part.Length];
+		// One height is done with before the next one is asked
+		var seen = Unseen();
 		foreach ( int from in standing )
 		{
 			if ( seen[from] || File.Pieces[from].Centre.z < height ) continue;

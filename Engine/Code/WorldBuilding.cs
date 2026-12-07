@@ -611,36 +611,54 @@ public sealed partial class WorldBuilding
 	/// <summary>Has the loose parts drawn where they are, breaks those that hit something, and what stands where it can't carry itself.</summary>
 	public void Update( WorldStreamer world, float delta )
 	{
-		SwitchOffAhead();
-		Grow( delta );
+		using ( Slow.Time( "switching off" ) ) SwitchOffAhead();
+		using ( Slow.Time( "growing" ) ) Grow( delta );
 		_updating.Clear();
 		_updating.AddRange( Chunks );
 		foreach ( var chunk in _updating )
 		{
 			if ( !chunk.Body.IsValid() )
 			{
-				Remove( chunk );
+				using ( Slow.Time( "removing" ) ) Remove( chunk );
 				continue;
 			}
 			chunk.Age += delta;
 			if ( chunk.Going > 0 )
 			{
-				Goes( chunk, delta );
+				using ( Slow.Time( "going" ) ) Goes( chunk, delta );
 				continue;
 			}
-			if ( !chunk.Body.Sleeping )
+			bool asleep = chunk.Body.Sleeping;
+			if ( !asleep )
 			{
+				using var drawing = Slow.Time( "parts drawn" );
 				var place = chunk.Body.Transform;
 				foreach ( int n in chunk.Pieces )
 					if ( _pieces.TryGetValue( n, out var drawn ) ) drawn.Transform = place.ToWorld( new Transform( File.Pieces[n].Centre ) );
 			}
-			CalmDown( chunk, delta );
-			Rest( chunk, delta );
-			Hit( world, chunk );
-			GoThrough( world, chunk, delta );
-			UpdateHeavy( chunk, delta );
-			UpdateLean( chunk );
-			Press( chunk, delta );
+			// One asleep that nothing touches, not leaning over nor heavy, stays as it is: its physics isn't asked again until it wakes
+			if ( asleep && chunk.Touches.Count == 0 && chunk.Leans is null && chunk.Heavy == 0 )
+			{
+				(chunk.Resting, chunk.Slowed) = (0, 1);
+				Press( chunk, delta );
+				(chunk.WasVelocity, chunk.WasSpin, chunk.WasMiddle) = (chunk.Velocity, chunk.Spin, chunk.Middle);
+				(chunk.Velocity, chunk.Spin) = (Vector3.Zero, Vector3.Zero);
+				Plough( chunk );
+				continue;
+			}
+			using ( Slow.Time( "calming" ) )
+			{
+				CalmDown( chunk, delta );
+				Rest( chunk, delta );
+			}
+			using ( Slow.Time( "hits" ) ) Hit( world, chunk );
+			using ( Slow.Time( "going through" ) ) GoThrough( world, chunk, delta );
+			using ( Slow.Time( "leaning" ) )
+			{
+				UpdateHeavy( chunk, delta );
+				UpdateLean( chunk );
+			}
+			using ( Slow.Time( "pressing" ) ) Press( chunk, delta );
 			(chunk.WasVelocity, chunk.WasSpin, chunk.WasMiddle) = (chunk.Velocity, chunk.Spin, chunk.Middle);
 			(chunk.Velocity, chunk.Spin, chunk.Middle) = (chunk.Body.Velocity, chunk.Body.AngularVelocity, chunk.Body.MassCenter);
 			Plough( chunk );
