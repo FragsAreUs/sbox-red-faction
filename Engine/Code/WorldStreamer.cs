@@ -684,6 +684,7 @@ public sealed partial class WorldStreamer : Component
 				ZoneShapeCutters.Apply( structure, thing.Place, zone.Cutters[thing.Handle] );
 				_structures[(zone.Name, index)] = structure;
 			}
+			else if ( !thing.Rock ) structure.StandsAsLoaded();
 		}
 		var building = new WorldBuilding( Scene, structure, thing.Name, thing.Uid, thing.Place, body, _held )
 		{

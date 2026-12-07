@@ -262,4 +262,42 @@ public sealed partial class Structure
 		}
 		return many > 0 ? sum / many : null;
 	}
+
+	/// <summary>How many times over, at most, a link or tie that a building hangs on as it loads is made twice as strong.</summary>
+	const int MostStrengthened = 12;
+
+	/// <summary>
+	/// A building stands as its zone has it. The links and ties the weight test (<see cref="Evaluate"/>) would break as it is are made twice as
+	/// strong, again and again, until they carry it. Ours: every building is tested as it loads, and of the 198 round terr01_07_09 ours
+	/// broke one that nothing had cut or touched, an EDF tower (0101ea: two links under a 2 t piece, then what tipped), which stands in
+	/// Guerrilla; whether Guerrilla's stress pass looks at a building nothing has hit wasn't read. Damage after weakens them as any.
+	/// </summary>
+	public void StandsAsLoaded()
+	{
+		for ( int round = 0; round < MostStrengthened; round++ )
+		{
+			// The copy shares the ties: what its test breaks of them is put back
+			var ties = new float[_ties.Count];
+			for ( int n = 0; n < ties.Length; n++ ) ties[n] = _ties[n].Left;
+			var copy = Copy();
+			copy.Evaluate();
+			bool weak = false;
+			for ( int n = 0; n < _left.Length; n++ )
+			{
+				if ( copy._left[n] > 0 || _left[n] <= 0 || _left[n] >= float.MaxValue ) continue;
+				_left[n] = MathF.Min( _left[n] * 2, float.MaxValue / 2 );
+				_leftWhole[n] = MathF.Max( _leftWhole[n], _left[n] );
+				weak = true;
+			}
+			for ( int n = 0; n < ties.Length; n++ )
+			{
+				var tie = _ties[n];
+				bool broke = tie.Left <= 0 && ties[n] > 0 && ties[n] < float.MaxValue;
+				tie.Left = broke ? MathF.Min( ties[n] * 2, float.MaxValue / 2 ) : ties[n];
+				tie.Whole = MathF.Max( tie.Whole, tie.Left );
+				weak |= broke;
+			}
+			if ( !weak ) break;
+		}
+	}
 }
