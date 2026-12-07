@@ -34,7 +34,7 @@ public sealed class BodyRagdoll : Component
 	public Action<Vector3, float, bool> Rise { get; set; }
 
 	ModelPhysics _physics;
-	float _since, _goneAt = float.MaxValue, _toppled = float.MinValue;
+	float _since, _from, _goneAt = float.MaxValue, _toppled = float.MinValue;
 	int _topples;
 	Vector3 _tipWay;
 	readonly Dictionary<PhysicsBody, (Vector3 Velocity, float Heard)> _was = new();
@@ -65,7 +65,7 @@ public sealed class BodyRagdoll : Component
 		_physics.Renderer = Body;
 		_physics.Enabled = true;
 		_physics.CopyBonesFrom( Body, true );
-		_since = 0;
+		_since = _from = 0;
 		_toppled = float.MinValue;
 		_topples = 0;
 		_was.Clear();
@@ -151,6 +151,20 @@ public sealed class BodyRagdoll : Component
 
 	/// <summary>Where its hips are.</summary>
 	public Vector3 Hips => Part( 1 )?.Position ?? WorldPosition;
+	/// <summary>How fast its hips go, in metres a second.</summary>
+	public Vector3 HipsVelocity => (Part( 1 )?.Velocity ?? Vector3.Zero) / M;
+
+	/// <summary>
+	/// Counts from now as from going limp, for how long it is kept awake and how long it may still move before it gets up anyway: for a body that
+	/// went limp falling and has come down.
+	/// </summary>
+	public void Restart() => _from = _since;
+
+	/// <summary>How many times the scene's gravity pulls its parts.</summary>
+	public void PullTimes( float times )
+	{
+		foreach ( var part in Parts ) part.GravityScale = times;
+	}
 
 	/// <summary>Tips a body that stopped kneeling up onto its side, the side its head leans to (see Topple).</summary>
 	void Tip()
@@ -218,7 +232,7 @@ public sealed class BodyRagdoll : Component
 		// Ours: the physics doesn't put it to sleep while it is still falling. It starts from a standing pose moving slowly, slower than s&box's
 		// sleeping speed, and would stop where it was, kneeling or sitting, until something touched it. Sitting up nearly balanced it tips over so
 		// slowly, with Guerrilla's turning damping of 2, that it would sleep sitting: it is kept awake until it lies down, or for StillUp seconds
-		if ( _since < Settle || _since < StillUp && (Part( 0 )?.Position.z ?? 0) - Hips.z > SitsUp * M )
+		if ( _since - _from < Settle || _since < StillUp && (Part( 0 )?.Position.z ?? 0) - Hips.z > SitsUp * M )
 			foreach ( var part in Parts ) part.Sleeping = false;
 		Hear();
 		Shoved();
@@ -230,7 +244,7 @@ public sealed class BodyRagdoll : Component
 		}
 		if ( Time.Now < DownUntil || Rise is null ) return;
 		// It gets up once it lies still, or after a while whatever it does
-		if ( Parts.Any( x => x.Velocity.Length > 0.5f * M ) && _since < 6 ) return;
+		if ( Parts.Any( x => x.Velocity.Length > 0.5f * M ) && _since - _from < 6 ) return;
 		var hips = Part( 1 )?.Transform ?? WorldTransform;
 		var ground = Scene.Trace.Ray( hips.Position + Vector3.Up * 0.5f * M, hips.Position + Vector3.Down * 3 * M ).IgnoreGameObjectHierarchy( GameObject ).Run();
 		var at = ground.Hit ? ground.EndPosition : hips.Position;

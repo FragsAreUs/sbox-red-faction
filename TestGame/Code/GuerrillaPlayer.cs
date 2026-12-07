@@ -140,6 +140,14 @@ public sealed class GuerrillaPlayer : Component
 	/// <summary>Puts him at a place; he waits there until there is ground.</summary>
 	public void PutAt( Vector3 place )
 	{
+		// Knocked down or falling limp he is himself again there
+		if ( Thing.IsValid() && !Thing.Dead && GetComponent<BodyRagdoll>() is { Limp: true } ragdoll )
+		{
+			ragdoll.Stop();
+			if ( _weapons.IsValid() ) _weapons.PutAway( this, false );
+		}
+		_fallingLimp = false;
+		_fallingFor = 0;
 		WorldPosition = place;
 		Velocity = _moving = Vector3.Zero;
 		State = States.Standard;
@@ -157,6 +165,7 @@ public sealed class GuerrillaPlayer : Component
 		if ( Thing.Dead || Down )
 		{
 			if ( Thing.Dead && _backAt >= 0 && Time.Now >= _backAt ) ComeBack();
+			else if ( _fallingLimp ) ComeDownLimp( delta );
 			_camera.Follow( this, delta );
 			return;
 		}
@@ -592,6 +601,12 @@ public sealed class GuerrillaPlayer : Component
 		{
 			_air += delta;
 			_speedDown = MathF.Max( _speedDown, -Velocity.z );
+			if ( Velocity.z < 0 ) _fallingFor += delta;
+			if ( FallLimpAfter > 0 && _fallingFor >= FallLimpAfter )
+			{
+				FallLimp();
+				return;
+			}
 			bool wait = State == States.Standard && _air < 0.2f && !_noGroundAhead;
 			if ( State == States.Fall || wait || (State == States.Jump && _stateFor < 0.6f) ) return;
 			if ( Scene.Trace.Ray( WorldPosition + Vector3.Up * 0.5f * M, WorldPosition + Vector3.Down * 0.6f * M ).Run().Hit ) return;
@@ -610,7 +625,70 @@ public sealed class GuerrillaPlayer : Component
 			_standAgain = 0;
 			StandUp();
 		}
+		_air = _speedDown = _fallingFor = 0;
+	}
+
+	/// <summary>
+	/// Ours: after coming down this many seconds off the ground he goes limp, as he does knocked down, and gets up once he has come down and lies
+	/// still; 0 keeps him in his fall animation. Guerrilla doesn't: its fall goes from normal to worried past Player_safe_fall_speed and to panic
+	/// past Player_fatal_fall_speed (human_move_fall, Re-Mars-tered 0xAC0F50: HMSM_FALL_NORMAL, _WORRY, _PANIC), all of it animations, and only
+	/// the landing hurts. Only a human thrown off a vehicle falls free (HMSM_FALL_FREE, set by process_shared_transition 0xBBF176), with a
+	/// ragdoll kept ready that goes limp when it strikes something (human_ragdoll_on_impact 0xA0BC50, HUMAN_RAGDOLL_STATE_ACTIVE_ON_IMPACT,
+	/// at least 1 s more whenever less than 0.133 s is left, 0xAC124B). 1.5 s from still is 11 m and 14.7 m/s: past the safe speed of 12.
+	/// </summary>
+	[ConVar( "rfg_fall_ragdoll", ConVarFlags.Saved )]
+	public static float FallLimpAfter { get; set; } = 1.5f;
+
+	/// <summary>How long he has come down in this fall, in seconds; whether he went limp in it and hasn't come down yet, and since when.</summary>
+	float _fallingFor, _limpFor;
+	bool _fallingLimp;
+
+	/// <summary>Goes limp falling, as fast as he fell.</summary>
+	void FallLimp()
+	{
+		_fallingFor = 0;
+		var ragdoll = BodyRagdoll.Start( _body, false, 0 );
+		if ( ragdoll is null ) return;
+		if ( _weapons.IsValid() ) _weapons.PutAway( this, true );
+		ragdoll.Rise = null;
+		// Its parts start from his bones as they were animated: he isn't a body, and his own speed is added
+		ragdoll.Throw( Velocity - ragdoll.HipsVelocity, Vector3.Zero );
+		// It falls on as he did, by his Gravity rather than the scene's (in this scene 850 inches a second each second, 21.6 m), until it comes down
+		ragdoll.PullTimes( Gravity * M / MathF.Max( 1, -Scene.PhysicsWorld.Gravity.z ) );
+		_fallingLimp = true;
+		_limpFor = 0;
+	}
+
+	/// <summary>
+	/// Limp from a fall, he has come down once his hips lost half the speed they fell at: that hurts as a landing does (Landed), and he gets up as
+	/// from a knock-down. Below the world he is put back where he started.
+	/// </summary>
+	void ComeDownLimp( float delta )
+	{
+		if ( GetComponent<BodyRagdoll>() is not { Limp: true } ragdoll )
+		{
+			_fallingLimp = false;
+			return;
+		}
+		if ( WorldPosition.z < -300 * M )
+		{
+			PutAt( Home );
+			return;
+		}
+		_limpFor += delta;
+		float down = -ragdoll.HipsVelocity.z;
+		_speedDown = MathF.Max( _speedDown, down );
+		if ( _limpFor < 0.2f || down > _speedDown * 0.5f ) return;
+		_fallingLimp = false;
+		ragdoll.PullTimes( 1 );
+		Impact = _speedDown;
 		_air = _speedDown = 0;
+		Landed( Impact );
+		if ( Thing.Dead ) return;
+		// Down as long as knocked down (KnockDown)
+		ragdoll.Restart();
+		ragdoll.DownUntil = Time.Now + 1.5f;
+		ragdoll.Rise = GetUp;
 	}
 
 	string _persona;
@@ -634,7 +712,8 @@ public sealed class GuerrillaPlayer : Component
 		var ragdoll = BodyRagdoll.Start( _body, false, 1.5f );
 		if ( ragdoll is null ) return null;
 		if ( _weapons.IsValid() ) _weapons.PutAway( this, true );
-		ragdoll.Rise = GetUp;
+		// Limp in a fall he gets up once he has come down
+		ragdoll.Rise = _fallingLimp ? null : GetUp;
 		if ( hurt is { Push: > 0 } ) ragdoll.Push( hurt.Place, hurt.Way * hurt.Push );
 		return ragdoll;
 	}
@@ -645,6 +724,10 @@ public sealed class GuerrillaPlayer : Component
 		WorldRotation = Rotation.FromYaw( heading );
 		Velocity = _moving = Vector3.Zero;
 		State = States.Standard;
+		_air = _speedDown = _fallingFor = 0;
+		// Not a landing: he gets up instead
+		_wasJumping = _wasFalling = false;
+		_jumpIn = -1;
 		if ( _weapons.IsValid() ) _weapons.PutAway( this, false );
 		Mixer?.Act( onBack ? "back getup" : "fwd getup" );
 	}
