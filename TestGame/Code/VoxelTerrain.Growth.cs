@@ -21,6 +21,7 @@ public sealed partial class VoxelTerrain
 		public ZoneHeights Heights;
 		/// <summary>The undergrowth file's cells in each block.</summary>
 		public List<(int Column, int Row)>[] Cells;
+		/// <summary>The blocks done, with what they draw: null for a block with nothing to draw, so it isn't made again each frame.</summary>
 		public readonly Dictionary<int, SceneObject> Drawn = new();
 		/// <summary>Blocks drawn that a cut reached since.</summary>
 		public readonly HashSet<int> Stale = new();
@@ -56,16 +57,17 @@ public sealed partial class VoxelTerrain
 			bool drawn = growths.Drawn.TryGetValue( n, out var old );
 			if ( away > near * 1.4f )
 			{
-				if ( drawn ) old.Delete();
+				if ( drawn ) old?.Delete();
 				growths.Drawn.Remove( n );
 				growths.Stale.Remove( n );
 				continue;
 			}
 			bool stale = growths.Stale.Remove( n );
 			if ( drawn && !stale || !drawn && (away > near || watch.Elapsed.TotalMilliseconds > Budget) ) continue;
-			if ( drawn ) old.Delete();
-			growths.Drawn.Remove( n );
-			if ( GrowthOf( zone, growths, mount, n ) is { } model ) growths.Drawn[n] = new SceneObject( Scene.SceneWorld, model, new Transform( zone.Data.Corner ) ) { Flags = { CastShadows = false } };
+			if ( drawn ) old?.Delete();
+			growths.Drawn[n] = GrowthOf( zone, growths, mount, n ) is { } model
+				? new SceneObject( Scene.SceneWorld, model, new Transform( zone.Data.Corner ) ) { Flags = { CastShadows = false } }
+				: null;
 		}
 	}
 
@@ -102,7 +104,7 @@ public sealed partial class VoxelTerrain
 	void FreeGrowth()
 	{
 		if ( _growths is null ) return;
-		foreach ( var drawn in _growths.Drawn.Values ) drawn.Delete();
+		foreach ( var drawn in _growths.Drawn.Values ) drawn?.Delete();
 		_growths = null;
 	}
 
@@ -139,10 +141,14 @@ public sealed partial class VoxelTerrain
 		return builder.Create();
 	}
 
+	/// <summary>Each of a part's vertices to its number in the block's: one, kept, as Add is asked for each piece.</summary>
+	static readonly Dictionary<int, int> s_numbers = new();
+
 	/// <summary>A piece's part, as UndergrowthLoader adds it.</summary>
 	static void Add( List<UndergrowthVertex> vertices, List<int> indices, UndergrowthFile.Piece piece, FoliageMesh mesh, FoliageMesh.Part part, Vec3 corner )
 	{
-		var numbers = new Dictionary<int, int>();
+		var numbers = s_numbers;
+		numbers.Clear();
 		Vec3 Turned( Vec3 v ) => piece.Right * v.X + piece.Up * v.Y + piece.Forward * v.Z;
 		float end = MathF.Min( part.FadeTo, piece.Layer.FadeTo ), start = MathF.Min( MathF.Min( part.FadeFrom, piece.Layer.FadeFrom ), end );
 		foreach ( int from in part.Triangles )

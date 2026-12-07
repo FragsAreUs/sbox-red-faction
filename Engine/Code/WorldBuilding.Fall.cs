@@ -119,7 +119,9 @@ public sealed partial class WorldBuilding
 	/// </summary>
 	public void GoOn()
 	{
-		foreach ( var chunk in Chunks.ToList() )
+		_goingOn.Clear();
+		_goingOn.AddRange( Chunks );
+		foreach ( var chunk in _goingOn )
 		{
 			if ( chunk.Blows.Count == 0 ) continue;
 			float all = 0, gave = 0;

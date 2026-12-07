@@ -224,32 +224,17 @@ public sealed class WorldStreamer : Component
 			var corner = zone.Data.Corner + new Vector3( n / 3 * size, (2 - n % 3) * size, 0 );
 			float x = MathF.Max( 0, MathF.Max( corner.x - at.x, at.x - corner.x - size ) ), y = MathF.Max( 0, MathF.Max( corner.y - at.y, at.y - corner.y - size ) );
 			float away = MathF.Sqrt( x * x + y * y ) / 39.37f;
-			int index = n;
 			bool detailed = away < DetailWithin;
 			if ( detailed && zone.Detail[n] is null )
 			{
 				if ( !zone.Asked[n] ) _ = ReadGround( zone, n );
 				detailed = false;
 			}
-			var farPath = $"mount://{Edition.Ident}/zones/{zone.Name}.vmdl/far_{index}.vmdl";
-			if ( (zone.Ground[n] is null || zone.Detailed[n] != detailed) && (detailed || BuiltAhead( farPath, zone.Name )) )
-				Make( $"{zone.Name} ground {n}", () =>
-				{
-					var model = detailed ? zone.Detail[index] : Model.Load( farPath );
-					var old = zone.Ground[index];
-					zone.Ground[index] = new SceneObject( Scene.SceneWorld, model, new Transform( zone.Data.Corner ) );
-					zone.Detailed[index] = detailed;
-					zone.GroundChanged = Time.Now;
-					if ( old is not null ) _ = DeleteLater( old );
-				} );
+			if ( (zone.Ground[n] is null || zone.Detailed[n] != detailed) && (detailed || BuiltAhead( FarPath( zone, n ), zone.Name )) )
+				MakeGround( zone, n, detailed );
 			if ( zone.Ground[n] is not null ) zone.Ground[n].RenderingEnabled = !replaced;
 			if ( zone.Bodies[n] is null && away < SolidWithin && !replaced && zone.Detail[n]?.Physics is { } physics )
-				Make( $"{zone.Name} ground {n} collision", () =>
-				{
-					zone.Bodies[index] = NewBody( new Transform( zone.Data.Corner ) );
-					foreach ( var part in physics.Parts )
-						foreach ( var mesh in part.Meshes ) zone.Bodies[index].AddShape( mesh, global::Transform.Zero, false, false );
-				} );
+				MakeGroundSolid( zone, n, physics );
 			else if ( zone.Bodies[n] is not null && (away > SolidWithin * 1.4f || replaced) )
 			{
 				zone.Bodies[n].Remove();
@@ -268,6 +253,26 @@ public sealed class WorldStreamer : Component
 		}
 		return true;
 	}
+
+	static string FarPath( Zone zone, int ninth ) => $"mount://{Edition.Ident}/zones/{zone.Name}.vmdl/far_{ninth}.vmdl";
+
+	/// <summary>A ninth's ground drawn, near or far. Its own method, as the ones below: DrawGround's loop makes no closure each frame.</summary>
+	void MakeGround( Zone zone, int index, bool detailed ) => Make( $"{zone.Name} ground {index}", () =>
+	{
+		var model = detailed ? zone.Detail[index] : Model.Load( FarPath( zone, index ) );
+		var old = zone.Ground[index];
+		zone.Ground[index] = new SceneObject( Scene.SceneWorld, model, new Transform( zone.Data.Corner ) );
+		zone.Detailed[index] = detailed;
+		zone.GroundChanged = Time.Now;
+		if ( old is not null ) _ = DeleteLater( old );
+	} );
+
+	void MakeGroundSolid( Zone zone, int index, PhysicsGroupDescription physics ) => Make( $"{zone.Name} ground {index} collision", () =>
+	{
+		zone.Bodies[index] = NewBody( new Transform( zone.Data.Corner ) );
+		foreach ( var part in physics.Parts )
+			foreach ( var mesh in part.Meshes ) zone.Bodies[index].AddShape( mesh, global::Transform.Zero, false, false );
+	} );
 
 	/// <summary>A ninth's grass and small rocks. Most have none.</summary>
 	async Task Grow( Zone zone, int number )
@@ -346,7 +351,11 @@ public sealed class WorldStreamer : Component
 	/// <summary>The rest of the map, nearest first.</summary>
 	void DrawFar( Vector3 at, Stopwatch watch )
 	{
-		foreach ( var (name, corner) in _map.OrderBy( x => DistanceTo( x.Corner, at ) ) )
+		// Nearest first, in a list kept from frame to frame
+		_byDistance.Clear();
+		_byDistance.AddRange( _map );
+		_byDistance.Sort( ( a, b ) => DistanceTo( a.Corner, at ).CompareTo( DistanceTo( b.Corner, at ) ) );
+		foreach ( var (name, corner) in _byDistance )
 		{
 			bool hidden = _zones.TryGetValue( name, out var zone ) && zone.Ready && zone.Ground.All( x => x is not null ) && Time.Now - zone.GroundChanged > ShowFor;
 			if ( _far.TryGetValue( name, out var far ) )
@@ -356,15 +365,20 @@ public sealed class WorldStreamer : Component
 				continue;
 			}
 			if ( hidden || watch.Elapsed.TotalMilliseconds > Budget || !BuiltAhead( $"mount://{Edition.Ident}/zones/{name}.vmdl", name ) ) continue;
-			Make( name + " far", () =>
-			{
-				var model = Model.Load( $"mount://{Edition.Ident}/zones/{name}.vmdl" );
-				_far[name] = model is null || model.IsError ? null : new SceneObject( Scene.SceneWorld, model, new Transform( corner ) );
-				if ( _mount.GetByPath( $"mount://{Edition.Ident}/landmarks/{name}.vmdl" ) is not null && Model.Load( $"mount://{Edition.Ident}/landmarks/{name}.vmdl" ) is { IsError: false } landmark )
-					_landmarks[name] = new SceneObject( Scene.SceneWorld, landmark, new Transform( corner ) ) { RenderingEnabled = false };
-			} );
+			MakeFar( name, corner );
 		}
 	}
+
+	readonly List<(string Name, Vector3 Corner)> _byDistance = new();
+
+	/// <summary>A zone drawn far off, and its landmarks. Its own method, so the loop that asks for it makes no closure for each zone each frame.</summary>
+	void MakeFar( string name, Vector3 corner ) => Make( name + " far", () =>
+	{
+		var model = Model.Load( $"mount://{Edition.Ident}/zones/{name}.vmdl" );
+		_far[name] = model is null || model.IsError ? null : new SceneObject( Scene.SceneWorld, model, new Transform( corner ) );
+		if ( _mount.GetByPath( $"mount://{Edition.Ident}/landmarks/{name}.vmdl" ) is not null && Model.Load( $"mount://{Edition.Ident}/landmarks/{name}.vmdl" ) is { IsError: false } landmark )
+			_landmarks[name] = new SceneObject( Scene.SceneWorld, landmark, new Transform( corner ) ) { RenderingEnabled = false };
+	} );
 
 	/// <summary>Whether all of a box is more than so many metres from a place.</summary>
 	static bool FarFrom( BBox box, Vector3 at, float metres )
@@ -437,16 +451,18 @@ public sealed class WorldStreamer : Component
 	bool MakeSolid( Zone zone, Vector3 at, Stopwatch watch )
 	{
 		float near = SolidWithin * 39.37f, far = near * 1.4f;
-		foreach ( var (index, body) in zone.Solid.ToList() )
+		_unsolid.Clear();
+		foreach ( var (index, _) in zone.Solid )
 		{
 			if ( zone.Data.Things[index].Place.Position.Distance( at ) < far ) continue;
-			zone.Buildings.TryGetValue( index, out var building );
 			// What is in parts stays as it is while its zone does
-			if ( building is { Structure.Touched: true } ) continue;
-			zone.Buildings.Remove( index );
-			building?.Remove();
-			if ( body.IsValid() ) body.Remove();
-			zone.Solid.Remove( index );
+			if ( zone.Buildings.TryGetValue( index, out var building ) && building.Structure.Touched ) continue;
+			_unsolid.Add( index );
+		}
+		foreach ( int index in _unsolid )
+		{
+			if ( zone.Buildings.Remove( index, out var building ) ) building.Remove();
+			if ( zone.Solid.Remove( index, out var body ) && body.IsValid() ) body.Remove();
 		}
 		for ( int n = 0; n < zone.Data.Things.Count; n++ )
 		{
@@ -461,13 +477,7 @@ public sealed class WorldStreamer : Component
 			else if ( thing.Rock || WholeBuildings )
 			{
 				if ( !_models.TryGetValue( PathOf( thing ), out var model ) || model?.Physics is null ) continue;
-				Make( thing.Name + " collision", () =>
-				{
-					var body = NewBody( thing.Place );
-					foreach ( var part in model.Physics.Parts )
-						foreach ( var mesh in part.Meshes ) body.AddShape( mesh, global::Transform.Zero, false, false );
-					zone.Solid[n] = body;
-				} );
+				MakeWhole( zone, n, thing, model );
 			}
 			else
 			{
@@ -478,6 +488,17 @@ public sealed class WorldStreamer : Component
 		}
 		return true;
 	}
+
+	readonly List<int> _unsolid = new();
+
+	/// <summary>A rock, or a building drawn whole, solid as its model is. Its own method, so MakeSolid's loop over a zone's things makes no closures.</summary>
+	void MakeWhole( Zone zone, int index, ZoneData.Thing thing, Model model ) => Make( thing.Name + " collision", () =>
+	{
+		var body = NewBody( thing.Place );
+		foreach ( var part in model.Physics.Parts )
+			foreach ( var mesh in part.Meshes ) body.AddShape( mesh, global::Transform.Zero, false, false );
+		zone.Solid[index] = body;
+	} );
 
 	/// <summary>Physics for the loose props near the viewer, once what they lie on is solid; those far away again stay where they are.</summary>
 	bool MakeLoose( Zone zone, Vector3 at, Stopwatch watch )
@@ -529,6 +550,8 @@ public sealed class WorldStreamer : Component
 		{
 			if ( DistanceTo( zone.Data?.Corner ?? CornerOf( zone.Name ), place ) > round ) continue;
 			if ( !zone.Ready || zone.Reading.Count > 0 || zone.Next < zone.Order.Count ) return false;
+			// Ground drawn and made solid by something else (GroundReplaced) has no bodies of ours to wait for
+			if ( GroundReplaced?.Invoke( this, zone.Name ) ?? false ) continue;
 			for ( int n = 0; n < 9; n++ )
 			{
 				float x = place.x - zone.Data.Corner.x - n / 3 * size, y = place.y - zone.Data.Corner.y - (2 - n % 3) * size;
@@ -902,7 +925,10 @@ public sealed class WorldStreamer : Component
 		WorldBuilding next = null;
 		float nearest = PrepareWithin * 39.37f, hold = SolidWithin * 1.3f * 39.37f, free = SolidWithin * 0.7f * 39.37f;
 		int loose = 0;
-		foreach ( var building in Buildings.ToList() )
+		// The buildings as the frame began, in a list kept from frame to frame: updating one may add or remove others
+		_updating.Clear();
+		_updating.AddRange( Buildings );
+		foreach ( var building in _updating )
 		{
 			building.Update( this, Time.Delta );
 			foreach ( var chunk in building.Chunks )
@@ -917,11 +943,15 @@ public sealed class WorldStreamer : Component
 			float away = building.Prepared ? float.MaxValue : building.Box.ClosestPoint( at ).Distance( at );
 			if ( away < nearest ) (next, nearest) = (building, away);
 		}
-		foreach ( var building in Buildings.ToList() ) building.GoOn();
+		_updating.Clear();
+		_updating.AddRange( Buildings );
+		foreach ( var building in _updating ) building.GoOn();
 		_loose = loose;
 		if ( next is not null && _preparing is not { IsCompleted: false } ) _preparing = next.Prepare();
 		if ( loose > MostLoose && Time.Now >= _tidyAt ) Tidy( loose - MostLoose );
 	}
+
+	readonly List<WorldBuilding> _updating = new();
 
 	IEnumerable<(BBox Box, float Mass)> LooseIn( BBox box )
 	{

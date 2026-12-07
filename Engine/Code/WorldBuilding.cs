@@ -97,6 +97,8 @@ public sealed partial class WorldBuilding
 	/// <summary>The box it stands in, in the world.</summary>
 	public BBox Box { get; }
 	public List<Chunk> Chunks { get; } = new();
+	/// <summary>The chunks as a frame began, for Update and GoOn to go through while chunks come and go: one list each, kept, not a new one a frame.</summary>
+	readonly List<Chunk> _updating = new(), _goingOn = new();
 	readonly Dictionary<int, Chunk> _byPart = new();
 	/// <summary>Whether it is drawn in its parts.</summary>
 	public bool Broken { get; private set; }
@@ -408,7 +410,9 @@ public sealed partial class WorldBuilding
 		using var slow = Slow.Time( "settling" );
 		// The biggest first, as they don't all come loose in one frame
 		bool fell = false;
-		foreach ( var (part, was, pieces) in Structure.Settle().OrderByDescending( x => x.Pieces.Count ) )
+		var settled = Structure.Settle();
+		if ( settled.Count > 1 ) settled.Sort( ( a, b ) => b.Pieces.Count.CompareTo( a.Pieces.Count ) );
+		foreach ( var (part, was, pieces) in settled )
 		{
 			fell |= was == 0;
 			if ( was == 0 && pieces.Count > 0 && CameOff is { } off )
@@ -609,7 +613,9 @@ public sealed partial class WorldBuilding
 	{
 		SwitchOffAhead();
 		Grow( delta );
-		foreach ( var chunk in Chunks.ToList() )
+		_updating.Clear();
+		_updating.AddRange( Chunks );
+		foreach ( var chunk in _updating )
 		{
 			if ( !chunk.Body.IsValid() )
 			{

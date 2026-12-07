@@ -327,9 +327,10 @@ public sealed partial class Structure
 	/// <returns>The new parts, each with what it was before.</returns>
 	public List<(int Part, int Was, List<int> Pieces)> Settle()
 	{
-		var made = new List<(int, int, List<int>)>();
 		Crack();
-		if ( _broken.Count == 0 ) return made;
+		// Asked each time something may have broken: most times nothing did, and nothing is made
+		if ( _broken.Count == 0 ) return s_none;
+		var made = new List<(int, int, List<int>)>();
 		foreach ( int part in _broken.ToList() )
 		{
 			if ( part == Gone ) continue;
@@ -362,6 +363,8 @@ public sealed partial class Structure
 		_awaited.UnionWith( moved );
 		return made;
 	}
+
+	static readonly List<(int Part, int Was, List<int> Pieces)> s_none = new();
 
 	/// <summary>The groups of a part's pieces that don't lead to the ground.</summary>
 	List<List<int>> Loose( int part )

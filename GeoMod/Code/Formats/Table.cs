@@ -12,7 +12,17 @@ public static class Table
 	public static IEnumerable<string> Elements( string text, string name ) =>
 		Regex.Matches( text, $"<{name}>(.*?)</{name}>", RegexOptions.Singleline ).Select( x => x.Groups[1].Value.Trim() );
 
-	public static string First( string text, string name ) => Elements( text, name ).FirstOrDefault() ?? "";
+	/// <summary>The contents of the first element with this name, as <see cref="Elements"/> finds it, without a regular expression: it is asked for often.</summary>
+	public static string First( string text, string name )
+	{
+		if ( string.IsNullOrEmpty( text ) ) return "";
+		string open = $"<{name}>", close = $"</{name}>";
+		int start = text.IndexOf( open, StringComparison.Ordinal );
+		if ( start < 0 ) return "";
+		start += open.Length;
+		int end = text.IndexOf( close, start, StringComparison.Ordinal );
+		return end < 0 ? "" : text.Substring( start, end - start ).Trim();
+	}
 
 	/// <summary>The text without the elements with this name.</summary>
 	public static string Without( string text, string name ) => Regex.Replace( text, $"<{name}>.*?</{name}>", "", RegexOptions.Singleline );
