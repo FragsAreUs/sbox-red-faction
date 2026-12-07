@@ -8,8 +8,11 @@ namespace RfgMountTest;
 /// (RM 0xCA3E60): every curve read at the effect's time as a part of its duration (clamped 0 to 1); none while its intensity is
 /// under 0.001; its colour × its intensity, where its position curve puts it, turned with the effect; a point light for Guerrilla's
 /// type 1 (the mount's 0 and 2), a spot along its forward curve for the rest, its inner and outer half-angles the hotspot and
-/// falloff. Its light is gone at its attenuation end (+0x34). Ours: how it fades out on the way there is s&box's own, the
-/// light casts no shadow, and only the first <see cref="Most"/> are lit.
+/// falloff. Its light fades in a straight line from its attenuation start (+0x30) to its end (+0x34), where it is gone
+/// (V_light_info = (end / (end − start), 1 / (end − start)), RM 0x4C2884: sat((end − d) / (end − start)) × sat(N·L)). s&amp;box's
+/// lights fade as sat(1 / (linear × d + quadratic × d²) − what that is at the radius) (SceneLight.Description.cs, light.slangh), so
+/// ours is the term that comes closest (<see cref="Fading"/>). Ours too: the light casts no shadow, and only the first
+/// <see cref="Most"/> are lit.
 /// </summary>
 public sealed class EffectLights
 {
@@ -52,6 +55,8 @@ public sealed class EffectLights
 				var way = place.Rotation * Units.Direction( light.Forward.VectorAcross( time ) );
 				spot.WorldRotation = Rotation.LookAt( way.IsNearlyZero() ? Vector3.Down : way.Normal );
 				spot.Radius = radius;
+				// SceneLight keeps a ten-thousandth of it
+				spot.Attenuation = Fading( light.FadeStart, light.FadeEnd, true ) / (radius * radius) * 10000;
 				spot.ConeInner = MathF.Max( light.Hotspot, 0 ).RadianToDegree();
 				spot.ConeOuter = MathF.Max( light.Falloff, light.Hotspot ).RadianToDegree();
 				shown = spot;
@@ -60,6 +65,7 @@ public sealed class EffectLights
 			{
 				var point = Point();
 				point.Radius = radius;
+				point.LinearAttenuation = Fading( light.FadeStart, light.FadeEnd, false ) / radius;
 				shown = point;
 			}
 			shown.WorldPosition = at;
@@ -80,8 +86,7 @@ public sealed class EffectLights
 		if ( _pointsLit == _points.Count || !_points[_pointsLit].IsValid() )
 		{
 			var light = Made( "effect point light" ).Components.Create<PointLight>();
-			light.ConstantAttenuation = 1;
-			light.LinearAttenuation = 0;
+			light.ConstantAttenuation = 0;
 			light.Attenuation = 0;
 			light.Shadows = false;
 			if ( _pointsLit == _points.Count ) _points.Add( light );
@@ -113,6 +118,18 @@ public sealed class EffectLights
 		made.Name = name;
 		made.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
 		return made;
+	}
+
+	/// <summary>
+	/// The attenuation that comes closest to Guerrilla's straight fade from start to end, fitted by least squares over the distance
+	/// (ours): a point's linear term × its radius (about 0.1 off against 0.5 for a light full to its end; 2.46 with the fade from the
+	/// light itself, 2.0 from a tenth of the way, 1.4 from a quarter, 0.74 from half), or a spot's quadratic term × its radius², the
+	/// only one its component sets (about 0.15 off; 7.6, 5.9, 3.9, 1.9).
+	/// </summary>
+	static float Fading( float start, float end, bool squared )
+	{
+		float left = 1 - (end > 0 ? Math.Clamp( start / end, 0, 0.95f ) : 0);
+		return squared ? 7.6f * MathF.Pow( left, 2.2f ) : 2.46f * MathF.Pow( left, 1.9f );
 	}
 
 	/// <summary>Takes them all away.</summary>

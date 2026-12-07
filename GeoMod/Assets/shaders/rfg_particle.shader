@@ -1,6 +1,9 @@
 // rfg_particle: a standalone module, the whole shader for Borealis.Vulkan (docs/reference/borealis-standalone-modules.md).
 // Guerrilla's effect particles as EffectDrawer.cs draws them: a square each, made on the CPU in world space, its texture's colour × the
 // particle's, laid over what is behind it (by its alpha) or added to it (as many times as its additive value says), and hazed as the world is.
+// They are drawn into a buffer of their own after the picture's tone mapping, as Guerrilla's (EffectDrawer.Picture.cs), where the depth
+// buffer isn't bound: each pixel is tested here against a copy of the view's depth taken just before them (the depth chain there may be
+// another view's).
 
 // HEADER: Description = "Red Faction: Guerrilla effect particles";
 
@@ -46,13 +49,33 @@ struct PS_INPUT
 
 RenderState( CullMode, NONE );
 RenderState( DepthWriteEnable, false );
-RenderState( DepthEnable, true );
+// Tested against the scene's depth in the pixel shader instead
+RenderState( DepthEnable, false );
 // Premultiplied, as Guerrilla's editor's player blends: what is behind is kept by 1 - alpha x (1 - added), the colour added x alpha x brightness
 RenderState( BlendEnable, true );
 RenderState( SrcBlend, ONE );
 RenderState( DstBlend, INV_SRC_ALPHA );
+// And how much they cover kept the same way in alpha, for the glow's buffer
+RenderState( SrcBlendAlpha, ONE );
+RenderState( DstBlendAlpha, INV_SRC_ALPHA );
 
 BoolAttribute( translucent, true );
+
+// The view's depth, copied by EffectDrawer.Picture.cs before the particles are drawn
+Texture2D g_tRfgSceneDepth < Attribute( "RfgSceneDepth" ); SrgbRead( false ); >;
+
+// How far from the eye the scene is at this pixel, in inches (as Depth::GetWorldPosition, from our own copy of the depth)
+float SceneDistance( float2 screenPosition )
+{
+	float depth = g_tRfgSceneDepth.Load( int3( screenPosition, 0 ) ).r;
+	// Viewmodels draw in the nearest 1% (as Depth::Get)
+	if ( depth > 0.99 ) depth = RemapValClamped( depth, 0.99, 1.0, g_flViewportMinZ, g_flViewportMaxZ );
+	float3 ray = float3( screenPosition * g_vInvViewportSize, RemapValClamped( depth, g_flViewportMinZ, g_flViewportMaxZ, 0.0, 1.0 ) );
+	ray.y = 1.0 - ray.y;
+	ray.xy = 2.0 * ray.xy - 1.0;
+	float4 world = mul( g_matProjectionToWorld, float4( ray, 1.0 ) );
+	return length( world.xyz / max( world.w, 1e-10 ) );
+}
 
 Texture2D g_tParticle < Attribute( "RfgParticleTexture" ); SrgbRead( true ); Filter( MIN_MAG_MIP_LINEAR ); >;
 SamplerState g_sParticle < Filter( MIN_MAG_MIP_LINEAR ); AddressU( CLAMP ); AddressV( CLAMP ); >;
@@ -60,7 +83,7 @@ SamplerState g_sParticle < Filter( MIN_MAG_MIP_LINEAR ); AddressU( CLAMP ); Addr
 // The haze, as on the world (see rfg_surface)
 float4 g_vRfgFogDist < Attribute( "RfgFogDist" ); Default4( 0, 0, 0, 0 ); >;
 float3 g_vRfgFogColor < Attribute( "RfgFogColor" ); Default3( 0, 0, 0 ); >;
-// 1 as Guerrilla's (EffectDrawer.cs): its particles are added after its tone mapping (rl_hdr pass 19), as the world's colours here already are
+// 1 as Guerrilla's (EffectDrawer.cs): its particles are added after its tone mapping (rl_hdr pass 19), as they are here
 float g_flRfgParticleBrightness < Attribute( "RfgParticleBrightness" ); Default( 1 ); >;
 
 float RfgFog( float3 positionWs )
@@ -79,6 +102,8 @@ struct PS_OUTPUT
 [shader( "pixel" )] PS_OUTPUT MainPs( PS_INPUT i )
 {
 	PS_OUTPUT o;
+	// Hidden where the world is nearer, along the same ray from the eye (a little leeway, in inches: ours)
+	clip( SceneDistance( i.vPositionPs.xy ) - distance( i.vPositionWs, g_vCameraPositionWs.xyz ) + 0.5 );
 	float4 texel = g_tParticle.Sample( g_sParticle, i.vUv );
 	// As Guerrilla's (rl_particle_standard_billboard, its pixel shader): the texture saturated by itself, past 1 more vivid, below 0 none
 	// left, then times the particle's colour (into which the emitter's colour matrix is baked)

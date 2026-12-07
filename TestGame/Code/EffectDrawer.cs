@@ -83,7 +83,7 @@ public sealed partial class EffectDrawer : GameObjectSystem<EffectDrawer>
 	[ConVar( "rfg_effects_seen" )] public static bool Seen { get; set; } = true;
 	/// <summary>
 	/// How bright they are: 1 as Guerrilla's, whose particles are added to the picture after its tone mapping, each clamped to 0-1 (rl_hdr pass 19,
-	/// mul_sat): as bright on the screen as their colours, as the world's colours already are here (rfg_surface's exposure).
+	/// mul_sat): as bright on the screen as their colours (EffectDrawer.Picture.cs).
 	/// </summary>
 	[ConVar( "rfg_effect_brightness" )] public static float Brightness { get; set; } = 1;
 	/// <summary>The opacity of the one being drawn.</summary>
@@ -325,12 +325,17 @@ public sealed partial class EffectDrawer : GameObjectSystem<EffectDrawer>
 
 			// An orientor's particle lies flat in the world, turned the orientor's way. Guerrilla draws it as a billboard whose
 			// axes are the orientor's (rl_particle_standard_billboard's vertex shader: a corner (u, v) of 0 or 1 is placed at
-			// (u - 0.5) along its X and (v - 0.5) against its Y, its texture at (u, v)), so the texture's top lies on +Y.
+			// (u - 0.5) × its width along its X and (v - 0.5) × its length against its Y, its texture at (u, v)), so the texture's
+			// top lies on +Y. Its width is its size and its length its length, or its size without one (billboard_vertex
+			// current_width and current_length from the particle's current_size and current_length, filler_billboard RM 0x4EAE08;
+			// current_length = current_size unless use_length, vfx_particle_system_emitter_instance::update RM 0xCB6F1C): a news
+			// kiosk's screen is 0.8 m wide and 0.4 m high, its lines of text 0.4 m by 0.09 m, its scanline 0.02 m high.
 			if ( simulation.OrientorOf( p.Emitter ) is { } facing )
 			{
 				var turned = facing * Quat.CreateFromAxisAngle( Vec3.UnitZ, p.Angle );
+				float high = e.ParticleType == 0 && e.UseLength ? MathF.Max( p.Length.At( life ) * M, 0 ) : size;
 				var side = WorldWay( place, Vec3.Transform( Vec3.UnitX, turned ) ) * size / 2;
-				var length = WorldWay( place, Vec3.Transform( Vec3.UnitY, turned ) ) * size / 2;
+				var length = WorldWay( place, Vec3.Transform( Vec3.UnitY, turned ) ) * high / 2;
 				AddSquare( sprite, centre, centre - side + length, centre + side + length, centre + side - length, centre - side - length,
 					new Vector2( frame.Left, frame.Top ), new Vector2( frame.Left + frame.Width, frame.Top ),
 					new Vector2( frame.Left + frame.Width, frame.Top + frame.Height ), new Vector2( frame.Left, frame.Top + frame.Height ), colour, colour, blend );
@@ -453,6 +458,7 @@ public sealed partial class EffectDrawer : GameObjectSystem<EffectDrawer>
 		if ( _pieces.Count == 0 )
 		{
 			if ( _drawn.IsValid() ) _drawn.RenderingEnabled = false;
+			DrawLate( false );
 			return;
 		}
 		// Back to front, those of one texture one after the other together
@@ -490,7 +496,7 @@ public sealed partial class EffectDrawer : GameObjectSystem<EffectDrawer>
 			_drawn.Flags.IsTranslucent = true;
 			_drawn.Flags.CastShadows = false;
 		}
-		_drawn.RenderingEnabled = true;
+		_drawn.RenderingEnabled = !AfterToneMapping;
 		_drawn.Bounds = new BBox( low, high );
 		while ( _attributes.Count < _batches.Count ) _attributes.Add( new RenderAttributes() );
 		for ( int n = 0; n < _batches.Count; n++ )
@@ -498,6 +504,7 @@ public sealed partial class EffectDrawer : GameObjectSystem<EffectDrawer>
 			_attributes[n].Set( "RfgParticleTexture", _batches[n].Texture );
 			_attributes[n].Set( "RfgParticleBrightness", Brightness );
 		}
+		DrawLate( AfterToneMapping );
 	}
 
 	void Render( SceneObject _ )
@@ -512,6 +519,7 @@ public sealed partial class EffectDrawer : GameObjectSystem<EffectDrawer>
 	public override void Dispose()
 	{
 		if ( _drawn.IsValid() ) _drawn.Delete();
+		RemoveLate();
 		_buffer?.Dispose();
 		RemoveCoronas();
 		_running.Clear();
