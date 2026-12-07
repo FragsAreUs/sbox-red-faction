@@ -34,11 +34,37 @@ public sealed class Person : Component
 
 	protected override void OnStart() => _ = Dress();
 
+	/// <summary>
+	/// A character's model, made once: its clips worked out on another thread first (<see cref="GeoMod.Guerrilla.IMadeAhead"/>), then the rest here.
+	/// Ours: made all here, one took 54 ms of a frame, and a zone's people start together.
+	/// </summary>
+	static Task<Model> ModelOf( string path )
+	{
+		if ( !s_models.TryGetValue( path, out var model ) ) s_models[path] = model = MakeModel( path );
+		return model;
+	}
+
+	static readonly Dictionary<string, Task<Model>> s_models = new();
+
+	static async Task<Model> MakeModel( string path )
+	{
+		if ( ResourceLibrary.Get<Model>( path ) is null && Sandbox.Mounting.Directory.Get( Edition.Ident )?.GetByPath( path ) is GeoMod.Guerrilla.IMadeAhead ahead )
+		{
+			try
+			{
+				await GameTask.RunInThreadAsync( () => ahead.MakeAhead() );
+			}
+			catch ( Exception e ) { Log.Warning( $"{path}: {e.Message}" ); }
+			await GameTask.MainThread();
+		}
+		return await Model.LoadAsync( path );
+	}
+
 	async Task Dress()
 	{
 		var tables = await PeopleTables.Get();
 		var path = $"mount://{Edition.Ident}/characters/{Character}.vmdl";
-		var model = await Model.LoadAsync( path );
+		var model = await ModelOf( path );
 		if ( !this.IsValid() ) return;
 		if ( model is null || model.IsError )
 		{

@@ -54,7 +54,7 @@ public sealed record Character( string Mesh, string Rig, List<string> Sets )
 /// are (&lt;kind of weapon&gt;.set, or &lt;set&gt;.&lt;kind of weapon&gt;.set for another set than its own such as a vehicle's, see AnimationSets.Listing),
 /// each clip's data (&lt;clip&gt;.clip, or &lt;clip&gt;.mirror.clip, see ClipData) and the places on it for things to be at (tags.txt, see TagsLoader).
 /// </summary>
-public class CharacterLoader : ResourceLoader<CharacterMount>
+public class CharacterLoader : ResourceLoader<CharacterMount>, IMadeAhead
 {
 	/// <summary>The games' clips run at 60 frames a second; every second one is kept.</summary>
 	const int Skip = 2;
@@ -137,8 +137,29 @@ public class CharacterLoader : ResourceLoader<CharacterMount>
 		var cloths = worn.Select( x => Swinging( x, rig, names ) ).Prepend( Host.SharedBones > 0 ? SwingingBody( file, rig, names ) : null ).Where( x => x is not null ).ToArray();
 		if ( cloths.Length > 0 ) builder.WithData( cloths );
 
-		AddClips( builder, rig, bones );
+		foreach ( var clip in s_clips.TryRemove( Path, out var ahead ) ? ahead : Clips( rig, bones ) )
+		{
+			var animation = builder.AddAnimation( clip.Name, Animation.FramesPerSecond / Skip ).WithLooping( clip.Loops );
+			foreach ( var pose in clip.Frames ) animation.AddFrame( pose );
+		}
 		return builder.Create();
+	}
+
+	/// <summary>A clip's poses, worked out on any thread.</summary>
+	sealed record Clip( string Name, bool Loops, List<List<Transform>> Frames );
+
+	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, List<Clip>> s_clips = new();
+
+	/// <summary>
+	/// Works out its clips' poses, on any thread, for its model to take when it is made. Ours: they took most of the time a character took to
+	/// make on the main thread (39 of 54 ms for numah_dust).
+	/// </summary>
+	public void MakeAhead()
+	{
+		var rig = new Rig( Host.ReadFile( _character.Rig + ".rig_pc" ) );
+		var bones = new List<RigBone>( rig.Bones );
+		Wear( bones, rig.Bones.Count );
+		s_clips[Path] = Clips( rig, bones );
 	}
 
 	/// <summary>What it wears, whose bones are added to its own.</summary>
@@ -341,8 +362,9 @@ public class CharacterLoader : ResourceLoader<CharacterMount>
 		builder.AddMesh( mesh );
 	}
 
-	void AddClips( ModelBuilder builder, Rig rig, List<RigBone> bones )
+	List<Clip> Clips( Rig rig, List<RigBone> bones )
 	{
+		var clips = new List<Clip>();
 		var files = new Dictionary<string, Animation>();
 		int[] others = null;
 		foreach ( var clip in Host.ClipsOf( _character.Sets ) )
@@ -351,7 +373,7 @@ public class CharacterLoader : ResourceLoader<CharacterMount>
 			var tracks = TracksOf( moving, rig, bones.Count );
 			var mirror = clip.Mirrored ? others ??= bones.Select( x => OtherSide( x.Name, bones ) ).ToArray() : null;
 			var under = ReadClip( clip.Under, rig, files ) is { } standing ? TracksOf( standing, rig, bones.Count ) : tracks;
-			var animation = builder.AddAnimation( clip.Name, Animation.FramesPerSecond / Skip ).WithLooping( clip.Loops );
+			var frames = new List<List<Transform>>();
 			for ( int frame = 0; frame <= moving.Frames; frame += Skip )
 			{
 				var pose = new List<Transform>( bones.Count );
@@ -368,9 +390,11 @@ public class CharacterLoader : ResourceLoader<CharacterMount>
 					}
 					pose.Add( new Transform( Point( bones[b].Offset + at ), Units.Turn( turn ) ) );
 				}
-				animation.AddFrame( pose );
+				frames.Add( pose );
 			}
+			clips.Add( new Clip( clip.Name, clip.Loops, frames ) );
 		}
+		return clips;
 	}
 
 	/// <summary>The bone on the other side, by its name (L-hand's is R-hand): itself if it has none.</summary>
