@@ -86,5 +86,6 @@ public static class ZoneShapeCutters
 	{
 		foreach ( var cutter in cutters ) structure.ShapeCut( place.PointToLocal( cutter.At ), cutter.Radius );
 		foreach ( var (part, _, _) in structure.Settle() ) structure.Remove( part );
+		structure.StandsAsCut();
 	}
 }
