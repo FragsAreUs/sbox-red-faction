@@ -2,7 +2,7 @@ namespace RfgMountTest;
 
 /// <summary>
 /// Guerrilla's HUD, drawn once a frame with one painter in Guerrilla's order: the blood at the screen's edges and the health meter
-/// (rfg_ui_hud_health), the weapon's reticle, ammunition and weapon select (<see cref="WeaponHud"/>), the minimap
+/// (rfg_ui_hud_health), the weapon's reticle, ammunition and weapon select (<see cref="WeaponHud"/>; while he drives <see cref="VehicleHud"/>), the minimap
 /// (<see cref="GuerrillaMap"/>); the world map instead of all of them while it is open. Places and sizes are Guerrilla's documents',
 /// laid out for a screen 1280 x 720: a layout unit is a 720th of the screen's height; what Guerrilla anchored at the right keeps its
 /// distance from the right edge on wider screens, and what sits in the middle (reticle, ammunition, health meter) from the middle.
@@ -49,7 +49,7 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 		return gunner.IsValid() ? gunner.GetComponent<GuerrillaPlayer>( true ) : null;
 	}
 
-	/// <summary>Whether the player drives: Guerrilla shows no reticle or ammunition then.</summary>
+	/// <summary>Whether the player drives: Guerrilla shows no weapon of his then, only the reticle of a gun he aims himself (<see cref="VehicleHud"/>).</summary>
 	static bool Drives( GuerrillaPlayer player ) => player.GetComponent<VehicleDriver>() is { Drives: true };
 
 	public override void Dispose()
@@ -81,7 +81,8 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 			}
 			DrawHealth( ref painter, player );
 			if ( player.GetComponent<TurretGunner>() is { Busy: true } gunner ) gunner.Draw( ref painter );
-			else if ( !Drives( player ) )
+			else if ( Drives( player ) ) VehicleHud.Draw( ref painter, player.GetComponent<VehicleDriver>() );
+			else
 			{
 				if ( player.GetComponent<WeaponHud>() is { } weapon ) weapon.Draw( ref painter );
 				DrawUse( ref painter, player );

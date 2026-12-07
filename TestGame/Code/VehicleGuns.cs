@@ -18,6 +18,7 @@ public sealed class VehicleGuns : GameObjectSystem<VehicleGuns>
 
 	readonly Dictionary<(VehicleTurret, string), float> _ready = new();
 	readonly Dictionary<(VehicleTurret, string), int> _shots = new();
+	readonly Dictionary<(VehicleTurret, string), float> _fired = new();
 	readonly Dictionary<(VehicleTurret, string), (GuerrillaLoop Loop, float Until)> _loops = new();
 	/// <summary>Pressed before the weapons were read: fired as pressed once they are, if still held.</summary>
 	readonly HashSet<(VehicleTurret, string)> _early = new();
@@ -48,6 +49,9 @@ public sealed class VehicleGuns : GameObjectSystem<VehicleGuns>
 
 	WorldStreamer World => Scene.GetAllComponents<WorldStreamer>().FirstOrDefault();
 
+	/// <summary>Seconds since a turret's weapon last fired; null if it hasn't (weapon::time_since_fired, RM 0xBD9C00, gives -1 then).</summary>
+	public float? SinceFired( VehicleTurret turret, string name ) => _fired.TryGetValue( (turret, name), out var at ) ? Time.Now - at : null;
+
 	/// <summary>Asked each frame a turret's trigger is held, with the name of the weapon (as in weapons.xtbl, in lower case), its muzzle in the world
 	/// (its forward is the way) and whether the trigger has just been pressed.</summary>
 	public void Fire( VehicleTurret turret, string name, Transform muzzle, bool pressed )
@@ -62,6 +66,7 @@ public sealed class VehicleGuns : GameObjectSystem<VehicleGuns>
 		if ( !list.IsCompletedSuccessfully || list.Result?.Weapons.GetValueOrDefault( name ) is not { } data ) return;
 		if ( !pressed && data.Trigger != "automatic" || _ready.GetValueOrDefault( key ) > Time.Now ) return;
 		_ready[key] = Time.Now + MathF.Max( data.RefireTime, 0.05f );
+		_fired[key] = Time.Now;
 
 		var owner = turret.Owner;
 		// Where it is aimed if that is before it, else straight on

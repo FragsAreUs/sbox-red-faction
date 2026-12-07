@@ -14,11 +14,14 @@ public sealed class VehicleDynamics
 	const float MostSpeed = 40.2336f;
 
 	/// <summary>What a wheel stands on.</summary>
-	/// <param name="Share">How far down the spring's length it is.</param>
+	/// <param name="Share">How far along the ray it is.</param>
 	/// <param name="Friction">The ground's own.</param>
 	public readonly record struct Ground( float Share, Vec3 Place, Vec3 Normal, float Friction );
 
-	/// <summary>Where a ball moved from a place along a direction touches something; null if it doesn't.</summary>
+	/// <summary>
+	/// What a ray from a place along a direction first meets that faces back against it, the ray's normal less than -0.5 along it: what faces
+	/// otherwise is passed over (the closest-hit collector, RM 0xB74AB0); null if nothing.
+	/// </summary>
 	public delegate Ground? Cast( Vec3 from, Vec3 along, float length, float radius, int wheel );
 
 	public sealed class Wheel
@@ -104,8 +107,9 @@ public sealed class VehicleDynamics
 	public float Airborne { get; private set; }
 
 	bool _tryingToReverse, _delayed, _parked;
-	float _transmissionRpm, _clutch, _groundWait, _torque, _turnSpeed, _fixedWait, _forwardToReverse = -1, _reverseToForward = -1, _assist, _powerslide, _slideFriction = 1, _slideTorque = 1, _landing = -1, _gripScale = 1;
-	bool _handbrakeBefore;
+	float _transmissionRpm, _clutch, _groundWait, _torque, _turnSpeed, _fixedWait, _forwardToReverse = -1, _reverseToForward = -1, _assist, _powerslide, _slideFriction = 1, _slideTorque = 1, _landing = -1;
+	bool _handbrakeBefore, _abandoned;
+	float _forwardBefore;
 	int _desiredGear;
 	Vec3 _lastVelocity, _lastSpin;
 	bool _moved;
@@ -125,7 +129,6 @@ public sealed class VehicleDynamics
 		_upshift = _v.Numbers( "transmission/upshift_rpms/element" ).ToArray();
 		_downshift = _v.Numbers( "transmission/downshift_rpms/element" ).ToArray();
 
-		float torques = 0;
 		for ( int a = 0; a < 2; a++ )
 		{
 			float F( string path, float without = 0 ) => _v.Number( $"axles/{a}/{path}", without );
@@ -144,7 +147,6 @@ public sealed class VehicleDynamics
 				Brake = F( "wheel_braking_torque" ),
 				WheelMass = F( "wheel_mass", 40 ),
 			};
-			torques += _axles[a].Torque;
 		}
 
 		var parts = shape.Parts.Where( x => AxleOf( x ) >= 0 ).ToList();
@@ -166,7 +168,8 @@ public sealed class VehicleDynamics
 				Rest = rest,
 				Length = MathF.Min( rest, axle.Out + axle.In ),
 				SpringLength = axle.In,
-				TorqueShare = torques > 0 ? axle.Torque / torques / axle.Wheels : 0,
+				// The axle's torque factor over its wheels (RM 0xB9B8A0); every vehicle's factors add up to 1
+				TorqueShare = axle.Torque / axle.Wheels,
 			} );
 		}
 
@@ -227,6 +230,14 @@ public sealed class VehicleDynamics
 		Steer *= Fade( -ForwardSpeed, 10, 30, 1, 0.5f );
 		SteerInAir( sideways, nose, time );
 		Handbrake = !IsTank && handbrake;
+		_abandoned = false;
+		// One whose wheels have no handbrake gets the full brake for it, and no accelerator (control_gameplay_process, RM 0x701EFE-0x701F22)
+		if ( Handbrake && !HasHandbrake )
+		{
+			Accelerator = 0;
+			Brake = 1;
+			return;
+		}
 		if ( both && !IsTank )
 		{
 			SetAccelerator( 0 );
@@ -237,14 +248,32 @@ public sealed class VehicleDynamics
 		SetAccelerator( drive * MathF.Abs( drive ) );
 	}
 
-	/// <summary>What nobody driving does.</summary>
+	/// <summary>
+	/// What nobody driving does, as automobile_set_controls_when_abandoned (RM 0xB88F60) after the player: no steering and no accelerator; while the
+	/// engine runs and it moves (|forward speed| over 0.01 m/s now and the step before) it rolls on, handbrake off and no brake; then the handbrake,
+	/// the full brake and parking. Decided as it steps (<see cref="Abandoned"/>). Ours: the engine stops then (Guerrilla calls a vtable function there,
+	/// +0x90, not read); and every driver here is the player (after anyone else Guerrilla brakes and parks at once).
+	/// </summary>
 	public void LeaveControls()
 	{
 		Steer = 0;
-		SetAccelerator( 0 );
-		Handbrake = true;
-		Brake = 1;
-		_parked = true;
+		Accelerator = 0;
+		_abandoned = true;
+	}
+
+	void Abandoned()
+	{
+		float forward = ForwardSpeed;
+		if ( _abandoned )
+		{
+			if ( EngineRuns && MathF.Abs( forward ) > 0.01f && MathF.Abs( _forwardBefore ) > 0.01f ) (Handbrake, Brake, _parked) = (false, 0, false);
+			else
+			{
+				(Handbrake, Brake, _parked) = (true, 1, true);
+				EngineRuns = false;
+			}
+		}
+		_forwardBefore = forward;
 	}
 
 	/// <summary>Forwards, or backwards: either brakes first while it still goes the other way.</summary>
@@ -259,7 +288,8 @@ public sealed class VehicleDynamics
 			Brake = 0.7f;
 			Accelerator = 0;
 			Handbrake = true;
-			_parked = MathF.Abs( speed ) < 0.1f;
+			// Forward speed, signed (RM 0xB89FFE): one rolling backwards is parked too
+			_parked = speed < 0.1f;
 			return;
 		}
 		if ( speed > own )
@@ -327,6 +357,7 @@ public sealed class VehicleDynamics
 		_lastVelocity = _moved ? Velocity : Vec3.Zero;
 		_lastSpin = _moved ? Spin : Vec3.Zero;
 		_moved = true;
+		Abandoned();
 		if ( Velocity.Length() is var fast && fast > MostSpeed ) Velocity *= MostSpeed / fast;
 		// Havok's own damping of it
 		Velocity *= 1 - 0.01f * time;
@@ -362,11 +393,15 @@ public sealed class VehicleDynamics
 		{
 			var wheel = Wheels[w];
 			var from = Point( wheel.Hardpoint );
-			wheel.Ground = cast( from, down, wheel.Length, wheel.Radius, w );
-			if ( wheel.Ground is { } ground && Vec3.Dot( ground.Normal, down ) > -0.5f ) wheel.Ground = null;
-			wheel.Contact = wheel.Ground is { } at ? at.Place + down * 0.01f : from + down * (wheel.Length + wheel.Radius);
+			// hk_custom_vehicle_raycast_wheel_collide::collideWheels (RM 0xB8A390) and castSingleWheel (0xBA7C80): a ray from the hardpoint as long as
+			// the spring and the wheel's radius; the contact is on it, the spring that far less the radius (clamped as calculate_suspension_length,
+			// 0xB75400, does); without ground at the ray's end, facing up
+			float reach = wheel.Length + wheel.Radius;
+			wheel.Ground = cast( from, down, reach, wheel.Radius, w );
+			float along = wheel.Ground is { } ground ? ground.Share * reach : reach;
+			wheel.Contact = from + down * along;
 			wheel.Normal = wheel.Ground?.Normal ?? Up;
-			wheel.SpringLength = wheel.Ground is { } hit ? Math.Clamp( hit.Share * wheel.Length + 0.01f, 0, wheel.Length ) : wheel.Length;
+			wheel.SpringLength = Math.Clamp( along - wheel.Radius, 0, wheel.Length );
 			// The axle's line, turned by the steering
 			float angle = 2 * MathF.Atan( wheel.Steering / 2 );
 			wheel.SpinAxis = Turned( new Vec3( -MathF.Cos( angle ), 0, MathF.Sin( angle ) ) );
@@ -395,7 +430,8 @@ public sealed class VehicleDynamics
 
 		// The axle behind steers the other way, and less
 		float from = _v.Number( "steering/countersteermaxspeed" ) * MphToMs, to = _v.Number( "steering/countersteerminspeed" ) * MphToMs;
-		float less = Steering * (from == to ? (speed < from ? 1 : 0) : Math.Clamp( (speed - from) / (to - from), 0, 1 ));
+		// fl_parameter (RM 0x56C080) gives 0 when the two speeds are the same; no vehicle has them so
+		float less = Steering * (from == to ? 0 : Math.Clamp( (speed - from) / (to - from), 0, 1 ));
 		bool forwards = ForwardSpeed >= 0;
 		foreach ( var wheel in Wheels )
 			wheel.Steering = !_axles[wheel.Axle].Steers ? 0 : wheel.Axle == 0 ? (forwards ? Steering : less) : -(forwards ? less : Steering);
@@ -542,7 +578,8 @@ public sealed class VehicleDynamics
 		if ( rpm < best )
 		{
 			torque = Curve( "min", 1 / (min - best), out resistance );
-			if ( _transmissionRpm < min ) resistance *= _transmissionRpm / min;
+			// Below the least revolutions the resistance is the share of them, not that share of it (calculate_torque, RM 0xB74273-0xB74288)
+			if ( _transmissionRpm < min ) resistance = _transmissionRpm / min;
 		}
 		else if ( rpm < max ) torque = Curve( "max", 1 / (max - best), out resistance );
 		else
@@ -632,7 +669,7 @@ public sealed class VehicleDynamics
 			// Steep ground holds less
 			float ground = wheel.Ground is { } at ? at.Friction * (MathF.Max( 0, at.Normal.Y ) * 0.75f + 0.25f) * share : 0;
 			float amount = _axles[wheel.Axle].Handbrakes ? _slideFriction : 1;
-			axle.Friction += _axles[wheel.Axle].Friction * _gripScale * amount * ground;
+			axle.Friction += _axles[wheel.Axle].Friction * amount * ground;
 			axle.Viscosity += viscosity * ground;
 			axle.MostFriction += 5 * ground;
 			axle.Down += wheel.Force;
@@ -691,7 +728,8 @@ public sealed class VehicleDynamics
 			scale = hold + (1 - hold) * Math.Clamp( 1 - _landing / ramp, 0, 1 );
 		}
 		if ( OnGround ) scale = MathF.Min( scale, Fade( Up.Y, 0.342f, 0.5f, 0.1f, 1 ) );
-		_gripScale = BodyFriction = scale;
+		// Only the body's own friction takes it (automobile_do_frame_postsim, RM 0xBA6E7B); the wheels hold by the ground's (0xB8A552)
+		BodyFriction = scale;
 
 		// The handbrake starts a slide, which lasts as long as it is driven
 		float sideways = MathF.Abs( Vec3.Dot( Velocity, Right ) );

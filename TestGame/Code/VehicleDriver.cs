@@ -40,7 +40,7 @@ public sealed class VehicleDriver : Component
 	Step _step;
 	Place _at;
 	string _seated;
-	float _time, _length, _steer;
+	float _time, _length, _steer, _nose;
 	bool _switched;
 	Transform _from;
 
@@ -286,25 +286,46 @@ public sealed class VehicleDriver : Component
 		Vehicle.GetComponent<VehicleSounds>()?.Horn( Input.Down( "run" ) );
 	}
 
+	/// <summary>
+	/// The stick as process_player_driving_movement (RM 0x6FCC00) gives it: across (Stick_h) and ahead (Stick_v; W and S by default, as walking: the
+	/// key table at 0x12D2CB0). A car's is put on the square first (controls_map_stick_to_square, 0x6F99B0: no longer than 1, then stretched so its
+	/// larger part is that long), so keys held together give 1 each way. Let go, both parts are halved each frame till under 0.1, then 0 (0x6FCDE5-
+	/// 0x6FCF01), only while neither is pushed past 0.1: letting go of the steering while driving on steers straight at once. Guerrilla halves once a
+	/// frame; ours as at 30 frames a second. The pedals are their own keys, not halved.
+	/// </summary>
 	void Steer( float delta )
 	{
 		var dynamics = Vehicle.Dynamics;
 		var move = Input.AnalogMove;
 		float ahead = move.x.Clamp( -1, 1 ), side = (-move.y).Clamp( -1, 1 );
+		var stick = Vehicle.Data.IsTank ? new Vector2( side, ahead ) : ToSquare( side, ahead );
+		if ( MathF.Abs( stick.x ) < 0.1f && MathF.Abs( stick.y ) < 0.1f )
+		{
+			_steer = Halved( _steer, delta );
+			_nose = Halved( _nose, delta );
+		}
+		else (_steer, _nose) = (stick.x, stick.y);
 		if ( Vehicle.Data.IsTank )
 		{
-			TankSteer( dynamics, ahead, side, delta );
+			TankSteer( dynamics, _nose, _steer, delta );
 			return;
 		}
-		// Half of what it was stays each frame after the stick is let go
-		if ( MathF.Abs( side ) < 0.1f )
-		{
-			_steer *= MathF.Pow( 0.5f, delta * 30 );
-			if ( MathF.Abs( _steer ) < 0.1f ) _steer = 0;
-		}
-		else _steer = side;
 		bool both = Input.Down( "forward" ) && Input.Down( "backward" );
-		dynamics.Control( both ? 1 : ahead, both, _steer, ahead, Input.Down( "jump" ), delta );
+		dynamics.Control( both ? 1 : ahead, both, _steer, _nose, Input.Down( "jump" ), delta );
+	}
+
+	static float Halved( float value, float delta )
+	{
+		value *= MathF.Pow( 0.5f, delta * 30 );
+		return MathF.Abs( value ) < 0.1f ? 0 : value;
+	}
+
+	static Vector2 ToSquare( float x, float y )
+	{
+		float length = MathF.Sqrt( x * x + y * y );
+		if ( length > 1 ) (x, y, length) = (x / length, y / length, 1);
+		float most = MathF.Max( MathF.Abs( x ), MathF.Abs( y ) );
+		return most > 0 ? new Vector2( x, y ) * (length / most) : new Vector2( x, y );
 	}
 
 	/// <summary>A tank goes the way that is pushed, seen from the camera: it turns there first.</summary>

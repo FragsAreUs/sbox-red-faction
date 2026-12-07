@@ -218,6 +218,9 @@ public sealed class GuerrillaVehicle : Component, Component.ICollisionListener
 		Transform.ClearInterpolation();
 	}
 
+	/// <summary>Asleep while it went faster than this, in metres a second, something else put it to sleep, as the physics sleeps a body only once it has about stopped. Ours.</summary>
+	const float WakesFrom = 0.1f;
+
 	protected override void OnFixedUpdate()
 	{
 		if ( Dynamics is null || !_body.IsValid() || WaitForGround() || !_body.PhysicsBody.IsValid() ) return;
@@ -228,8 +231,15 @@ public sealed class GuerrillaVehicle : Component, Component.ICollisionListener
 			_body.InertiaTensorRotation = Rotation.Identity;
 			_inertia = true;
 		}
-		if ( !Driver.IsValid() || !Driver.Drives ) Dynamics.LeaveControls();
-		Dynamics.EngineRuns = Driver.IsValid() && Driver.Drives;
+		if ( Driver.IsValid() && Driver.Drives ) Dynamics.EngineRuns = true;
+		else Dynamics.LeaveControls();
+		// Ours: a loose part put to sleep (WorldBuilding.Rest) puts to sleep what shares its island, as this does debris it is roped to, however fast it goes
+		if ( _body.PhysicsBody.Sleeping && _velocity.Length > WakesFrom * M )
+		{
+			_body.PhysicsBody.Sleeping = false;
+			(_body.Velocity, _body.AngularVelocity) = (_velocity, _spin);
+		}
+
 
 		var turn = WorldRotation;
 		Dynamics.Position = VehicleShape.ToGame( WorldPosition );
@@ -258,15 +268,19 @@ public sealed class GuerrillaVehicle : Component, Component.ICollisionListener
 		if ( friction != _friction ) _collider.Friction = _friction = friction;
 	}
 
-	/// <summary>What a wheel stands on.</summary>
+	/// <summary>
+	/// What a wheel stands on: Guerrilla's wheels cast rays (hk_custom_vehicle_raycast_wheel_collide::castSingleWheel, RM 0xBA7C80; only MarsRover1's
+	/// casts a sphere, which ours doesn't), keeping the nearest hit that faces back up the ray (its collector, 0xB74AB0). Ours: a ray that starts inside
+	/// something has nothing there; the ground's friction is 1 (Guerrilla's is its surface's, calcSingleWheelGroundFriction 0xB63DF0, not read).
+	/// </summary>
 	VehicleDynamics.Ground? Cast( Vec3 from, Vec3 along, float length, float radius, int wheel )
 	{
 		var start = VehicleShape.FromGame( from );
-		var hit = Scene.Trace.Sphere( radius * M, start, start + VehicleShape.FromGame( along ) * length ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "player" ).Run();
-		if ( !hit.Hit ) return null;
-		// Sunk into the ground, which faces up: a wheel that points elsewhere, as one on a car on its roof, stands on none of it
-		if ( hit.StartedSolid ) return new VehicleDynamics.Ground( 0, from + along * radius, Vec3.UnitY, 1 );
-		return new VehicleDynamics.Ground( hit.Fraction, VehicleShape.ToGame( hit.HitPosition ), VehicleShape.ToGame( hit.Normal ) * M, 1 );
+		SceneTraceResult? nearest = null;
+		foreach ( var hit in Scene.Trace.Ray( start, start + VehicleShape.FromGame( along ) * length ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "player" ).RunAll() )
+			if ( hit.Hit && !hit.StartedSolid && Vec3.Dot( VehicleShape.ToGame( hit.Normal ) * M, along ) <= -0.5f && (nearest is null || hit.Fraction < nearest.Value.Fraction) ) nearest = hit;
+		if ( nearest is not { } ground ) return null;
+		return new VehicleDynamics.Ground( ground.Fraction, VehicleShape.ToGame( ground.HitPosition ), VehicleShape.ToGame( ground.Normal ) * M, 1 );
 	}
 
 	/// <summary>How far down the ground is for a track's wheel, 0 to 1.</summary>
