@@ -59,6 +59,27 @@ public sealed class GuerrillaPlayer : Component
 	/// <summary>Set to walk him without keys: forward and left, at most 1.</summary>
 	public Vector2? Stick { get; set; }
 	public bool HoldSprint { get; set; }
+	/// <summary>Set while something else moves and animates him, as a ladder does (LadderClimber); his camera still follows him.</summary>
+	public Component HeldBy { get; set; }
+
+	/// <summary>
+	/// Let go by what held him, at a velocity in metres a second; jumping, he jumps from there as from the ground (after human_ladder_jump, human_jump
+	/// goes on as a standing jump: Re-Mars-tered 0xAC4470, 0xAC773D).
+	/// </summary>
+	public void LetGo( Vector3 velocity, bool jump )
+	{
+		HeldBy = null;
+		Velocity = velocity;
+		_moving = velocity.WithZ( 0 );
+		_lastUp = velocity.z;
+		Supported = false;
+		State = States.Standard;
+		_air = _speedDown = _fallingFor = _stateFor = 0;
+		_wasJumping = _wasFalling = false;
+		_jumpIn = jump ? 0 : -1;
+		if ( jump ) _jumpAgain = 1.1f;
+	}
+
 	public void AskJump() => _askedJump = true;
 	public void AskCrouch( bool on ) => _wantCrouch = on;
 
@@ -148,6 +169,7 @@ public sealed class GuerrillaPlayer : Component
 		}
 		_fallingLimp = false;
 		_fallingFor = 0;
+		HeldBy = null;
 		WorldPosition = place;
 		Velocity = _moving = Vector3.Zero;
 		State = States.Standard;
@@ -166,6 +188,11 @@ public sealed class GuerrillaPlayer : Component
 		{
 			if ( Thing.Dead && _backAt >= 0 && Time.Now >= _backAt ) ComeBack();
 			else if ( _fallingLimp ) ComeDownLimp( delta );
+			_camera.Follow( this, delta );
+			return;
+		}
+		if ( HeldBy.IsValid() )
+		{
 			_camera.Follow( this, delta );
 			return;
 		}
