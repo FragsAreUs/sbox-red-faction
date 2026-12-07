@@ -141,8 +141,8 @@ public static class VehicleTable
 
 	/// <summary>
 	/// The vehicles for game code. A line each, its parts with tabs between: "vehicle" and its name, "mesh" and what its model is called, then each of its
-	/// values. After them the turrets, engines' and tyres' sounds and ways of getting in they have ("turret", "engine", "tires", "interaction", each with
-	/// its name) and the game's settings ("tweaks"). A turret has its weapon's thing (weapon_thing) and what it sounds like
+	/// values. After them every turret, the vehicles' and the standing ones, the engines' and tyres' sounds and ways of getting in they have ("turret",
+	/// "engine", "tires", "interaction", each with its name) and the game's settings ("tweaks"). A turret has its weapon's thing (weapon_thing) and what it sounds like
 	/// turning (turning_loop), a vehicle its horn (horn_loop), both by the names of sounds that go on until they are stopped, and an interaction of each of its animations the frames
 	/// (30 a second) of what happens in it (door start, door end, camera, ...).
 	/// </summary>
@@ -183,7 +183,8 @@ public static class VehicleTable
 				}
 			}
 		}
-		Add( "turrets.xtbl", "Turret", "turret" );
+		// Every turret: the zones' standing ones (object_turret_spawn_node turret_type) too
+		Add( "turrets.xtbl", "Turret", "turret", true );
 		Add( "foley_engine.xtbl", "Engine", "engine" );
 		Add( "foley_tires.xtbl", "Tires", "tires", true );
 		Add( "vehicle_wheel_surface_effects.xtbl", "Vehicle_wheel_surface_effect", "surface", true );

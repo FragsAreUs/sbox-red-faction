@@ -38,7 +38,7 @@ public sealed partial class PlayerWeapons
 			else Reload();
 		}
 		// Which key it is is this game's choice
-		if ( Input.Pressed( "use" ) && GetComponent<VehicleDriver>() is not { Uses: true } && GetComponent<CrateOpener>() is not { Uses: true } && GetComponent<WeaponPicker>() is not { Uses: true } ) Blow( data.IsMelee ? "tertiary" : "primary" );
+		if ( Input.Pressed( "use" ) && GetComponent<VehicleDriver>() is not { Uses: true } && GetComponent<CrateOpener>() is not { Uses: true } && GetComponent<WeaponPicker>() is not { Uses: true } && GetComponent<TurretGunner>() is not { Uses: true } ) Blow( data.IsMelee ? "tertiary" : "primary" );
 
 		Cool( data );
 		bool pressed = Input.Pressed( "attack1" ), held = Input.Down( "attack1" );

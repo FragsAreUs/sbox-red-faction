@@ -3,7 +3,7 @@ using System.Threading.Tasks;
 namespace RfgMountTest;
 
 /// <summary>
-/// Fires vehicles' turrets (VehicleTurret.Pull) with their weapons, the rows of the mount's turret_weapons.txt: bullets that hit at once,
+/// Fires turrets (VehicleTurret.Pull), vehicles' and standing ones, with their weapons, the rows of the mount's turret_weapons.txt: bullets that hit at once,
 /// with their tracers, or projectiles that explode where they end (their Explosion), each shot with its muzzle flash and sound, as often as
 /// Default_Refire_Delay lets. One whose Trigger_Type is automatic fires while the trigger is held, another each time it is pressed.
 /// Blanks (the artillery gun's), flame and electricity (cut turrets') don't fire yet.
@@ -58,12 +58,12 @@ public sealed class VehicleGuns : GameObjectSystem<VehicleGuns>
 		if ( !pressed && data.Trigger != "automatic" || _ready.GetValueOrDefault( key ) > Time.Now ) return;
 		_ready[key] = Time.Now + MathF.Max( data.RefireTime, 0.05f );
 
-		var owner = turret.Vehicle.GameObject;
+		var owner = turret.Owner;
 		// Where it is aimed if that is before it, else straight on
 		var way = turret.Aim is { } aim && turret.InArc ? (aim - muzzle.Position).Normal : muzzle.Rotation.Forward;
 		Sound( key, data, muzzle.Position, owner );
 		if ( data.Values.Text( "visuals/muzzle_flash" ) is { Length: > 0 } flash ) Scene.GetSystem<EffectSystem>()?.Run( flash, new Transform( muzzle.Position, Rotation.LookAt( way ) ) );
-		if ( data.HasProjectile ) Launch( data, muzzle.Position, way * data.Values.Number( "projectile_info/start_speed" ) + turret.Vehicle.Velocity / M, owner );
+		if ( data.HasProjectile ) Launch( data, muzzle.Position, way * data.Values.Number( "projectile_info/start_speed" ) + turret.Velocity / M, owner );
 		else if ( data.Ammo == "bullet" ) Bullet( key, data, muzzle.Position, way, data.Values.Number( "range_max", 120 ), owner );
 	}
 
@@ -96,7 +96,7 @@ public sealed class VehicleGuns : GameObjectSystem<VehicleGuns>
 	{
 		if ( _loops.Count == 0 ) return;
 		foreach ( var (key, playing) in _loops.ToList() )
-			if ( playing.Until < Time.Now || !key.Item1.Vehicle.IsValid() )
+			if ( playing.Until < Time.Now || !key.Item1.Owner.IsValid() )
 			{
 				playing.Loop?.Stop();
 				_loops.Remove( key );

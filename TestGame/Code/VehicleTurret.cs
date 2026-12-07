@@ -3,7 +3,10 @@ using System.Threading.Tasks;
 
 namespace RfgMountTest;
 
-/// <summary>A vehicle's turret: turns to what it is aimed at, as fast and as far as Guerrilla's. Its weapons are fired by its scene's <see cref="VehicleGuns"/>.</summary>
+/// <summary>
+/// A vehicle's turret, or one that stands on its own (StandingTurret): turns to what it is aimed at, as fast and as far as Guerrilla's. Its weapons are
+/// fired by its scene's <see cref="VehicleGuns"/>.
+/// </summary>
 public sealed class VehicleTurret
 {
 	const float M = VehicleShape.M;
@@ -34,8 +37,17 @@ public sealed class VehicleTurret
 	GuerrillaLoop _turning;
 	bool _turns, _wasTurning;
 	float _turnedAt = -1;
+	/// <summary>How far it turns to the right and to the left, in degrees.</summary>
+	readonly float _most, _least;
+	/// <summary>Where a standing one is: in the world, the top of its base.</summary>
+	readonly Func<Transform> _stands;
 
+	/// <summary>The vehicle it is on; null for one that stands on its own.</summary>
 	public GuerrillaVehicle Vehicle { get; }
+	/// <summary>What it belongs to: its vehicle, or what stands.</summary>
+	public GameObject Owner { get; }
+	/// <summary>How fast it goes, in inches a second.</summary>
+	public Vector3 Velocity => Vehicle.IsValid() ? Vehicle.Velocity : Vector3.Zero;
 	public VehicleData.Mount Mount => _mount;
 	/// <summary>The place of who fires it: "driver", "passenger_1" or "none".</summary>
 	public string Seat => _mount.Seat;
@@ -52,10 +64,12 @@ public sealed class VehicleTurret
 	public VehicleTurret( GuerrillaVehicle vehicle, VehicleData.Mount mount, VehicleData.Row row )
 	{
 		Vehicle = vehicle;
+		Owner = vehicle.GameObject;
 		_mount = mount;
 		_row = row;
 		Weapon = row.Text( "weapon" )?.ToLowerInvariant();
 		SecondWeapon = row.Text( "secondaryweapon" )?.ToLowerInvariant();
+		(_most, _least) = (row.Number( "hfovpos", 180 ), row.Number( "hfovneg", -180 ));
 		var shape = vehicle.Shape;
 		_base = shape.Find( mount.Tag );
 		VehicleShape.Part Part( string name ) => name is null ? null : shape.Parts.Find( x => string.Equals( x.Name, name, StringComparison.OrdinalIgnoreCase ) );
@@ -67,6 +81,19 @@ public sealed class VehicleTurret
 		}
 		if ( _top is not null ) _head = shape.Tags.Find( x => x.Bone == _top.Bone && x.Name == "turret_head" );
 		_second = shape.Tags.Find( x => x.Name == "mg_effect" && (x.Bone == _top?.Bone || x.Bone == _middle?.Bone) );
+	}
+
+	/// <summary>One that stands on its own, on what <paramref name="stands"/> gives.</summary>
+	/// <param name="limit">How far it turns either way, in degrees; null: as far as its row has it.</param>
+	public VehicleTurret( GameObject owner, VehicleData.Row row, Func<Transform> stands, float? limit )
+	{
+		Owner = owner;
+		_row = row;
+		_stands = stands;
+		_mount = new VehicleData.Mount( "", "driver", "" );
+		Weapon = row.Text( "weapon" )?.ToLowerInvariant();
+		SecondWeapon = row.Text( "secondaryweapon" )?.ToLowerInvariant();
+		(_most, _least) = limit is { } either ? (either, -either) : (row.Number( "hfovpos", 180 ), row.Number( "hfovneg", -180 ));
 	}
 
 	/// <summary>Its models.</summary>
@@ -112,6 +139,7 @@ public sealed class VehicleTurret
 	{
 		get
 		{
+			if ( _stands is not null ) return _stands();
 			if ( _base is null ) return _middle is not null ? Vehicle.WorldTransform.ToWorld( _middle.Place ) : Vehicle.WorldTransform;
 			return _base.Bone == _middle?.Bone ? Vehicle.WorldTransform.ToWorld( _middle.Place.ToWorld( _base.Place ) ) : Vehicle.At( _base );
 		}
@@ -159,8 +187,8 @@ public sealed class VehicleTurret
 	public void Update( float delta )
 	{
 		Turn( delta );
-		var bones = Vehicle.Bones;
-		var shape = Vehicle.Shape;
+		var bones = Vehicle?.Bones;
+		var shape = Vehicle?.Shape;
 		if ( _middle is not null )
 		{
 			var at = _base is null ? _middle.Place : shape.OnBone( _base.Bone ) is { } part ? part.Place.ToWorld( _base.Place ) : _base.Place;
@@ -185,7 +213,7 @@ public sealed class VehicleTurret
 		if ( Aim is not { } aim || delta <= 0 ) return;
 		float from = Heading, up = Pitch;
 		var local = Base.PointToLocal( aim );
-		float most = _row.Number( "hfovpos", 180 ), least = _row.Number( "hfovneg", -180 );
+		float most = _most, least = _least;
 		bool round = most - least >= 360;
 		float to = MathF.Atan2( -local.y, local.x );
 		if ( !round ) to = to.Clamp( least.DegreeToRadian() * 0.95f, most.DegreeToRadian() * 0.95f );
@@ -227,15 +255,15 @@ public sealed class VehicleTurret
 	async Task Start( string cue )
 	{
 		float at = _turnedAt = Time.Now;
-		var loop = await GuerrillaLoop.Start( cue, Vehicle.WorldPosition, Vehicle.GameObject );
-		if ( _wasTurning && _turnedAt == at && Vehicle.IsValid() ) _turning = loop;
+		var loop = await GuerrillaLoop.Start( cue, Owner.WorldPosition, Owner );
+		if ( _wasTurning && _turnedAt == at && Owner.IsValid() ) _turning = loop;
 		else loop?.Stop();
 	}
 
 	/// <summary>Asks for its weapons to be fired: each frame a trigger is held, saying whether it has just been pressed.</summary>
 	public void Pull( bool first, bool firstPressed, bool second, bool secondPressed )
 	{
-		var guns = Vehicle.Scene?.GetSystem<VehicleGuns>();
+		var guns = Owner.Scene?.GetSystem<VehicleGuns>();
 		if ( first && Weapon is not null ) guns?.Fire( this, Weapon, Muzzle, firstPressed );
 		if ( second && SecondWeapon is not null ) guns?.Fire( this, SecondWeapon, SecondMuzzle, secondPressed );
 	}
