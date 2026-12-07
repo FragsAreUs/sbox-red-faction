@@ -22,6 +22,16 @@ public sealed partial class EffectDrawer
 	const int SeenPoints = 3;
 	/// <summary>How much nearer than a point something must be to hide it, in inches (ours): what an effect sits on would hide its middle.</summary>
 	const float SeenMargin = 2;
+	/// <summary>
+	/// How near the player a corona must be for him not to hide it, in metres (ours): his own gun's are about him, and his
+	/// capsule is rounder than he is drawn. Guerrilla's hiding is by what is drawn, him too.
+	/// </summary>
+	const float OwnCoronas = 2;
+	/// <summary>
+	/// The player's capsule that hides coronas, in metres (ours): he has no collider for traces to hit, so rays are tested against
+	/// an upright capsule as he stands (GuerrillaPlayer's radius and standing height).
+	/// </summary>
+	const float PlayerRadius = 0.4f, PlayerHeight = 1.8f;
 
 	readonly List<(Texture Texture, Vertex A, Vertex B, Vertex C, Vertex D)> _coronaSquares = new();
 	readonly List<(Texture Texture, int Start, int Count)> _coronaBatches = new();
@@ -33,6 +43,9 @@ public sealed partial class EffectDrawer
 	/// <summary>The tangents of half the field of view across and up, and the picture's width over its height.</summary>
 	float _tanAcross, _tanUp, _aspect;
 	GameObject _player;
+	/// <summary>The bottom and top of the player's capsule's middle line, when he is standing to hide coronas.</summary>
+	Vector3? _playerFoot;
+	Vector3 _playerTop;
 
 	void BeginCoronas()
 	{
@@ -42,6 +55,10 @@ public sealed partial class EffectDrawer
 		float tan = MathF.Tan( camera.FieldOfView.DegreeToRadian() / 2 );
 		(_tanAcross, _tanUp) = camera.FovAxis == CameraComponent.Axis.Vertical ? (tan * _aspect, tan) : (tan, tan / _aspect);
 		if ( !_player.IsValid() ) _player = Scene.GetAllComponents<GuerrillaPlayer>().FirstOrDefault()?.GameObject;
+		// Limp, his ragdoll's own bodies hide them
+		var player = _player.IsValid() ? _player.GetComponent<GuerrillaPlayer>() : null;
+		_playerFoot = player is { Enabled: true, Flying: false, Down: false } ? _player.WorldPosition + Vector3.Up * PlayerRadius * M : null;
+		_playerTop = _player.IsValid() ? _player.WorldPosition + Vector3.Up * (PlayerHeight - PlayerRadius) * M : default;
 	}
 
 	/// <summary>Where a point is on the picture, -1 to 1 across and up as Guerrilla's clip space; false if it is behind the eye.</summary>
@@ -68,7 +85,7 @@ public sealed partial class EffectDrawer
 	static float Smooth( float x ) => x * x * (3 - 2 * x);
 
 	/// <summary>The part of the points over a square facing the eye, those on the picture, that nothing hides.</summary>
-	float Visibility( Vector3 at, float size )
+	float Visibility( Vector3 at, float size, bool overPlayer )
 	{
 		if ( size <= 0 ) return 0;
 		int all = 0, seen = 0;
@@ -79,12 +96,26 @@ public sealed partial class EffectDrawer
 				if ( !OnScreen( point, out var on ) || MathF.Abs( on.x ) > 1 || MathF.Abs( on.y ) > 1 ) continue;
 				all++;
 				float away = (point - _eye).Length;
+				if ( !overPlayer && _playerFoot is { } foot && Crosses( _eye, point, foot, _playerTop, PlayerRadius * M ) ) continue;
 				var trace = Scene.Trace.Ray( _eye, point );
 				if ( _player.IsValid() ) trace = trace.IgnoreGameObjectHierarchy( _player );
 				var hit = trace.Run();
 				if ( !hit.Hit || hit.Distance >= away - SeenMargin ) seen++;
 			}
 		return all == 0 ? 0 : seen / (float)all;
+	}
+
+	/// <summary>Whether a line from one point to another comes within a distance of a line between two others.</summary>
+	static bool Crosses( Vector3 from, Vector3 to, Vector3 bottom, Vector3 top, float radius )
+	{
+		// The nearest points of two lines (Ericson, Real-Time Collision Detection, 5.1.9)
+		Vector3 d1 = to - from, d2 = top - bottom, r = from - bottom;
+		float a = d1.Dot( d1 ), e = d2.Dot( d2 ), f = d2.Dot( r ), c = d1.Dot( r ), b = d1.Dot( d2 );
+		float denominator = a * e - b * b;
+		float s = denominator > 0.0001f ? Math.Clamp( (b * f - c * e) / denominator, 0, 1 ) : 0;
+		float t = Math.Clamp( (b * s + f) / e, 0, 1 );
+		s = Math.Clamp( (b * t - c) / a, 0, 1 );
+		return (from + d1 * s - (bottom + d2 * t)).LengthSquared < radius * radius;
 	}
 
 	static Vector4 Across4( KeyCurve curve, float part ) =>
@@ -112,7 +143,7 @@ public sealed partial class EffectDrawer
 
 			// How much shows: what of its visibility square isn't hidden, less what of that square is off the picture, smoothed
 			float size = c.VisibilityRadius.Number( seconds ) * M, half = size / 2;
-			float visibility = Visibility( at, size );
+			float visibility = Visibility( at, size, _player.IsValid() && (at - _player.WorldPosition).Length < OwnCoronas * M );
 			if ( !OnScreen( at - _right * half + _up * half, out var topLeft ) || !OnScreen( at + _right * half + _up * half, out var topRight )
 				|| !OnScreen( at + _right * half - _up * half, out var bottomRight ) )
 				continue;
