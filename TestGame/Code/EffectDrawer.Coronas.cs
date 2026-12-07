@@ -9,8 +9,9 @@ namespace RfgMountTest;
 /// shader 0) and drawn added to the picture with no depth test, as its corona pass draws them (render_corona_internal, RM 0x52A9F0).
 /// How much of one shows comes from how much of a square around it, as wide as its visibility radius, is seen: Guerrilla draws that
 /// square twice as occlusion queries, with the depth test and without, and takes the ratio of their pixels (update_corona,
-/// RM 0x513990); here rays are cast to a few points over it (ours). Its smoothing (RL_corona_adaption) is off: nothing in the exe
-/// sets it or its rate, so the ratio is taken as it is each frame.
+/// RM 0x513990); here rays are cast to a few points over it (ours). That ratio is smoothed from frame to frame (RL_corona_adaption,
+/// on, at RL_corona_adaption_rate 0.6: the exe's .data). The sun's corona is its orbital's effect, kept a metre from the eye toward the
+/// sun and seen only where nothing at all is in front of it (<see cref="BeginSun"/>).
 /// </summary>
 public sealed partial class EffectDrawer
 {
@@ -32,6 +33,12 @@ public sealed partial class EffectDrawer
 	/// an upright capsule as he stands (GuerrillaPlayer's radius and standing height).
 	/// </summary>
 	const float PlayerRadius = 0.4f, PlayerHeight = 1.8f;
+	/// <summary>
+	/// How a corona's seen part follows what is seen, each frame (render_corona_internal, RM 0x52AB19-0x52ABDD): while what is seen is
+	/// between 0.05 and 0.99 it moves by rate × |was - seen| × (seen - was), else it is taken as it is; held to 0-1. Its rate:
+	/// RL_corona_adaption_rate (RM 0x14FA310, 0.6), RL_corona_adaption (0x14FA301) 1. By frames, as Guerrilla's, not by seconds.
+	/// </summary>
+	const float AdaptionRate = 0.6f, AdaptionLeast = 0.05f, AdaptionMost = 0.99f;
 
 	readonly List<(Texture Texture, Vertex A, Vertex B, Vertex C, Vertex D)> _coronaSquares = new();
 	readonly List<(Texture Texture, int Start, int Count)> _coronaBatches = new();
@@ -46,6 +53,15 @@ public sealed partial class EffectDrawer
 	/// <summary>The bottom and top of the player's capsule's middle line, when he is standing to hide coronas.</summary>
 	Vector3? _playerFoot;
 	Vector3 _playerTop;
+	/// <summary>Each running effect's coronas' seen parts, as they were last frame; those not drawn this frame are let go.</summary>
+	readonly Dictionary<EffectVisual, float[]> _coronaSeen = new();
+	readonly HashSet<EffectVisual> _coronaKept = new();
+	readonly List<EffectVisual> _coronaGone = new();
+	/// <summary>The sun's corona effect, and its name, once started; which way the sun is.</summary>
+	EffectVisual _sun;
+	string _sunEffect;
+	bool _sunStarting;
+	Vector3 _sunWay;
 
 	void BeginCoronas()
 	{
@@ -59,6 +75,69 @@ public sealed partial class EffectDrawer
 		var player = _player.IsValid() ? _player.GetComponent<GuerrillaPlayer>() : null;
 		_playerFoot = player is { Enabled: true, Flying: false, Down: false } ? _player.WorldPosition + Vector3.Up * PlayerRadius * M : null;
 		_playerTop = _player.IsValid() ? _player.WorldPosition + Vector3.Up * (PlayerHeight - PlayerRadius) * M : default;
+		_coronaKept.Clear();
+		BeginSun( camera.WorldPosition );
+	}
+
+	/// <summary>
+	/// The sun's corona: the effect its orbital names (terr01.gtodx, the Sun's effect_name env_sun_corona_a), played once the world is
+	/// read (game_time_of_day_level_init_post, RM 0x7EEAA0) and put each frame a metre from the eye toward the sun
+	/// (object_effect::update_render, RM 0x74A490-0x74A7C0).
+	/// </summary>
+	void BeginSun( Vector3 eye )
+	{
+		var look = Scene.GetAllComponents<RedFaction.WorldLook>().FirstOrDefault();
+		if ( look is null || look.SunEffect == "" )
+		{
+			_sun?.Stop();
+			_sun = null;
+			return;
+		}
+		_sunWay = look.SunWay;
+		if ( _sun is not null && !_running.Contains( _sun ) ) _sun = null;
+		if ( _sun is null && !_sunStarting && _sunEffect != look.SunEffect ) _ = StartSun( look.SunEffect );
+		if ( _sun is not null ) _sun.Place = new Transform( eye + _sunWay * M );
+	}
+
+	async Task StartSun( string name )
+	{
+		_sunStarting = true;
+		_sunEffect = name;
+		try
+		{
+			if ( !(await EffectLists.Read()).Kinds.TryGetValue( name, out var kind ) || kind.Visual == "" ) return;
+			var look = await EffectLook.Of( kind.Visual );
+			if ( look is null || !Scene.IsValid() || Scene.Camera is not { } camera ) return;
+			_sun = Start( look, new Transform( camera.WorldPosition + _sunWay * M ), true );
+		}
+		finally
+		{
+			_sunStarting = false;
+		}
+	}
+
+	/// <summary>
+	/// Its seen part this frame, after Guerrilla's smoothing, times its fade: the sun's goes out as the sun nears the skyline, by its height
+	/// over 0.02 (object_effect::update_render sets the corona's +0xB8 so; render_corona_internal multiplies, RM 0x52AE60-0x52AED6).
+	/// </summary>
+	float Adapted( EffectVisual visual, int n, float seen )
+	{
+		if ( !_coronaSeen.TryGetValue( visual, out var was ) || was.Length != visual.Look.Coronas.Count )
+			_coronaSeen[visual] = was = new float[visual.Look.Coronas.Count];
+		_coronaKept.Add( visual );
+		float now = seen;
+		if ( seen >= AdaptionLeast && seen <= AdaptionMost ) now = was[n] + MathF.Abs( was[n] - seen ) * AdaptionRate * (seen - was[n]);
+		was[n] = now = Math.Clamp( now, 0, 1 );
+		return visual == _sun ? now * Math.Clamp( _sunWay.z / 0.02f, 0, 1 ) : now;
+	}
+
+	/// <summary>Lets go of the seen parts of effects not drawn this frame.</summary>
+	void ForgetCoronas()
+	{
+		_coronaGone.Clear();
+		foreach ( var visual in _coronaSeen.Keys )
+			if ( !_coronaKept.Contains( visual ) ) _coronaGone.Add( visual );
+		foreach ( var visual in _coronaGone ) _coronaSeen.Remove( visual );
 	}
 
 	/// <summary>Where a point is on the picture, -1 to 1 across and up as Guerrilla's clip space; false if it is behind the eye.</summary>
@@ -84,8 +163,11 @@ public sealed partial class EffectDrawer
 
 	static float Smooth( float x ) => x * x * (3 - 2 * x);
 
-	/// <summary>The part of the points over a square facing the eye, those on the picture, that nothing hides.</summary>
-	float Visibility( Vector3 at, float size, bool overPlayer )
+	/// <summary>
+	/// The part of the points over a square facing the eye, those on the picture, that nothing hides. One at no depth (the sun's: its
+	/// +0xB4, render_corona_internal RM 0x52AE11) is tested at the far plane, so anything in front of the sky hides it.
+	/// </summary>
+	float Visibility( Vector3 at, float size, bool overPlayer, bool sky = false )
 	{
 		if ( size <= 0 ) return 0;
 		int all = 0, seen = 0;
@@ -95,6 +177,7 @@ public sealed partial class EffectDrawer
 				var point = at + _right * (size * ((i + 0.5f) / SeenPoints - 0.5f)) + _up * (size * ((j + 0.5f) / SeenPoints - 0.5f));
 				if ( !OnScreen( point, out var on ) || MathF.Abs( on.x ) > 1 || MathF.Abs( on.y ) > 1 ) continue;
 				all++;
+				if ( sky ) point = _eye + (point - _eye).Normal * Scene.Camera.ZFar;
 				float away = (point - _eye).Length;
 				if ( !overPlayer && _playerFoot is { } foot && Crosses( _eye, point, foot, _playerTop, PlayerRadius * M ) ) continue;
 				var trace = Scene.Trace.Ray( _eye, point );
@@ -143,7 +226,9 @@ public sealed partial class EffectDrawer
 
 			// How much shows: what of its visibility square isn't hidden, less what of that square is off the picture, smoothed
 			float size = c.VisibilityRadius.Number( seconds ) * M, half = size / 2;
-			float visibility = Visibility( at, size, _player.IsValid() && (at - _player.WorldPosition).Length < OwnCoronas * M );
+			bool sky = visual == _sun;
+			float visibility = Adapted( visual, n,
+				Visibility( at, size, !sky && _player.IsValid() && (at - _player.WorldPosition).Length < OwnCoronas * M, sky ) );
 			if ( !OnScreen( at - _right * half + _up * half, out var topLeft ) || !OnScreen( at + _right * half + _up * half, out var topRight )
 				|| !OnScreen( at + _right * half - _up * half, out var bottomRight ) )
 				continue;
@@ -215,6 +300,7 @@ public sealed partial class EffectDrawer
 
 	void DrawCoronas()
 	{
+		ForgetCoronas();
 		_coronaBatches.Clear();
 		if ( _coronaSquares.Count == 0 )
 		{

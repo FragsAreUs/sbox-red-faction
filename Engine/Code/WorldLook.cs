@@ -25,6 +25,10 @@ public sealed class WorldLook : Component
 	/// <summary>How thick the haze is: 1 as Guerrilla's, 0 none.</summary>
 	[ConVar( "rfg_haze" )] public static float Haze { get; set; } = 1;
 
+	/// <summary>Which way the sun is from the eye, and the effect its orbital plays there (its effect_name; "" for none or before the world is read).</summary>
+	public Vector3 SunWay { get; private set; } = Vector3.Up;
+	public string SunEffect { get; private set; } = "";
+
 	/// <summary>Re-Mars-tered's balance of its lights (rl_renderer::set_light, set_ambient_color).</summary>
 	const float SunShare = 0.8f, AmbientShare = 0.65f;
 
@@ -115,6 +119,8 @@ public sealed class WorldLook : Component
 		var sun = Orbital( "Sun" );
 		var moon = Orbital( "Phobos" );
 		var sunWay = sun is null ? new Vector3( 0, 0, 1 ) : FromGame( sun.Direction( hour ) );
+		SunWay = sunWay;
+		SunEffect = sun?.Effect ?? "";
 		var lightWay = sunWay.z > 0 || moon is null ? sunWay : FromGame( moon.Direction( hour ) );
 		lightWay = lightWay.WithZ( MathF.Max( lightWay.z, 0.1f ) ).Normal;
 		var light = Color( "tod_light_color", Vector3.Zero ) * SunShare * tint;
