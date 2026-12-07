@@ -12,14 +12,31 @@ public sealed class ZoneRegions : GameObjectSystem<ZoneRegions>
 {
 	const float M = 39.37f;
 
-	/// <summary>A region: a box (op and bb, its local least and most along right, up, forward) or a sphere (outer_radius), in Guerrilla's metres.</summary>
-	sealed class Region
+	/// <summary>
+	/// A trigger_region's shape: a box (op and bb, its local least and most along right, up, forward) or a sphere (outer_radius), in Guerrilla's
+	/// metres. Also a safehouse's area (in_safehouse_area, Re-Mars-tered 0xA3E490).
+	/// </summary>
+	public sealed class Region
 	{
 		public Transform Place;
 		public bool Sphere;
 		public float Radius;
 		public Vector3 Least, Most;
 		public bool Mine;
+
+		/// <summary>A trigger_region's shape; null for a box without its bb.</summary>
+		public static Region Of( ZoneSpawns.Thing thing )
+		{
+			var region = new Region { Place = thing.Place, Sphere = thing.Text( "trigger_shape" ) == "sphere", Radius = thing.Number( "outer_radius" ) };
+			if ( thing.Text( "bb" ) is { Length: 48 } bb )
+			{
+				var bytes = Convert.FromHexString( bb );
+				region.Least = new Vector3( BitConverter.ToSingle( bytes, 0 ), BitConverter.ToSingle( bytes, 4 ), BitConverter.ToSingle( bytes, 8 ) );
+				region.Most = new Vector3( BitConverter.ToSingle( bytes, 12 ), BitConverter.ToSingle( bytes, 16 ), BitConverter.ToSingle( bytes, 20 ) );
+			}
+			else if ( !region.Sphere ) return null;
+			return region;
+		}
 
 		public bool Holds( Vector3 at )
 		{
@@ -102,14 +119,8 @@ public sealed class ZoneRegions : GameObjectSystem<ZoneRegions>
 		foreach ( var thing in things )
 		{
 			if ( thing.Kind != "trigger_region" || thing.Text( "region_type" ) != "kill human" || thing.Number( "enabled", 1 ) == 0 ) continue;
-			var region = new Region { Place = thing.Place, Sphere = thing.Text( "trigger_shape" ) == "sphere", Radius = thing.Number( "outer_radius" ), Mine = thing.Text( "region_kill_type" ) == "mine" };
-			if ( thing.Text( "bb" ) is { Length: 48 } bb )
-			{
-				var bytes = Convert.FromHexString( bb );
-				region.Least = new Vector3( BitConverter.ToSingle( bytes, 0 ), BitConverter.ToSingle( bytes, 4 ), BitConverter.ToSingle( bytes, 8 ) );
-				region.Most = new Vector3( BitConverter.ToSingle( bytes, 12 ), BitConverter.ToSingle( bytes, 16 ), BitConverter.ToSingle( bytes, 20 ) );
-			}
-			else if ( !region.Sphere ) continue;
+			if ( Region.Of( thing ) is not { } region ) continue;
+			region.Mine = thing.Text( "region_kill_type" ) == "mine";
 			regions.Add( region );
 		}
 		zone.Regions = regions;

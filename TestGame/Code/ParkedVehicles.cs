@@ -22,6 +22,15 @@ public sealed class ParkedVehicles : GameObjectSystem<ParkedVehicles>
 	/// <summary>No vehicle is made within 6 m of the one the player last got into (0xA3E590: distance squared below 36).</summary>
 	const float NearLast = 6;
 
+	/// <summary>
+	/// How far a safehouse's vehicle may be from its node, or the player from it, and still be kept when he comes in: the square root of
+	/// Safehouse_respawn_vehicle_dist_squared, 4000 (object_safehouse_try_vehicle_spawn RM 0xA931C0).
+	/// </summary>
+	const float RefillKeep = 63.25f;
+
+	/// <summary>No vehicle is made at a safehouse's node with a vehicle or the player within 5 m of it (0xA931C0).</summary>
+	const float RefillClear = 5;
+
 	/// <summary>"rfg_parked 0" makes no parked vehicles.</summary>
 	[ConVar( "rfg_parked" )]
 	public static bool Makes { get; set; } = true;
@@ -35,13 +44,24 @@ public sealed class ParkedVehicles : GameObjectSystem<ParkedVehicles>
 		public GuerrillaVehicle Vehicle;
 	}
 
+	/// <summary>A safehouse: its areas (its trigger_regions) and its vehicle nodes, its children (object_safehouse::stream RM 0xAB4570).</summary>
+	sealed class House
+	{
+		public uint Handle;
+		public readonly List<ZoneRegions.Region> Areas = new();
+		public readonly List<Node> Nodes = new();
+	}
+
 	sealed class Zone
 	{
 		public ZoneData Data;
 		public List<Node> Nodes;
+		public List<House> Houses;
 	}
 
 	readonly Dictionary<string, Zone> _zones = new();
+	/// <summary>The safehouse the player is in, if any (global 0x1694678): its handle, as a p_ zone holds it again.</summary>
+	uint _house = uint.MaxValue;
 	float _since;
 
 	static Task<Dictionary<string, List<string>>> s_groups;
@@ -114,12 +134,61 @@ public sealed class ParkedVehicles : GameObjectSystem<ParkedVehicles>
 				if ( last.IsValid() && last.WorldPosition.Distance( node.Thing.Place.Position ) < NearLast * M ) continue;
 				bool night = Scene.GetSystem<EffectSystem>()?.Night ?? false;
 				if ( Game.Random.Float() >= node.Thing.Number( night ? "night_spawn_prob" : "spawn_prob", 1 ) ) continue;
-				// One of the group's vehicles, each as likely (srm_pick_loaded_vehicle_info RM 0xB58510, int_rand_range at 0xB585FD). Ours: of all of
-				// them, as every vehicle can be loaded; Guerrilla's picks among those streamed in
-				if ( groups.Result.GetValueOrDefault( node.Thing.Text( "spawn_set" ) ?? "" ) is not { Count: > 0 } kinds ) continue;
-				if ( list.Vehicles.GetValueOrDefault( kinds[Game.Random.Int( 0, kinds.Count - 1 )].ToLowerInvariant() ) is not { } data ) continue;
-				_ = Spawn( node, data );
+				if ( Pick( node, groups.Result, list ) is { } data ) _ = Spawn( node, data );
 			}
+		if ( Makes ) Refill( player, last, groups.Result, list );
+	}
+
+	/// <summary>
+	/// The safehouse the player is in now; coming into one from none, its nodes are filled again (safehouse_do_frame_postsim RM 0xA93B40,
+	/// respawn_vehicles 0xA93AF0). Ours: looked at each half second, not each frame.
+	/// </summary>
+	void Refill( GuerrillaPlayer player, GuerrillaVehicle last, Dictionary<string, List<string>> groups, VehicleData.List list )
+	{
+		var at = player.WorldPosition;
+		uint now = uint.MaxValue;
+		foreach ( var zone in _zones.Values )
+			foreach ( var house in zone.Houses ?? new() )
+				foreach ( var area in house.Areas )
+					if ( area.Holds( at ) ) now = house.Handle;
+		bool came = now != uint.MaxValue && _house == uint.MaxValue;
+		_house = now;
+		if ( !came ) return;
+		foreach ( var zone in _zones.Values )
+			foreach ( var house in zone.Houses ?? new() )
+				if ( house.Handle == now )
+					foreach ( var node in house.Nodes ) Refill( node, at, last, groups, list );
+	}
+
+	/// <summary>One of the safehouse's nodes as he comes in.</summary>
+	void Refill( Node node, Vector3 at, GuerrillaVehicle last, Dictionary<string, List<string>> groups, VehicleData.List list )
+	{
+		var spot = node.Thing.Place.Position;
+		// Its vehicle is kept near the node, or near him; else it goes and another comes (object_safehouse_try_vehicle_spawn RM 0xA931C0)
+		if ( node.Vehicle.IsValid() )
+		{
+			if ( node.Vehicle.WorldPosition.Distance( spot ) < RefillKeep * M || node.Vehicle.WorldPosition.Distance( at ) < RefillKeep * M ) return;
+			node.Vehicle.GameObject.Destroy();
+			node.Vehicle = null;
+		}
+		if ( node.Making || at.Distance( spot ) < RefillClear * M ) return;
+		bool clear = true;
+		foreach ( var vehicle in Scene.GetAllComponents<GuerrillaVehicle>() )
+			if ( vehicle.WorldPosition.Distance( spot ) < RefillClear * M ) clear = false;
+		if ( !clear ) return;
+		// spawn_child_object 0xA6CF20: not by the vehicle he last got into, and no chance rolled
+		if ( last.IsValid() && last.WorldPosition.Distance( spot ) < NearLast * M ) return;
+		if ( Pick( node, groups, list ) is { } data ) _ = Spawn( node, data );
+	}
+
+	/// <summary>
+	/// One of the node's group's vehicles, each as likely (srm_pick_loaded_vehicle_info RM 0xB58510, int_rand_range at 0xB585FD). Ours: of all of
+	/// them, as every vehicle can be loaded; Guerrilla's picks among those streamed in.
+	/// </summary>
+	static VehicleData Pick( Node node, Dictionary<string, List<string>> groups, VehicleData.List list )
+	{
+		if ( groups.GetValueOrDefault( node.Thing.Text( "spawn_set" ) ?? "" ) is not { Count: > 0 } kinds ) return null;
+		return list.Vehicles.GetValueOrDefault( kinds[Game.Random.Int( 0, kinds.Count - 1 )].ToLowerInvariant() );
 	}
 
 	async Task Begin( Zone zone, string name )
@@ -130,6 +199,18 @@ public sealed class ParkedVehicles : GameObjectSystem<ParkedVehicles>
 		// Express's (under an object_delivery_node: its activity makes them). Ours: those are still to come
 		zone.Nodes = things.Where( x => x.Kind == "object_vehicle_spawn_node" && x.Number( "special_vehicle" ) == 0 && x.Number( "player_vehicle_respawn" ) == 0
 			&& parents.GetValueOrDefault( x.Parent ) != "object_delivery_node" ).Select( x => new Node { Thing = x } ).ToList();
+		// The safehouses, those not disabled, with their areas and the nodes kept above
+		var houses = new List<House>();
+		foreach ( var thing in things )
+			if ( thing.Kind == "object_safehouse" && thing.Number( "enabled", 1 ) != 0 ) houses.Add( new House { Handle = thing.Handle } );
+		foreach ( var house in houses )
+		{
+			foreach ( var thing in things )
+				if ( thing.Kind == "trigger_region" && thing.Parent == house.Handle && ZoneRegions.Region.Of( thing ) is { } area ) house.Areas.Add( area );
+			foreach ( var node in zone.Nodes )
+				if ( node.Thing.Parent == house.Handle ) house.Nodes.Add( node );
+		}
+		zone.Houses = houses;
 	}
 
 	/// <summary>An empty vehicle at the node: no crew, no orders (vehicle_spawn_params flags 0x143, object_spawn_vehicle RM 0xB57F40).</summary>
