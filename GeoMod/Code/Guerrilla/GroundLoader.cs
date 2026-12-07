@@ -79,7 +79,7 @@ public sealed class GroundMesh
 }
 
 /// <summary>A ninth of a zone's ground as Guerrilla draws it near by: the ground, its cliffs and its roads; below it, its grass and small rocks (undergrowth.vmdl).</summary>
-public class GroundLoader : ResourceLoader<GuerrillaMount>
+public class GroundLoader : ResourceLoader<GuerrillaMount>, IMadeAhead
 {
 	readonly string _name;
 
@@ -93,33 +93,52 @@ public class GroundLoader : ResourceLoader<GuerrillaMount>
 		return name.Split( '.' )[0] == "undergrowth" && int.TryParse( _name.Substring( at + 1 ), out int number ) ? new UndergrowthLoader( _name.Substring( 0, at ), number ) : null;
 	}
 
+	/// <summary>Its meshes, read on any thread: the cliffs', the ground's and the roads', each with what it is drawn with.</summary>
+	sealed record Meshes( string Zone, ZoneLook Look, List<(GroundMesh Mesh, TerrainMaterial Cliff)> Cliffs, GroundMesh Ground, List<(GroundMesh Mesh, TerrainMaterial Material)> Roads );
+
+	static readonly ConcurrentDictionary<string, Meshes> s_ahead = new();
+
+	/// <summary>Ours: reading them took 25-40 ms of the main thread a ninth of a zone.</summary>
+	public void MakeAhead() => s_ahead[Path] = Read();
+
 	protected override object Load()
+	{
+		var meshes = s_ahead.TryRemove( Path, out var ahead ) ? ahead : Read();
+		if ( meshes is null ) return null;
+		var builder = Model.Builder.WithName( Path );
+		foreach ( var (mesh, cliff) in meshes.Cliffs ) mesh.AddTo( builder, Host.GroundMaterial( meshes.Zone, meshes.Look, cliff ), true );
+		meshes.Ground.AddTo( builder, Host.GroundMaterial( meshes.Zone, meshes.Look, null ), true );
+		foreach ( var (mesh, material) in meshes.Roads ) mesh.AddTo( builder, Host.RoadMaterial( meshes.Zone, material ), true );
+		return builder.Create();
+	}
+
+	Meshes Read()
 	{
 		var zone = _name.Substring( 0, _name.LastIndexOf( '_' ) );
 		if ( !ZoneGrid.Corner( zone, out float x, out float z ) ) return null;
 		var file = new SubZoneFile( Host.ReadFile( _name + ".ctmesh_pc" ), Host.ReadFile( _name + ".gtmesh_pc" ) );
 		var look = Host.LookOf( zone );
 		var low = new Vec3( x, 0, z );
-		var builder = Model.Builder.WithName( Path );
 
 		var ground = new GroundMesh( low );
+		var cliffs = new List<(GroundMesh, TerrainMaterial)>();
 		ground.Add( file.SkirtTriangles, file.SkirtPositions, file.SkirtNormals );
 		foreach ( var (kind, triangles) in file.Triangles )
 		{
 			var cliff = kind >= 0 && kind < look.Cliffs.Count ? look.Cliffs[kind] : null;
 			var mesh = cliff is null ? ground : new GroundMesh( low );
 			mesh.Add( triangles, file.Positions, file.Normals, v => file.Cliff[v] );
-			if ( cliff is not null ) mesh.AddTo( builder, Host.GroundMaterial( zone, look, cliff ), true );
+			if ( cliff is not null ) cliffs.Add( (mesh, cliff) );
 		}
-		ground.AddTo( builder, Host.GroundMaterial( zone, look, null ), true );
 
+		var roads = new List<(GroundMesh, TerrainMaterial)>();
 		foreach ( var road in file.Roads )
 		{
 			var mesh = new GroundMesh( low );
 			mesh.Add( road.Triangles, road.Positions, road.Normals, v => road.Shown[v], v => (road.Tangents[v], new Vector2( road.Uvs[v].X, road.Uvs[v].Y )) );
-			mesh.AddTo( builder, Host.RoadMaterial( zone, road.Material ), true );
+			roads.Add( (mesh, road.Material) );
 		}
-		return builder.Create();
+		return new Meshes( zone, look, cliffs, ground, roads );
 	}
 }
 

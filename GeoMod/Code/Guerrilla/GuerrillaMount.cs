@@ -466,6 +466,9 @@ public partial class GuerrillaMount : CharacterMount
 		ReadAhead( files );
 	}
 
+	/// <summary>The same for a zone's far ground: its blend and its whole picture.</summary>
+	public void ReadFarTexturesAhead( string zone ) => ReadAhead( new[] { zone + "_alpha00.cvbm_pc", zone + "comb.cvbm_pc" } );
+
 	/// <summary>The same for a zone's ground.</summary>
 	public void ReadTexturesAhead( string zone )
 	{

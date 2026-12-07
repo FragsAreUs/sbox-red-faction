@@ -295,6 +295,13 @@ public sealed class WorldStreamer : Component
 		zone.Asked[number] = true;
 		var loader = _mount.GetByPath( $"mount://{Edition.Ident}/ground/{zone.Name}_{number}.vmdl" );
 		if ( loader is null ) return;
+		try
+		{
+			if ( loader is GeoMod.Guerrilla.IMadeAhead ahead ) await GameTask.RunInThreadAsync( () => ahead.MakeAhead() );
+		}
+		catch ( Exception e ) { Log.Warning( $"{loader.Path}: {e.Message}" ); }
+		await GameTask.MainThread();
+		if ( !this.IsValid() ) return;
 		var model = await Model.LoadAsync( loader.Path );
 		if ( model is not null && !model.IsError ) zone.Detail[number] = model;
 		else Failed++;
@@ -323,6 +330,12 @@ public sealed class WorldStreamer : Component
 	{
 		if ( _built.Contains( path ) ) return true;
 		if ( _building.Contains( path ) || _building.Count >= 4 ) return false;
+		// Its textures first: read here, they took 50-60 ms a zone
+		if ( _mount is GeoMod.Guerrilla.GuerrillaMount reads && !_farTexturesRead.Contains( zone ) )
+		{
+			if ( _farTexturesReading.Count < 4 && _farTexturesReading.Add( zone ) ) _ = ReadFarTextures( reads, zone );
+			return false;
+		}
 		_building.Add( path );
 		if ( _mount is GeoMod.Guerrilla.GuerrillaMount guerrilla )
 			using ( Slow.Time( "far material" ) ) guerrilla.FarGroundMaterial( zone );
@@ -330,6 +343,20 @@ public sealed class WorldStreamer : Component
 			using ( Slow.Time( "far material" ) ) armageddon.FarGroundMaterial( zone );
 		_ = BuildAhead( path );
 		return false;
+	}
+
+	readonly HashSet<string> _farTexturesRead = new(), _farTexturesReading = new();
+
+	async Task ReadFarTextures( GeoMod.Guerrilla.GuerrillaMount mount, string zone )
+	{
+		try
+		{
+			await GameTask.RunInThreadAsync( () => mount.ReadFarTexturesAhead( zone ) );
+		}
+		catch ( Exception e ) { Log.Warning( $"{zone}: {e.Message}" ); }
+		await GameTask.MainThread();
+		_farTexturesReading.Remove( zone );
+		_farTexturesRead.Add( zone );
 	}
 
 	async Task BuildAhead( string path )
@@ -402,12 +429,15 @@ public sealed class WorldStreamer : Component
 				continue;
 			}
 
-			Make( thing.Name, () =>
+			using ( Slow.Time( thing.Rock ? "rocks drawn" : "buildings drawn" ) )
 			{
-				if ( !_models.TryGetValue( path, out var model ) || model is null ) model = _models[path] = Model.Load( path );
-				if ( model is not null && !model.IsError ) zone.Drawn[index] = new SceneObject( Scene.SceneWorld, model, thing.Place );
-				else Failed++;
-			} );
+				Make( thing.Name, () =>
+				{
+					if ( !_models.TryGetValue( path, out var model ) || model is null ) model = _models[path] = Model.Load( path );
+					if ( model is not null && !model.IsError ) zone.Drawn[index] = new SceneObject( Scene.SceneWorld, model, thing.Place );
+					else Failed++;
+				} );
+			}
 			zone.Next++;
 			if ( watch.Elapsed.TotalMilliseconds > Budget ) return false;
 		}

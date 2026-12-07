@@ -61,12 +61,35 @@ public sealed class ZoneSpawns : GameObjectSystem<ZoneSpawns>
 		Listen( Stage.FinishUpdate, 6, Update, "Guerrilla's spawning" );
 	}
 
-	/// <summary>Reads a zone's objects.</summary>
-	public static async Task<List<Thing>> Read( string zone )
+	/// <summary>
+	/// A zone's objects, read once and shared by all that ask (the ammo crates, weapon lockers, weapons lying about and the spawning); the last 24 zones
+	/// read are kept. Ours: each read them itself on the main thread, four times a zone, up to 100 ms in one frame.
+	/// </summary>
+	public static Task<IReadOnlyList<Thing>> Read( string zone )
+	{
+		var key = $"{Edition.Ident}/{zone}";
+		if ( s_reads.TryGetValue( key, out var read ) ) return read;
+		if ( s_readOrder.Count >= ReadsKept ) s_reads.Remove( s_readOrder.Dequeue() );
+		s_readOrder.Enqueue( key );
+		return s_reads[key] = ReadOnce( zone );
+	}
+
+	static readonly Dictionary<string, Task<IReadOnlyList<Thing>>> s_reads = new();
+	static readonly Queue<string> s_readOrder = new();
+	const int ReadsKept = 24;
+
+	static async Task<IReadOnlyList<Thing>> ReadOnce( string zone )
+	{
+		var mount = await Sandbox.Mounting.Directory.Mount( Edition.Ident );
+		if ( mount?.GetByPath( $"mount://{Edition.Ident}/zones/{zone}.objects" ) is not { } loader ) return new List<Thing>();
+		return await GameTask.RunInThreadAsync( async () => Parse( await loader.GetOrCreate() as string ) );
+	}
+
+	/// <summary>A zone's objects from its listing (ZoneObjects.Listing).</summary>
+	static List<Thing> Parse( string text )
 	{
 		var things = new List<Thing>();
-		var mount = await Sandbox.Mounting.Directory.Mount( Edition.Ident );
-		if ( mount?.GetByPath( $"mount://{Edition.Ident}/zones/{zone}.objects" ) is not { } loader || await loader.GetOrCreate() is not string text ) return things;
+		if ( text is null ) return things;
 		string kind = null;
 		uint handle = uint.MaxValue, parent = uint.MaxValue;
 		Dictionary<string, string> properties = null;
