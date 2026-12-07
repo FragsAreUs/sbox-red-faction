@@ -124,8 +124,11 @@ public sealed class EffectDrawer : GameObjectSystem<EffectDrawer>
 	int _seed;
 	Vector3 _eye, _right, _up, _ahead;
 
+	readonly EffectLights _lights;
+
 	public EffectDrawer( Scene scene ) : base( scene )
 	{
+		_lights = new EffectLights( scene );
 		Listen( Stage.FinishUpdate, 20, Update, "Guerrilla's effects seen" );
 		EffectLook.Forget();
 	}
@@ -208,13 +211,16 @@ public sealed class EffectDrawer : GameObjectSystem<EffectDrawer>
 		var turn = Scene.Camera.WorldRotation;
 		(_right, _up, _ahead) = (turn.Right, turn.Up, turn.Forward);
 		_pieces.Clear();
+		_lights.Begin();
 		foreach ( var visual in _running )
 		{
 			if ( _far.Contains( visual ) ) continue;
 			_opacity = visual.Opacity;
 			_tint = visual.Tint;
 			Add( visual );
+			_lights.Light( visual );
 		}
+		_lights.End();
 		_opacity = 1;
 		_tint = Vector3.One;
 		Draw();
@@ -505,6 +511,7 @@ public sealed class EffectDrawer : GameObjectSystem<EffectDrawer>
 		if ( _drawn.IsValid() ) _drawn.Delete();
 		_buffer?.Dispose();
 		_running.Clear();
+		_lights.Clear();
 		base.Dispose();
 	}
 }

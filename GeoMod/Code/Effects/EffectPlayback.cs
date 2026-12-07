@@ -45,6 +45,24 @@ public sealed class KeyCurve
 	public float Number( float time ) => At( time )[0];
 
 	/// <summary>
+	/// One of its numbers at a part (0 to 1) of the effect's time, its keys spread evenly over it whatever their times say: Guerrilla's
+	/// vfx_interpolate_float (RM 0xC9B890) takes part × (keys − 1) and blends the keys below and above it in a straight line, one key
+	/// as it is. Its lights' keys are read so (vfx_effect::update_dynamic_lights, RM 0xCA3E60), and their times are all 0.
+	/// </summary>
+	public float Across( float part, int number = 0 )
+	{
+		if ( times.Length == 0 ) return 0;
+		if ( times.Length == 1 ) return number < values[0].Length ? values[0][number] : 0;
+		float at = Math.Clamp( part, 0, 1 ) * (times.Length - 1);
+		int below = (int)MathF.Floor( at ), above = (int)MathF.Ceiling( at );
+		if ( number >= values[below].Length || number >= values[above].Length ) return 0;
+		return values[below][number] + (values[above][number] - values[below][number]) * (at - below);
+	}
+
+	/// <summary>Its first three numbers as <see cref="Across"/> reads them (vfx_interpolate_vector, taken to work alike).</summary>
+	public Vec3 VectorAcross( float part ) => new( Across( part, 0 ), Across( part, 1 ), Across( part, 2 ) );
+
+	/// <summary>
 	/// Reads <paramref name="count"/> keys at <paramref name="at"/> (an offset from the file's start, −1 for none), each
 	/// <paramref name="keySize"/> bytes: its time first, its <paramref name="numbers"/> values at <paramref name="valueAt"/>
 	/// in it. <paramref name="fallback"/> when there are none.
@@ -767,16 +785,17 @@ public sealed class LightSettings
 		return lights;
 	}
 
-	/// <summary>How much of its light reaches a point (0 to 1): full up to its fade start, gone at its fade end, and for a
-	/// spot, full inside its inner angle and gone past its outer one.</summary>
-	public float Reach( float time, Vec3 point )
+	/// <summary>How much of its light reaches a point (0 to 1) at a part of the effect's time (its keys spread evenly over it,
+	/// <see cref="KeyCurve.Across"/>): full up to its fade start, gone at its fade end, and for a spot, full inside its inner
+	/// angle and gone past its outer one.</summary>
+	public float Reach( float part, Vec3 point )
 	{
-		Vec3 from = Position.Vector( time );
+		Vec3 from = Position.VectorAcross( part );
 		Vec3 to = point - from;
 		float distance = to.Length();
 		float reach = FadeEnd <= FadeStart ? (distance <= FadeEnd ? 1 : 0) : 1 - Math.Clamp( (distance - FadeStart) / (FadeEnd - FadeStart), 0, 1 );
 		if ( reach <= 0 || !Spot || distance < 1e-4f ) return reach;
-		Vec3 way = Forward.Vector( time );
+		Vec3 way = Forward.VectorAcross( part );
 		if ( way.LengthSquared() < 1e-8f ) return reach;
 		float angle = MathF.Acos( Math.Clamp( Vec3.Dot( Vec3.Normalize( way ), to / distance ), -1, 1 ) );
 		float inner = Math.Max( 0, Hotspot ), outer = Math.Max( inner + 1e-3f, Falloff );

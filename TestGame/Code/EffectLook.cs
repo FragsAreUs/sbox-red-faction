@@ -16,7 +16,7 @@ public sealed class EffectLook
 	/// <summary>An emitter's texture and how many tiles across and down it is.</summary>
 	public sealed record Sprite( Texture Texture, int Across, int Down );
 
-	sealed record Parts( byte[] Bytes, string[] Lines, EffectSummary Summary );
+	sealed record Parts( byte[] Bytes, string[] Lines, EffectSummary Summary, IReadOnlyList<LightSettings> Lights );
 
 	/// <summary>
 	/// How far off it is seen, in metres, from vfx.xtbl's LOD: it fades from Fading_start to Fading_end (0 without), whether it comes back
@@ -33,6 +33,9 @@ public sealed class EffectLook
 	public Sprite[] Sprites { get; }
 	/// <summary>By emitter: whether it isn't drawn. A distortion bends what is behind it, which isn't done yet.</summary>
 	public bool[] Hidden { get; }
+
+	/// <summary>Its lights (most have none: Guerrilla's 23 are in muzzle flashes, explosions and the multiplayer flags).</summary>
+	public IReadOnlyList<LightSettings> Lights { get; private init; } = [];
 
 	/// <summary>Whether an emitter isn't drawn.</summary>
 	public bool IsHidden( int emitter ) => Hidden is { } hidden && emitter < hidden.Length && hidden[emitter];
@@ -114,7 +117,7 @@ public sealed class EffectLook
 			if ( await effect.GetOrCreate() is not byte[] bytes || await tiles.GetOrCreate() is not string lines ) return null;
 			try
 			{
-				return new Parts( bytes, lines.Split( '\n', StringSplitOptions.RemoveEmptyEntries ), EffectSummary.Read( bytes ) );
+				return new Parts( bytes, lines.Split( '\n', StringSplitOptions.RemoveEmptyEntries ), EffectSummary.Read( bytes ), LightSettings.ReadAll( bytes ) );
 			}
 			catch ( Exception e ) when ( e is InvalidDataException or NotSupportedException or IndexOutOfRangeException or ArgumentException )
 			{
@@ -138,7 +141,7 @@ public sealed class EffectLook
 			if ( line.Length < 3 || Load( mount, line[0] ) is not { } texture ) continue;
 			sprites[n] = new Sprite( texture, Math.Max( 1, int.Parse( line[1] ) ), Math.Max( 1, int.Parse( line[2] ) ) );
 		}
-		return new EffectLook( name, parts.Bytes, sprites, hidden ) { Seen = s_reaches.GetValueOrDefault( visual ) };
+		return new EffectLook( name, parts.Bytes, sprites, hidden ) { Seen = s_reaches.GetValueOrDefault( visual ), Lights = parts.Lights };
 	}
 
 	/// <summary>A texture by its name, or null.</summary>
