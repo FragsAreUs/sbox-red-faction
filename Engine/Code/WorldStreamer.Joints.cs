@@ -26,6 +26,15 @@ public sealed partial class WorldStreamer
 		public int ChildPiece, HostPiece;
 		/// <summary>In degrees: how far it had turned when it was last made, and since then.</summary>
 		public float Turned, Angle;
+		/// <summary>
+		/// A motor's: in degrees, how far what hangs, drawn whole, is turned from where its file has it, until it comes loose and is turned so
+		/// (<see cref="TurnFar"/>). A turbine's starts anywhere in a turn, as windmill_blade_stream_in_callback (RM 0xA52380, given to
+		/// 0101windmill_a_blades by custom_object_set_callbacks RM 0xAD9670) turns the blades by fl_rand_range( 0, 2π ) as they stream in (ours:
+		/// once, about the hinge; Guerrilla's about the blades' own z). Null until it is first turned.
+		/// </summary>
+		public float? Whole;
+		/// <summary>Whether what hangs was turned by hand since its motor last turned it.</summary>
+		public bool ByHand;
 	}
 
 	/// <summary>By zone and hinge; kept while its building is (what it had turned to).</summary>
@@ -57,8 +66,71 @@ public sealed partial class WorldStreamer
 		foreach ( var zone in _zones.Values )
 		{
 			if ( !zone.Ready ) continue;
-			foreach ( var hinge in zone.Hinges ) UpdateJoint( zone, hinge );
+			foreach ( var hinge in zone.Hinges )
+			{
+				UpdateJoint( zone, hinge );
+				if ( hinge.Torque > 0 ) TurnFar( zone, hinge );
+			}
 		}
+	}
+
+	/// <summary>
+	/// A motor's hinge turns what hangs on it while its joint can't: Guerrilla's world is solid in every zone it has loaded, so its turbines'
+	/// blades turn as far as they are seen (nothing in windmill_blade_do_frame_callback RM 0xA51C70, windmill_motor_do_frame_callback RM 0xA2C7D0
+	/// or the stream-in callbacks RM 0xA52380, 0xA2CB50 looks at how far they are). Ours: here a joint is made only while both are solid
+	/// (<see cref="SolidWithin"/>) and what hangs is held still farther than <see cref="UpdateBuildings"/> lets it move, so it is turned by hand
+	/// then, at the motor's speed (constraint::stream's motor, havok_constraint_add_motor RM 0x817E10: its target speed), with no physics:
+	/// drawn whole while it never came loose, else the part held still that the joint holds. The joint takes over where it was turned to, at
+	/// that speed. Turned the way our joint's motor turns it (<see cref="MotorTurns"/>).
+	/// </summary>
+	void TurnFar( Zone zone, ZoneJoints.Hinge hinge )
+	{
+		var joined = _joints[(zone.Name, hinge.Handle)];
+		if ( !zone.Index.TryGetValue( hinge.Child, out int index ) ) return;
+		float step = MotorTurns * MathX.RadianToDegree( hinge.Speed ) * Time.Delta;
+		joined.Whole ??= string.Equals( zone.Data.Things[index].Name, "0101windmill_a_blades", StringComparison.OrdinalIgnoreCase ) ? Random.Shared.Float( 0, 360 ) : 0;
+		if ( zone.Drawn.TryGetValue( index, out var drawn ) && drawn.IsValid() )
+		{
+			joined.Whole = (joined.Whole.Value + step) % 360;
+			drawn.Transform = Turned( zone.Data.Things[index].Place, hinge, joined.Whole.Value );
+			joined.ByHand = true;
+			return;
+		}
+		if ( TakeOver( zone, hinge ) is { } child && child.Turn( joined.ChildPiece, hinge.Place, hinge.Axis, step, true ) ) joined.ByHand = true;
+	}
+
+	/// <summary>
+	/// What hangs on a motor's hinge, once it is loose: come loose where its file has it, it is turned as far as it was drawn; once its joint
+	/// may turn it, it turns as fast as it was turned by hand. Done as it comes loose too (<see cref="Loosened"/>): that is between frames, and
+	/// it would be drawn a frame where its file has it. The building that hangs, if it is the one its joint holds.
+	/// </summary>
+	WorldBuilding TakeOver( Zone zone, ZoneJoints.Hinge hinge )
+	{
+		var joined = _joints[(zone.Name, hinge.Handle)];
+		var child = BuildingOf( zone, hinge.Child );
+		if ( child is null || !joined.Found || joined.Of != child ) return null;
+		if ( joined.Whole is { } whole && whole != 0 && child.Turn( joined.ChildPiece, hinge.Place, hinge.Axis, whole, false ) ) joined.Whole = 0;
+		if ( joined.ByHand && joined.Joint.IsValid() && joined.Child is { MotionEnabled: true } body )
+		{
+			body.AngularVelocity = body.Transform.NormalToWorld( hinge.Axis ) * MotorTurns * hinge.Speed;
+			body.Sleeping = false;
+			joined.ByHand = false;
+		}
+		return child;
+	}
+
+	/// <summary>
+	/// Which way about the hinge's axis our joint's motor turns what hangs, as s&amp;box's hinge motor does (<see cref="Join"/>): measured in the
+	/// editor, the turbines' blades turn at -21 radians a second about it with a speed of 25. Which way Guerrilla's turn wasn't compared.
+	/// </summary>
+	const float MotorTurns = -1;
+
+	/// <summary>A place turned about a hinge (its place and axis in the place's own space) by so many degrees.</summary>
+	static Transform Turned( Transform place, ZoneJoints.Hinge hinge, float degrees )
+	{
+		var pivot = place.PointToWorld( hinge.Place );
+		var turn = Rotation.FromAxis( place.NormalToWorld( hinge.Axis ), degrees );
+		return place.WithPosition( pivot + turn * (place.Position - pivot) ).WithRotation( (turn * place.Rotation).Normal );
 	}
 
 	/// <summary>What hangs came loose: its joints are made now, before the physics are stepped.</summary>
@@ -68,7 +140,11 @@ public sealed partial class WorldStreamer
 		{
 			if ( !zone.Ready || !zone.Index.TryGetValue( building.Thing.Handle, out int index ) || zone.Buildings.GetValueOrDefault( index ) != building ) continue;
 			foreach ( var hinge in zone.Hinges )
-				if ( hinge.Child == building.Thing.Handle ) UpdateJoint( zone, hinge );
+			{
+				if ( hinge.Child != building.Thing.Handle ) continue;
+				UpdateJoint( zone, hinge );
+				if ( hinge.Torque > 0 ) TakeOver( zone, hinge );
+			}
 		}
 	}
 

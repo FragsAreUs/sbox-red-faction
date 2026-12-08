@@ -62,6 +62,24 @@ public sealed partial class WorldBuilding
 		return part != Structure.Gone && ChunkOf( part ) is { Going: <= 0 } chunk && chunk.Body.IsValid() ? chunk.Body : null;
 	}
 
+	/// <summary>
+	/// Turns the loose part a piece is in about a place and an axis in that part's own space, by so many degrees, and draws it there: one held
+	/// still only, if <paramref name="held"/>. False if there is no such part (ours: far turbines' blades, <see cref="WorldStreamer"/>.TurnFar).
+	/// </summary>
+	public bool Turn( int piece, Vector3 at, Vector3 axis, float degrees, bool held )
+	{
+		if ( _removed || piece < 0 || piece >= File.Pieces.Count || ChunkOf( Structure.PartOf( piece ) ) is not { Going: <= 0 } chunk || held && !chunk.Held || !chunk.Body.IsValid() ) return false;
+		var place = chunk.Body.Transform;
+		var pivot = place.PointToWorld( at );
+		var turn = Rotation.FromAxis( place.NormalToWorld( axis ), degrees );
+		place = place.WithPosition( pivot + turn * (place.Position - pivot) ).WithRotation( (turn * place.Rotation).Normal );
+		chunk.Body.Transform = place;
+		chunk.Middle = chunk.Body.MassCenter;
+		foreach ( int n in chunk.Pieces )
+			if ( _pieces.TryGetValue( n, out var drawn ) ) drawn.Transform = place.ToWorld( new Transform( File.Pieces[n].Centre ) );
+		return true;
+	}
+
 	/// <summary>The piece nearest a place in its own space, and how far that is in inches (to its box); -1 if it has none.</summary>
 	public (int Piece, float Away) PieceNearest( Vector3 place )
 	{
