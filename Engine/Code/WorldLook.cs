@@ -37,6 +37,27 @@ public sealed class WorldLook : Component
 
 	const float M = 39.37f;
 
+	/// <summary>
+	/// Every how many frames the sun's light is turned and its colour changed: 1, every frame, as Guerrilla. s&amp;box's renderer makes its
+	/// GPU-driven records again each time the sun's light changes, shadows or not, and once a value changes within 8 frames of the last
+	/// (GpuDrivenTables.ChurnGap) it makes them every frame until 120 frames pass unchanged (CalmFrames): with a town loaded about
+	/// 370 KiB of garbage a frame, and a GC pause every third of a second. Ours, as an option: changed more seldom the garbage goes
+	/// (every ~25 frames 30-60 KiB a frame, every ~190 4-27), but the shadows move in steps one sees; every 9 or 5 frames cost as much.
+	/// </summary>
+	[ConVar( "rfg_sun_every", ConVarFlags.Saved, Min = 1, Max = 600 )] public static int SunEvery { get; set; } = 1;
+
+	/// <summary>
+	/// Ours: the haze the world's shaders read (RfgFogDist, RfgFogColor) is given them again only once a part of it is off by more than
+	/// this of itself: a change of it makes those records again as well (the sky's own values don't). It changes with the clock, and as
+	/// the camera climbs.
+	/// </summary>
+	const float Step = 0.01f;
+
+	/// <summary>Which way the light last came from and its colour then, frames since, and the haze last given the world.</summary>
+	Vector3 _lightWay, _lightColor, _fogColor;
+	int _lightSet;
+	Vector4 _fogDist;
+
 	string _loaded;
 	bool _loading;
 	Territory _territory;
@@ -128,10 +149,16 @@ public sealed class WorldLook : Component
 		lightWay = lightWay.WithZ( MathF.Max( lightWay.z, 0.1f ) ).Normal;
 		var light = Color( "tod_light_color", Vector3.Zero ) * SunShare * tint;
 		var ambient = Color( "ambient_color", Vector3.Zero ) * AmbientShare * tint;
+		// At once where it moved far (the hour set), else every so many frames
+		if ( _lightWay == Vector3.Zero || ++_lightSet >= SunEvery || Vector3.GetAngle( _lightWay, lightWay ) > 1 )
+		{
+			(_lightWay, _lightColor) = (lightWay, light);
+			_lightSet = 0;
+		}
 		foreach ( var directional in Scene.GetAllComponents<DirectionalLight>() )
 		{
-			directional.WorldRotation = Rotation.LookAt( -lightWay );
-			directional.LightColor = new Color( light.x, light.y, light.z );
+			directional.WorldRotation = Rotation.LookAt( -_lightWay );
+			directional.LightColor = new Color( _lightColor.x, _lightColor.y, _lightColor.z );
 			directional.SkyColor = new Color( ambient.x, ambient.y, ambient.z );
 		}
 
@@ -145,8 +172,9 @@ public sealed class WorldLook : Component
 		var skyFog = new Vector4( FarClip, Number( "fog_skybox_scale", 100 ), Number( "fog_skybox_offset", 100 ) - (_world.FogCameraFollow ? eye : 0), 0 );
 
 		var attributes = Scene.RenderAttributes;
-		attributes.Set( "RfgFogDist", fogDist );
-		attributes.Set( "RfgFogColor", fogColor );
+		if ( Moved( _fogDist, fogDist ) || Moved( new Vector4( _fogColor, 0 ), new Vector4( fogColor, 0 ) ) ) (_fogDist, _fogColor) = (fogDist, fogColor);
+		attributes.Set( "RfgFogDist", _fogDist );
+		attributes.Set( "RfgFogColor", _fogColor );
 
 		// The sky: west0 to 3 and the zenith, east0 to 3 and the zenith
 		_sky ??= Material.Create( "rfg sky", "shaders/rfg_sky.shader" );
@@ -185,6 +213,14 @@ public sealed class WorldLook : Component
 	/// <summary>The districts' sets blended where the camera is this frame, at this hour, their weights adding up to this.</summary>
 	readonly List<(TimeOfDaySet Set, float Weight)> _blend = new();
 	float _hour, _total;
+
+	/// <summary>Whether a part of what is wanted is off by more than <see cref="Step"/> of itself from what was given (of a hundredth of the largest, for one near 0).</summary>
+	static bool Moved( Vector4 given, Vector4 wanted )
+	{
+		float floor = MathF.Max( MathF.Max( MathF.Abs( wanted.x ), MathF.Abs( wanted.y ) ), MathF.Max( MathF.Abs( wanted.z ), MathF.Abs( wanted.w ) ) ) * 0.01f;
+		bool Off( float a, float b ) => MathF.Abs( b - a ) > Step * MathF.Max( MathF.Abs( b ), floor ) || a != b && floor == 0;
+		return Off( given.x, wanted.x ) || Off( given.y, wanted.y ) || Off( given.z, wanted.z ) || Off( given.w, wanted.w );
+	}
 
 	Vector3 Color( string name, Vector3 empty )
 	{
