@@ -976,6 +976,8 @@ public sealed partial class WorldStreamer : Component
 
 	/// <summary>How near a building is for what its parts are drawn with to be read ahead, in metres.</summary>
 	const float PrepareWithin = 15;
+	/// <summary>How far a building that was made ready is for that to be let go of, in metres. Ours.</summary>
+	const float ReleaseBeyond = 45;
 	/// <summary>
 	/// So many loose parts that aren't large stay; over that the oldest of them that lie still go, but none so near, in metres. A large one
 	/// (<see cref="WorldBuilding.Chunk.Large"/>) always stays: Guerrilla keeps those as debris and fades only small ones past its debris budget
@@ -1018,8 +1020,13 @@ public sealed partial class WorldStreamer : Component
 				else if ( off < free || Joined( chunk ) ) chunk.Hold( false );
 				if ( !chunk.Large ) loose++;
 			}
-			float away = building.Prepared ? float.MaxValue : building.Box.ClosestPoint( at ).Distance( at );
-			if ( away < nearest ) (next, nearest) = (building, away);
+			float away = building.Box.ClosestPoint( at ).Distance( at );
+			// Ours: what was made ready for one is let go of once the viewer is far again (WorldBuilding.Release)
+			if ( (building.Prepared || building.HasAhead) && away > ReleaseBeyond * 39.37f )
+			{
+				if ( _preparing is not { IsCompleted: false } ) building.Release();
+			}
+			else if ( !building.Prepared && away < nearest ) (next, nearest) = (building, away);
 		}
 		_updating.Clear();
 		_updating.AddRange( Buildings );

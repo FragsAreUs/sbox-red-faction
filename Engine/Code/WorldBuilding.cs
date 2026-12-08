@@ -262,6 +262,43 @@ public sealed partial class WorldBuilding
 	{
 		Prepared = true;
 		await LoadModels( Enumerable.Range( 0, File.Groups.Count ) );
+		await WarmAgain();
+	}
+
+	/// <summary>
+	/// Ours. Lets go of what was drawn out of sight for it (<see cref="_ahead"/>), once the viewer is far again: each switched off still
+	/// costs the renderer every frame (about 50 ns: 40,000 of them, from the buildings walked past in a town, took 2 ms a frame), and
+	/// didn't keep its mesh made either (s&amp;box lets a model nothing draws go after 10 s, ModelGraceSeconds, hidden or not). Its models
+	/// stay; <see cref="Prepare"/> draws them out of sight again.
+	/// </summary>
+	public void Release()
+	{
+		Prepared = false;
+		foreach ( var ahead in _ahead.Values ) ahead.Delete();
+		_ahead.Clear();
+		_warming.Clear();
+	}
+
+	/// <summary>Whether it has anything drawn out of sight.</summary>
+	public bool HasAhead => _ahead.Count > 0;
+
+	/// <summary>Draws out of sight again the models it has loaded and doesn't draw, a few at a time: they were let go (<see cref="Release"/>).</summary>
+	async Task WarmAgain()
+	{
+		var watch = Stopwatch.StartNew();
+		var models = new List<Model>();
+		foreach ( var (n, model) in _groupModels )
+			if ( !_groups.ContainsKey( n ) ) models.Add( model );
+		foreach ( var (n, model) in _pieceModels )
+			if ( !_pieces.ContainsKey( n ) && Structure.PartOf( n ) != Structure.Gone ) models.Add( model );
+		foreach ( var model in models )
+		{
+			if ( _removed || !Prepared ) return;
+			Warm( model );
+			if ( watch.Elapsed.TotalMilliseconds < Budget ) continue;
+			await GameTask.DelaySeconds( 0.005f );
+			watch.Restart();
+		}
 	}
 
 	/// <summary>How many models are read ahead at once.</summary>
@@ -332,14 +369,18 @@ public sealed partial class WorldBuilding
 	Model Load( string part )
 	{
 		if ( (Models is null ? Model.Load( $"{_path}/{part}.vmdl" ) : Models( part )) is not { IsError: false } model ) return null;
-		if ( !_removed && !_ahead.ContainsKey( model ) )
-		{
-			var ahead = new SceneObject( Scene.SceneWorld, model, new Transform( Vector3.Down * OutOfSight ) );
-			ahead.Flags.CastShadows = false;
-			_ahead[model] = ahead;
-			_warming.Add( (ahead, Time.Now + SwitchOffAfter) );
-		}
+		Warm( model );
 		return model;
+	}
+
+	/// <summary>Draws a model out of sight for a while, so its meshes are made before it is used.</summary>
+	void Warm( Model model )
+	{
+		if ( _removed || _ahead.ContainsKey( model ) ) return;
+		var ahead = new SceneObject( Scene.SceneWorld, model, new Transform( Vector3.Down * OutOfSight ) );
+		ahead.Flags.CastShadows = false;
+		_ahead[model] = ahead;
+		_warming.Add( (ahead, Time.Now + SwitchOffAfter) );
 	}
 
 	bool HasModels( IEnumerable<int> pieces )
