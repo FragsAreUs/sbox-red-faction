@@ -74,6 +74,8 @@ float g_flExposure < Default( 0 ); >;                // how much brighter the co
 float3 g_vMaskSub < Default3( 0, 0, 0 ); >;          // composite: the mask's channels for the core and the panel, the panel's shift
 float3 g_vMaskTop < Default3( 0, 0, 0 ); >;
 float2 g_vMaskShift < Default2( 0, 0 ); >;
+float4 g_vScroll < Default4( 0, 0, 0, 0 ); >;        // rfg-animated: how far a second UV0 and UV1 scroll
+float4 g_vScroll2 < Default4( 0, 0, 0, 0 ); >;       // UV2's; illum_cycle; 1 for rfg-animated
 
 // x from red × alpha (a DXT1 map's alpha is 1, the others' red is 1), y from green
 float3 TangentNormal( float4 t )
@@ -111,6 +113,10 @@ float3 RfgFogged( float3 color, float3 positionWs )
 [shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
 {
 	float2 uv0 = i.vTextureCoords.xy, uv1 = i.vTextureCoords.zw, uv2 = i.vTextureCoords3;
+	// rfg-animated scrolls its UV sets with the clock, in seconds (its vertex shader: + Time.x × the offsets)
+	uv0 += g_vScroll.xy * g_flTime;
+	uv1 += g_vScroll.zw * g_flTime;
+	uv2 += g_vScroll2.xy * g_flTime;
 	float4 color = g_tColor.Sample( g_sWrap, uv0 * g_vTiling.xy );
 	float4 normal = g_tNormal.Sample( g_sWrap, uv0 * g_vTiling.zw );
 	float3 specularMap = g_vSpecularTiling.z > 0.5 ? color.aaa : g_tSpecular.Sample( g_sWrap, uv0 * g_vSpecularTiling.xy ).rgb;
@@ -183,7 +189,9 @@ float3 RfgFogged( float3 color, float3 positionWs )
 	m.GeometricNormal = i.vNormalWs;
 	m.Roughness = lerp( 0.95, roughness, shine );
 	m.Metalness = metalness * shine;
-	m.Emission = albedo * g_vShape.w;
+	// rfg-animated's light pulses: (1 + cos(2 t / (illum_cycle + 0.01))) / 2
+	float pulse = g_vScroll2.w > 0.5 ? 0.5 * (1 + cos( 2 * g_flTime / (g_vScroll2.z + 0.01) )) : 1;
+	m.Emission = albedo * g_vShape.w * pulse;
 	#if S_ALPHA_TEST || S_TRANSLUCENT
 		m.Opacity = opacity;
 	#endif

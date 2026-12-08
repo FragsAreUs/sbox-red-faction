@@ -17,6 +17,15 @@ public sealed class Surface
 	public Vec3 Tint = Vec3.One, SpecularColor = Vec3.One, MaskSub, MaskTop;
 	public Vec2 ColorTiling = Vec2.One, NormalTiling = Vec2.One, SpecularTiling = Vec2.One, DecalTiling = Vec2.One, MaskShift;
 	public float SpecularPower = 100, Layer1Amount, Layer2Amount, NormalHeight = 1, Overlay = 1, Metalness, SelfIllumination;
+	/// <summary>
+	/// rfg-animated's (signs, screens): how far a second its UV sets scroll (Diffuse_Map_OffsetU/V, Decal_Map_1_OffsetU/V, Decal_Map_2_OffsetU/V:
+	/// its vertex shader adds them × Time.x, the renderer's clock in seconds, decal 1's before its tiling), and its self-illumination's pulse
+	/// (illum_cycle: its pixel shader takes the light toward 4 by Self_Illumination × (1 + cos(2 Time.x / (illum_cycle + 0.01))) / 2;
+	/// rfg-animated_s.fxo_d3d10). Animated is false for every other shader.
+	/// </summary>
+	public Vec2 Scroll, Scroll1, Scroll2;
+	public float IllumCycle;
+	public bool Animated;
 	public bool SpecularFromAlpha, CutOut, Blended, TwoSided;
 
 	const string DiffuseTiling = "Diffuse_Map_Tiling", NormalMapTiling = "Normal_Map_Tiling";
@@ -25,7 +34,7 @@ public sealed class Surface
 	/// <param name="Diffuse">The colour map's tiling constants (their name without U or V); null: untiled.</param>
 	/// <param name="Normal">The normal map's, "" for the colour map's; null: untiled.</param>
 	/// <param name="Guarded">A tiling of 0 counts as 1, which only some of the shaders do.</param>
-	readonly record struct Rule( SurfaceKind Kind, int Layers, string Diffuse, string Normal, bool DiffuseGuarded = false, bool NormalGuarded = false, bool Specular = true, bool FromAlpha = false, float Metal = 0 );
+	readonly record struct Rule( SurfaceKind Kind, int Layers, string Diffuse, string Normal, bool DiffuseGuarded = false, bool NormalGuarded = false, bool Specular = true, bool FromAlpha = false, float Metal = 0, bool Animated = false );
 
 	static Rule LayeredRule( int layers, float metal ) => new( SurfaceKind.Layered, layers, DiffuseTiling, "", Metal: metal );
 
@@ -43,7 +52,7 @@ public sealed class Surface
 		Add( "rfg-standard", new( SurfaceKind.Standard, 2, null, NormalMapTiling ) );
 		Add( "rfg-nospec", new( SurfaceKind.Standard, 2, null, NormalMapTiling, Specular: false ) );
 		Add( "rfg-stitchpiece", new( SurfaceKind.Standard, 2, null, NormalMapTiling, FromAlpha: true ) );
-		Add( "rfg-animated", new( SurfaceKind.Standard, 2, null, NormalMapTiling ) );
+		Add( "rfg-animated", new( SurfaceKind.Standard, 2, null, NormalMapTiling, Animated: true ) );
 		foreach ( var (prefix, layers) in new[] { ("", 0), ("e-", 1), ("ed-", 2) } )
 		{
 			Add( $"rfg-{prefix}metal", LayeredRule( layers, 0.6f ) );
@@ -98,6 +107,14 @@ public sealed class Surface
 			CutOut = (m.Flags & 3) == 2,
 			TwoSided = (m.Flags & 0x40) != 0,
 		};
+		if ( rule.Animated )
+		{
+			s.Animated = true;
+			s.Scroll = new Vec2( X( "Diffuse_Map_OffsetU", 0 ), X( "Diffuse_Map_OffsetV", 0 ) );
+			s.Scroll1 = new Vec2( X( "Decal_Map_1_OffsetU", 0 ), X( "Decal_Map_1_OffsetV", 0 ) );
+			s.Scroll2 = new Vec2( X( "Decal_Map_2_OffsetU", 0 ), X( "Decal_Map_2_OffsetV", 0 ) );
+			s.IllumCycle = X( "illum_cycle", 0 );
+		}
 		s.NormalTiling = rule.Normal == "" ? s.ColorTiling : Tiling( rule.Normal, rule.NormalGuarded );
 		s.SpecularTiling = rule.Kind is SurfaceKind.Standard or SurfaceKind.Glass ? Tiling( "Specular_Map_Tiling", false ) : s.ColorTiling;
 		if ( rule.Kind != SurfaceKind.MirrorGlass ) s.DecalTiling = Tiling( "Decal_Map_1_Tiling", false );
@@ -132,5 +149,5 @@ public sealed class Surface
 	}
 
 	/// <summary>Surfaces with the same key look the same.</summary>
-	public string Key => $"{Kind}|{Color}|{Normal}|{Specular}|{Layer1}|{Layer2}|{Mask}|{Tint}|{SpecularColor}|{MaskSub}|{MaskTop}|{ColorTiling}|{NormalTiling}|{SpecularTiling}|{DecalTiling}|{MaskShift}|{SpecularPower}|{Layer1Amount}|{Layer2Amount}|{NormalHeight}|{Overlay}|{Metalness}|{SelfIllumination}|{SpecularFromAlpha}|{CutOut}|{Blended}|{TwoSided}".ToLowerInvariant();
+	public string Key => $"{Kind}|{Color}|{Normal}|{Specular}|{Layer1}|{Layer2}|{Mask}|{Tint}|{SpecularColor}|{MaskSub}|{MaskTop}|{ColorTiling}|{NormalTiling}|{SpecularTiling}|{DecalTiling}|{MaskShift}|{SpecularPower}|{Layer1Amount}|{Layer2Amount}|{NormalHeight}|{Overlay}|{Metalness}|{SelfIllumination}|{SpecularFromAlpha}|{CutOut}|{Blended}|{TwoSided}|{Animated}|{Scroll}|{Scroll1}|{Scroll2}|{IllumCycle}".ToLowerInvariant();
 }

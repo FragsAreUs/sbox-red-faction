@@ -562,6 +562,8 @@ public partial class GuerrillaMount : CharacterMount
 		material.Set( "g_vMaskSub", Of( surface.MaskSub ) );
 		material.Set( "g_vMaskTop", Of( surface.MaskTop ) );
 		material.Set( "g_vMaskShift", new Vector2( surface.MaskShift.X, surface.MaskShift.Y ) );
+		material.Set( "g_vScroll", new Vector4( surface.Scroll.X, surface.Scroll.Y, surface.Scroll1.X, surface.Scroll1.Y ) );
+		material.Set( "g_vScroll2", new Vector4( surface.Scroll2.X, surface.Scroll2.Y, surface.IllumCycle, surface.Animated ? 1 : 0 ) );
 		lock ( _materials ) _materials[key] = material;
 		return material;
 	}
