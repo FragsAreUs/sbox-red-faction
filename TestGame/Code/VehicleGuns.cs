@@ -125,6 +125,8 @@ public sealed class VehicleGuns : GameObjectSystem<VehicleGuns>
 	/// <summary>A shot that is where it hits at once, as far as its Range_Max.</summary>
 	void Bullet( (VehicleTurret, string) key, WeaponData data, Vector3 from, Vector3 way, float reach, GameObject owner )
 	{
+		// What is on its way past the viewer's solid surroundings is made solid for the shots after it (WorldStreamer.Ahead); this one goes through
+		World?.Ahead( key, from, from + way * reach * M );
 		var hit = Scene.Trace.Ray( from, from + way * reach * M ).IgnoreGameObjectHierarchy( owner ).UseHitboxes().Run();
 		if ( hit.Hit )
 		{

@@ -31,6 +31,15 @@ public sealed class WeaponProjectile : Component
 
 	float Number( string path, float without = 0 ) => Weapon.Values.Number( $"projectile_info/{path}", without );
 
+	WorldStreamer _world;
+	WorldStreamer World => _world.IsValid() ? _world : _world = Scene.GetAllComponents<WorldStreamer>().FirstOrDefault();
+
+	/// <summary>
+	/// How far ahead it has the world made solid (WorldStreamer.Ahead), in seconds of its flight: what is there must be solid before it gets
+	/// there, as all of Guerrilla's world is. Ours.
+	/// </summary>
+	const float Lead = 2;
+
 	/// <summary>A launcher's: Guerrilla's is_rocket_weapon (weapon_info's class 1), whose projectiles process_rocket flies.</summary>
 	bool IsRocket => Weapon.Class == "launcher";
 
@@ -109,6 +118,10 @@ public sealed class WeaponProjectile : Component
 			// A rocket falls before its fuel catches and once it is spent; while it burns only its own Gravity pulls it (none without):
 			// process_rocket adds the fall itself, so its body has no other
 			if ( IsRocket ) gravity = burns ? Number( "gravity" ) : -9.8f;
+			// Once its fuel is spent process_rocket (RM 0xAE2894) has it fall at 9.8 m/s each second, and until Time_Until_Drop (parse_weapon_info
+			// makes it 2000 when it isn't there, RM 0xBDF815) lifts it again by 4.9, less and less (0xAE29C0): its fall eases in
+			if ( IsRocket && until > 0 && ms >= until && Number( "time_until_drop", 2000 ) is var drop && ms < drop )
+				gravity += 4.9f * (drop - ms) / (drop - until);
 			if ( IsRocket && burns && !_lit )
 			{
 				_lit = true;
@@ -129,6 +142,7 @@ public sealed class WeaponProjectile : Component
 		Velocity *= MathF.Max( 0, 1 - Number( "linear_damp" ) * delta );
 
 		var start = WorldPosition;
+		World?.Ahead( this, start, start + Velocity * M * Lead );
 		var hit = Scene.Trace.Ray( start, start + Velocity * M * delta ).IgnoreGameObjectHierarchy( Owner ).Run();
 		if ( hit.Hit )
 		{
@@ -145,7 +159,9 @@ public sealed class WeaponProjectile : Component
 		else if ( !Stuck && _spin.Length > 0 ) WorldRotation *= Rotation.FromAxis( _spin.Normal, _spin.Length * delta );
 
 		float fuse = Number( "fuse_time" );
-		// Guerrilla's lasts as long as it is near; nothing here does, so half a minute ends it
+		// Guerrilla's lasts until it hits, its Fuse_Time is up (projectile::process RM 0xAE5546) or it leaves the world's broadphase box
+		// (proj_safe_broadphase, 0xAE536D); nothing ends it by its range or age (Time_Until_Drop does, 0xAE2E19, but only in multiplayer).
+		// Ours: half a minute ends it, for one that flew off the map
 		if ( fuse > 0 && ms >= fuse || ms > 30000 && !Stuck ) End( null );
 		else if ( IsDisc )
 		{
@@ -342,6 +358,7 @@ public sealed class WeaponProjectile : Component
 	/// <summary>Ends it where it is.</summary>
 	public void End( SceneTraceResult? hit )
 	{
+		World?.Around( WorldPosition );
 		Ended?.Invoke( this, hit );
 		if ( GameObject.IsValid() ) GameObject.Destroy();
 	}

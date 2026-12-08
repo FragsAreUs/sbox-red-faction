@@ -249,9 +249,9 @@ public sealed partial class WorldStreamer : Component
 			if ( (zone.Ground[n] is null || zone.Detailed[n] != detailed) && (detailed || BuiltAhead( FarPath( zone, n ), zone.Name )) )
 				MakeGround( zone, n, detailed );
 			if ( zone.Ground[n] is not null ) zone.Ground[n].RenderingEnabled = !replaced;
-			if ( zone.Bodies[n] is null && away < SolidWithin && !replaced && zone.Detail[n]?.Physics is { } physics )
+			if ( zone.Bodies[n] is null && (away < SolidWithin || WantedGround( corner, size )) && !replaced && zone.Detail[n]?.Physics is { } physics )
 				MakeGroundSolid( zone, n, physics );
-			else if ( zone.Bodies[n] is not null && (away > SolidWithin * 1.4f || replaced) )
+			else if ( zone.Bodies[n] is not null && (away > SolidWithin * 1.4f && !WantedGround( corner, size ) || replaced) )
 			{
 				zone.Bodies[n].Remove();
 				zone.Bodies[n] = null;
@@ -498,14 +498,14 @@ public sealed partial class WorldStreamer : Component
 		_read.Add( name );
 	}
 
-	/// <summary>Collision for the buildings and rocks near the viewer, and none for those far away again.</summary>
+	/// <summary>Collision for the buildings and rocks near the viewer or a shot (<see cref="Ahead"/>), and none for those far away again.</summary>
 	bool MakeSolid( Zone zone, Vector3 at, Stopwatch watch )
 	{
 		float near = SolidWithin * 39.37f, far = near * 1.4f;
 		_unsolid.Clear();
 		foreach ( var (index, _) in zone.Solid )
 		{
-			if ( zone.Data.Things[index].Place.Position.Distance( at ) < far ) continue;
+			if ( zone.Data.Things[index].Place.Position.Distance( at ) < far || Wanted( zone, index ) ) continue;
 			// What is in parts stays as it is while its zone does
 			if ( zone.Buildings.TryGetValue( index, out var building ) && building.Structure.Touched ) continue;
 			_unsolid.Add( index );
@@ -518,7 +518,7 @@ public sealed partial class WorldStreamer : Component
 		for ( int n = 0; n < zone.Data.Things.Count; n++ )
 		{
 			var thing = zone.Data.Things[n];
-			if ( zone.Solid.ContainsKey( n ) || zone.Reading.Contains( n ) || thing.Prop is { Loose: true } || zone.Freed.Contains( n ) || zone.Gone.Contains( n ) || thing.Place.Position.Distance( at ) > near ) continue;
+			if ( zone.Solid.ContainsKey( n ) || zone.Reading.Contains( n ) || thing.Prop is { Loose: true } || zone.Freed.Contains( n ) || zone.Gone.Contains( n ) || thing.Place.Position.Distance( at ) > near && !Wanted( zone, n ) ) continue;
 			if ( thing.Rock && !WholeBuildings && RockPieces?.Invoke( thing ) is { } pieces )
 			{
 				zone.Reading.Add( n );
@@ -1013,11 +1013,13 @@ public sealed partial class WorldStreamer : Component
 			bool waits = Waits( building );
 			foreach ( var chunk in building.Chunks )
 			{
-				// Further away there is no ground it could lie on; what hangs on a joint needs none, and waits for what it hangs on (WorldStreamer.Joints)
+				// Further away there is no ground it could lie on, but round where a shot went off (Around); what hangs on a joint needs none, and
+				// waits for what it hangs on (WorldStreamer.Joints)
 				if ( chunk.Going > 0 ) continue;
 				float off = chunk.Middle.Distance( at );
-				if ( off > hold || waits ) chunk.Hold( true );
-				else if ( off < free || Joined( chunk ) ) chunk.Hold( false );
+				bool shot = off > hold && Wanted( chunk.Middle );
+				if ( off > hold && !shot || waits ) chunk.Hold( true );
+				else if ( off < free || Joined( chunk ) || shot ) chunk.Hold( false );
 				if ( !chunk.Large ) loose++;
 			}
 			float away = building.Box.ClosestPoint( at ).Distance( at );
