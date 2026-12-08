@@ -25,12 +25,22 @@ public class VehicleLoader : ResourceLoader<GuerrillaMount>
 
 	VehicleFile Read() => new( Host.ReadFile( File ), Host.ReadFile( _mesh + ".gcar_pc" ) ?? throw new InvalidDataException( $"{File} has no buffers" ) );
 
+	/// <summary>rfg_materials.xtbl's Density (kilograms a cubic metre) by its name's hash as a part's material has it.</summary>
+	Dictionary<uint, float> Densities()
+	{
+		var densities = new Dictionary<uint, float>();
+		foreach ( var row in Table.Elements( Table.Rows( Host.TableText( "rfg_materials.xtbl" ) ), "Material" ) )
+			if ( float.TryParse( Table.First( row, "Density" ), NumberStyles.Float, CultureInfo.InvariantCulture, out float density ) )
+				densities.TryAdd( VehicleFile.TurnedHash( Table.First( row, "Name" ) ), density );
+		return densities;
+	}
+
 	protected override ResourceLoader ResolveChild( string name, out ResourceType type )
 	{
 		type = name.StartsWith( "link" ) ? ResourceType.Model : ResourceType.Text;
 		return name switch
 		{
-			"parts.txt" => new VehicleTextLoader( () => PartsText( Read() ) ),
+			"parts.txt" => new VehicleTextLoader( () => PartsText( Read(), Densities() ) ),
 			"tags.txt" => new VehicleTextLoader( () => TagsText( Read() ) ),
 			"link.vmdl" or "link" => new VehicleLinkLoader( this ),
 			_ => null,
@@ -179,11 +189,12 @@ public class VehicleLoader : ResourceLoader<GuerrillaMount>
 	/// What it is made of, for game code, in s&amp;box's inches and axes. A line each, with tabs between:
 	/// "body", its centre of mass (3) and its inertia for each kilogramme about its right, up and forward (Guerrilla's, in square metres);
 	/// "part", its bone, its name, what it is (VehiclePartType's names), the bone it is on, where it is on the vehicle (3) and how it is turned (4: x, y, z, w), the box it
-	/// fills about its place (3 and 3); "hinge", the bone, what it turns on (3) and where that goes through (3) in its parent's axes and how far it turns (radians);
+	/// fills about its place (3 and 3), its durability, flags, volume (cubic metres) and its material's density (rfg_materials.xtbl's Density, 0 if not
+	/// known); "hinge", the bone, what it turns on (3) and where that goes through (3) in its parent's axes and how far it turns (radians);
 	/// "light", its kind, its bones off and on, the bone it is on and where it is (3); "track", the middle (3) and how long one of its links is, then for each point round it "point", the bone it moves
 	/// with and where it is (3).
 	/// </summary>
-	static string PartsText( VehicleFile file )
+	static string PartsText( VehicleFile file, Dictionary<uint, float> densities )
 	{
 		var lines = new List<string> { $"body\t{Text( Units.Point( file.CentreOfMass ) )}\t{Text( file.Inertia.X, file.Inertia.Y, file.Inertia.Z )}" };
 		var bones = BonesOf( file );
@@ -193,7 +204,7 @@ public class VehicleLoader : ResourceLoader<GuerrillaMount>
 			if ( part is not null )
 			{
 				var box = BoxOf( file, submesh );
-				lines.Add( $"part\t{b}\t{name}\t{part.Type}\t{parent}\t{Text( place )}\t{Text( box.Mins )}\t{Text( box.Maxs )}" );
+				lines.Add( $"part\t{b}\t{name}\t{part.Type}\t{parent}\t{Text( place )}\t{Text( box.Mins )}\t{Text( box.Maxs )}\t{part.Durability}\t{part.Flags}\t{Text( part.Volume )}\t{Text( densities.GetValueOrDefault( part.Material ) )}" );
 				if ( part.Hinge is { } hinge ) lines.Add( $"hinge\t{b}\t{Text( Units.Direction( hinge.Axis ) )}\t{Text( Units.Point( hinge.Place ) )}\t{Text( hinge.Most )}" );
 			}
 			else if ( light is not null && on ) lines.Add( $"light\t{light.Kind}\t{b - 1}\t{b}\t{parent}\t{Text( Units.Point( place.Position ) )}" );

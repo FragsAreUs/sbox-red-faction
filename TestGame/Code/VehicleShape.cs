@@ -13,7 +13,11 @@ public sealed class VehicleShape
 	/// <param name="On">The bone it is on.</param>
 	/// <param name="Place">Where it is on the vehicle, in s&amp;box's units and axes.</param>
 	/// <param name="Size">What it looks like fills, about its place.</param>
-	public sealed record Part( int Bone, string Name, string Type, int On, Transform Place, BBox Size )
+	/// <param name="Durability">VCDT_ 0 to 6: invalid, weakest, weak, medium, strong, strongest, infinite.</param>
+	/// <param name="Flags">0x4 hinged, 0x40 glass, 0x80 goes without debris, 0x100 blows the vehicle up.</param>
+	/// <param name="Volume">In cubic metres.</param>
+	/// <param name="Density">Its material's, in kilograms a cubic metre; 0 if not known.</param>
+	public sealed record Part( int Bone, string Name, string Type, int On, Transform Place, BBox Size, int Durability = 0, uint Flags = 0, float Volume = 0, float Density = 0 )
 	{
 		/// <summary>In Guerrilla's axes and metres.</summary>
 		public Vec3 Position => ToGame( Place.Position );
@@ -86,7 +90,11 @@ public sealed class VehicleShape
 					CentreOfMass = ToGame( V( 1 ) );
 					Inertia = new Vec3( F( 4 ), F( 5 ), F( 6 ) );
 					break;
-				case "part": Parts.Add( new Part( I( 1 ), words[2], words[3], I( 4 ), T( 5 ), new BBox( V( 12 ), V( 15 ) ) ) ); break;
+				case "part":
+					bool more = words.Length > 21;
+					Parts.Add( new Part( I( 1 ), words[2], words[3], I( 4 ), T( 5 ), new BBox( V( 12 ), V( 15 ) ), more ? I( 18 ) : 0, more ? uint.Parse( words[19], CultureInfo.InvariantCulture ) : 0,
+						more ? F( 20 ) : 0, more ? F( 21 ) : 0 ) );
+					break;
 				case "hinge": Hinges.Add( new Hinge( I( 1 ), V( 2 ), V( 5 ), F( 8 ).RadianToDegree() ) ); break;
 				case "light": Lights.Add( new Light( words[1], I( 2 ), I( 3 ), I( 4 ), V( 5 ) ) ); break;
 				case "track": Tracks.Add( new Track( V( 1 ), F( 4 ), new() ) ); break;

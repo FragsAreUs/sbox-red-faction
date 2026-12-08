@@ -84,7 +84,7 @@ public static class WorldDamage
 		if ( vehicle.Waiting || vehicle.NearestOnBox( at ) is not { } near ) return;
 		float away = near.Distance( at ) / M;
 		var health = vehicle.GetComponent<VehicleHealth>();
-		health?.Blasted( kind, away, owner );
+		health?.Blasted( kind, away, owner, at );
 		if ( away >= kind.Radius || health is { JustBlewUp: true } ) return;
 		float falls = (1 - away / kind.Crumble).Clamp( 0, 1 ), push = kind.Impulse * falls;
 		if ( push <= 0 ) return;

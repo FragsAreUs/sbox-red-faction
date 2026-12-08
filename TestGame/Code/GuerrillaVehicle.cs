@@ -154,6 +154,12 @@ public sealed class GuerrillaVehicle : Component, Component.ICollisionListener
 	/// <summary>How fast it goes, in s&amp;box's units a second.</summary>
 	public Vector3 Velocity => _body.IsValid() ? _body.Velocity : Vector3.Zero;
 
+	/// <summary>What draws it.</summary>
+	public SkinnedModelRenderer Renderer => _renderer;
+
+	/// <summary>Its wheels are gone (a wreck, VehicleParts): it lies on its body, its wheels no longer hold it up.</summary>
+	public bool Wheelless { get; set; }
+
 	/// <summary>The nearest place on its box, which turns with it; null while it isn't loaded.</summary>
 	public Vector3? NearestOnBox( Vector3 from )
 	{
@@ -269,7 +275,7 @@ public sealed class GuerrillaVehicle : Component, Component.ICollisionListener
 			Dynamics.Blast( _blasted, _turned );
 			_blasted = _turned = Vec3.Zero;
 		}
-		if ( Dynamics.CanDrive ) Dynamics.Step( Time.Delta, Cast );
+		if ( Dynamics.CanDrive && !Wheelless ) Dynamics.Step( Time.Delta, Cast );
 		else Dynamics.Velocity -= Vec3.UnitY * VehicleDynamics.Gravity * Time.Delta;
 		_body.Velocity = _velocity = VehicleShape.FromGame( Dynamics.Velocity );
 		_body.AngularVelocity = _spin = VehicleShape.SpinFromGame( Dynamics.Spin );

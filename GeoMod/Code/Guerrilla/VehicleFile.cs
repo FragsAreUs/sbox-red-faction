@@ -36,7 +36,12 @@ public sealed record VehicleTrack( Vec3 Centre, List<(Vec3 Point, int Part)> Poi
 /// <param name="Place">Where it is on that.</param>
 /// <param name="Submesh">What it looks like, about its own place; -1: nothing.</param>
 /// <param name="Shape">Its collision; -1: none.</param>
-public sealed record VehiclePart( string Name, VehiclePartType Type, int Parent, PartPlace Place, int Submesh, int Shape, VehicleHinge Hinge, List<VehicleTag> Tags, List<VehicleLight> Lights );
+/// <param name="Durability">How tough it is: VCDT_ 0 to 6, invalid, weakest, weak, medium, strong, strongest, infinite.</param>
+/// <param name="Material">Its physical material (m_mass_type): the hash, as its type's, of one of rfg_materials.xtbl's names.</param>
+/// <param name="Flags">0x4 hinged, 0x20 has shapes in its parent's, 0x40 glass, 0x80 goes without debris, 0x100 blows the vehicle up.</param>
+/// <param name="Volume">In cubic metres.</param>
+public sealed record VehiclePart( string Name, VehiclePartType Type, int Parent, PartPlace Place, int Submesh, int Shape, VehicleHinge Hinge, List<VehicleTag> Tags, List<VehicleLight> Lights,
+	int Durability = 0, uint Material = 0, uint Flags = 0, float Volume = 0 );
 
 /// <summary>The kinds of parts, by the names whose hash the file has.</summary>
 public enum VehiclePartType
@@ -54,7 +59,8 @@ public enum VehiclePartType
 /// (0x4C; 0x98), volume, centre of mass (0x58; 0xAC) and inertia for each kilogramme (0x64; 0xB8), lights (0x8C and 0x90; 0xE8 and 0xF0), tracks (0x94,
 /// the width of one of their links, 0x9C; 0xF8, 0xFC, 0x100), how many parts (0xA4; 0x10C), which follow (0xA8; 0x110), 240 bytes each (296): type,
 /// flags (0x0C), parent (0x10), rotation (0x1C; 0x20), position (0x40; 0x44), name (0x4C; 0x50), submesh (0x74; 0x78), tags (0x78; 0x80), lights
-/// (0x80; 0x98), hinge (0x88; 0xA8), collision shape (0xB4; 0xE0).
+/// (0x80; 0x98), hinge (0x88; 0xA8), collision shape (0xB4; 0xE0); both: durability (0x04), material (0x08), flags (0x0C); volume (0xBC; 0xF0, the
+/// vehicle_component_data of Re-Mars-tered's PDB; the Steam Edition's EDF_Scout1 has the same volumes there).
 /// Armageddon's version 30: the mesh block (0x24, version 9: <see cref="ModelMesh"/>), the list of materials (0x2C), how many (0x30), the texture names
 /// (0x34), the chassis' submesh (0x40), how many parts (0x144), which follow, 264 bytes each: type (as Guerrilla's), parent (0x10), rotation (0x1C),
 /// position (0x40), name (0x4C, cut off by a control letter), submesh (0xCC).
@@ -227,7 +233,8 @@ public sealed class VehicleFile
 				new PartPlace( V( at + (_remastered ? 0x20 : 0x1C) ), V( at + (_remastered ? 0x2C : 0x28) ), V( at + (_remastered ? 0x38 : 0x34) ), V( at + (_remastered ? 0x44 : 0x40) ) ),
 				Checked( F( 0x74, 0x78 ) ), F( 0xB4, 0xE0 ),
 				hinge > 0 ? new VehicleHinge( V( hinge ), V( hinge + 12 ), Bytes.F32( _c, hinge + 24 ) ) : null,
-				ReadTags( F( 0x78, 0x80 ) ), ReadLights( F( 0x80, 0x98 ), F( 0x84, 0xA0 ) ) ) );
+				ReadTags( F( 0x78, 0x80 ) ), ReadLights( F( 0x80, 0x98 ), F( 0x84, 0xA0 ) ),
+				I( at + 0x04 ), Bytes.U32( _c, at + 0x08 ), Bytes.U32( _c, at + 0x0C ), Bytes.F32( _c, at + (_remastered ? 0xF0 : 0xBC) ) ) );
 		}
 		PlaceParts();
 	}
@@ -279,7 +286,7 @@ public sealed class VehicleFile
 	static int Count( int value, int most ) => value >= 0 && value <= most ? value : throw new InvalidDataException( $"a count of {value}" );
 
 	/// <summary>The types' names are hashed another way than its tags', which are as <see cref="Bytes.Hash"/> has it.</summary>
-	static uint TurnedHash( string name )
+	internal static uint TurnedHash( string name )
 	{
 		uint hash = 0;
 		foreach ( char c in name.ToLowerInvariant() ) hash = (hash << 6 | hash >> 26) ^ c;
