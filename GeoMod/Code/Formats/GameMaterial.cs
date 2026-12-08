@@ -15,6 +15,8 @@ public sealed class GameMaterial
 	public Dictionary<uint, string> Textures { get; } = new();
 	/// <summary>The first three numbers of each constant, by name hash.</summary>
 	public Dictionary<uint, Vec3> Constants { get; } = new();
+	/// <summary>The fourth number of each constant, by name hash.</summary>
+	public Dictionary<uint, float> Fourths { get; } = new();
 
 	public string Texture( string slot ) => Textures.GetValueOrDefault( Bytes.Hash( slot ) );
 	public Vec3 Constant( string name, Vec3 otherwise ) => Constants.TryGetValue( Bytes.Hash( name ), out var value ) ? value : otherwise;
@@ -42,6 +44,7 @@ public sealed class GameMaterial
 			{
 				int v = values + n * 16;
 				material.Constants[Bytes.U32( c, hashes + n * 4 )] = new Vec3( Bytes.F32( c, v ), Bytes.F32( c, v + 4 ), Bytes.F32( c, v + 8 ) );
+				material.Fourths[Bytes.U32( c, hashes + n * 4 )] = Bytes.F32( c, v + 12 );
 			}
 			materials.Add( material );
 		}

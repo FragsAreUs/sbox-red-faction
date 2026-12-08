@@ -63,6 +63,10 @@ public sealed class VehicleHealth : Component, Component.ICollisionListener
 	GameObject _killer;
 	/// <summary>It burns with the player in it: nothing else hurts it (m_only_fire_damage). Ours: it isn't taken away again; who does in Guerrilla wasn't read.</summary>
 	bool _onlyFire;
+	/// <summary>It burns by a nano weapon: unseen, and it goes without an explosion (vehicle_catch_fire 0xB8D340's nano sim fire, vehicle_blow_up's kill_passengers).</summary>
+	bool _nano;
+	/// <summary>When it is dissolved away by the nano swarm, or null.</summary>
+	float? _dissolvedAt;
 	float _burnRate, _burnt;
 	/// <summary>What buildings may still do to it this second, and when that was.</summary>
 	float _buildings = BuildingsMost, _buildingsAt;
@@ -109,7 +113,8 @@ public sealed class VehicleHealth : Component, Component.ICollisionListener
 	/// drives yet, so no vehicle is an enemy's and MENU_ENEMY_VEHICLE_DAMAGE isn't used; buildings' 1.5 on Hard and Insane isn't, as we play at Normal.
 	/// </summary>
 	/// <param name="from">Who or what did it: null for nothing, as the ground.</param>
-	public int Take( float amount, DamagedBy by, GameObject from )
+	/// <param name="nano">Whether by a nano weapon: one it sets on fire burns unseen.</param>
+	public int Take( float amount, DamagedBy by, GameObject from, bool nano = false )
 	{
 		if ( _vehicle?.Data is null || Most <= 0 || Wrecked || _onlyFire ) return 0;
 		if ( _vehicle.Data.Class == "Walker" && by is DamagedBy.Car or DamagedBy.World or DamagedBy.LevelObject ) return 0;
@@ -132,7 +137,7 @@ public sealed class VehicleHealth : Component, Component.ICollisionListener
 		Health -= Math.Min( damage, Health );
 		if ( PlayerWeapons.Tells ) Log.Info( $"{_vehicle.Data.Name} takes {damage} by {by}: {Health} of {Most}" );
 		if ( Burns ) return damage;
-		if ( Health <= FireAt ) CatchFire( from );
+		if ( Health <= FireAt ) CatchFire( from, nano );
 		else if ( Health <= Math.Max( (int)(SmokeShare * Most), SmokeLeast ) && _smoke is null && Effect( "engine_smoke", "veh_smoke_engine" ) is { } smoke )
 			_smoke = Scene.GetSystem<EffectSystem>()?.Run( smoke, EffectPlace( "engine" ), goes: true, lasts: float.MaxValue );
 		return damage;
@@ -142,23 +147,29 @@ public sealed class VehicleHealth : Component, Component.ICollisionListener
 	/// It burns (vehicle_catch_fire RM 0xB8D340): set to 750, it loses its fire rate a second until it blows up. Ours: the smoke's amount (expression
 	/// variable 8, vehicle_update_smoke_value 0xB8B540) isn't handed to the effect.
 	/// </summary>
-	void CatchFire( GameObject from )
+	void CatchFire( GameObject from, bool nano = false )
 	{
 		if ( Burns || Wrecked ) return;
 		Burns = true;
 		Health = FireAt;
 		_killer = from;
+		_nano = nano;
 		bool player = HoldsPlayer;
 		_burnRate = !player ? BurnsAlone : _vehicle.Data.IsTank || _vehicle.Data.Class == "Walker" ? BurnsHeavy : BurnsWithPlayer;
 		_onlyFire = player;
 		_smoke?.Stop();
 		_smoke = null;
-		if ( Effect( "engine_fire", "veh_fire_engine" ) is { } fire ) _fire = Scene.GetSystem<EffectSystem>()?.Run( fire, EffectPlace( "engine" ), goes: true, lasts: float.MaxValue );
+		if ( !nano && Effect( "engine_fire", "veh_fire_engine" ) is { } fire ) _fire = Scene.GetSystem<EffectSystem>()?.Run( fire, EffectPlace( "engine" ), goes: true, lasts: float.MaxValue );
 	}
 
 	protected override void OnUpdate()
 	{
 		if ( _vehicle?.Data is null || Most <= 0 ) return;
+		if ( _dissolvedAt is { } gone && Time.Now >= gone )
+		{
+			GameObject.Destroy();
+			return;
+		}
 		// A wreck goes even while it waits for ground far off
 		if ( Wrecked )
 		{
@@ -202,11 +213,17 @@ public sealed class VehicleHealth : Component, Component.ICollisionListener
 		_wreckedAt = Time.Now;
 		_lookAt = Time.Now + WreckLooked;
 		_goneAt = Time.Now + Game.Random.Float( WreckLeast, WreckMost );
-		// vehicle_kill_passengers 0xBB3710: the player dies if still in it
+		// vehicle_kill_passengers 0xBB3710: the player dies if still in it. Burnt by a nano weapon it doesn't go off and he lives: Guerrilla only tells NPC
+		// passengers it is disabled; ours: he gets out, and it dissolves (Dissolve)
 		if ( _vehicle.Driver is { } driver && driver.IsValid() )
 		{
 			driver.Thrown();
-			WorldThing.Of( driver.GameObject )?.Take( new Hurt( 1e9f, DamagedBy.Explosion, _killer, driver.WorldPosition, Vector3.Up ) );
+			if ( !_nano ) WorldThing.Of( driver.GameObject )?.Take( new Hurt( 1e9f, DamagedBy.Explosion, _killer, driver.WorldPosition, Vector3.Up ) );
+		}
+		if ( _nano )
+		{
+			Dissolve();
+			return;
 		}
 		var at = Spot( "gas_tank" );
 		var ahead = _vehicle.WorldRotation.Forward.WithZ( 0 );
@@ -220,6 +237,20 @@ public sealed class VehicleHealth : Component, Component.ICollisionListener
 		if ( Effect( "corpse_smoke", "veh_corpse_fire_a" ) is { } smoke ) _corpse = Scene.GetSystem<EffectSystem>()?.Run( smoke, EffectPlace( "engine" ), goes: true, lasts: float.MaxValue );
 		foreach ( var renderer in GetComponentsInChildren<ModelRenderer>() ) renderer.Tint = new Color( 0.25f, 0.25f, 0.25f );
 		FewerWrecks();
+	}
+
+	/// <summary>
+	/// The nano swarm takes it: vehicle::start_nano_rifle_fade_out (RM 0xBB6190) on a dead vehicle fades it out over 2 s (vehicle_fade_out 0xBB637D) and has
+	/// who is in it get out. Ours: it isn't drawn dissolving (the nano material effect, 2000 ms), it just goes; and the vehicle byte (+0x350C) that must be
+	/// 1 for any of it wasn't read.
+	/// </summary>
+	/// <param name="at">Where it was struck; Ours: its middle when it burnt out (Guerrilla's vehicle_blow_up hands it the origin).</param>
+	public void Dissolve( Vector3? at = null )
+	{
+		if ( _dissolvedAt is not null ) return;
+		MaterialEffects.Apply( GameObject, "reconstructor_shards", 2000, true, at ?? _vehicle?.Middle );
+		if ( _vehicle?.Driver is { } driver && driver.IsValid() ) driver.Thrown();
+		_dissolvedAt = Time.Now + 2;
 	}
 
 	/// <summary>At most 6 wrecks: the oldest go. Ours: Guerrilla's choice of which (by sight and distance) wasn't read.</summary>
@@ -276,7 +307,28 @@ public sealed class VehicleHealth : Component, Component.ICollisionListener
 		float away = hit.From is { } at ? at.Distance( hit.Place ) / M : from;
 		float damage = to > from ? MathX.Lerp( near, far, ((away - from) / (to - from)).Clamp( 0, 1 ) ) : near;
 		var shooter = health.Scene.GetAllComponents<GuerrillaPlayer>().FirstOrDefault();
-		health.Take( damage, DamagedBy.Bullet, shooter?.GameObject );
+		// A nano weapon (class 11) dissolves what it leaves dead (vehicle::process_bullet_hit 0xBC28AE)
+		bool nano = hit.Weapon.Class == "nano_rifle";
+		health.Take( damage, DamagedBy.Bullet, shooter?.GameObject, nano );
+		// Its look: nanorifle_damage for 2 s from where it struck, counting down (vehicle::start_nano_rifle_fade_out 0xBB6190)
+		if ( nano && !health.Wrecked ) MaterialEffects.Apply( health.GameObject, "nanorifle_damage", 2000, true, hit.Place );
+		if ( nano && health.Wrecked ) health.Dissolve( hit.Place );
+		return true;
+	}
+
+	/// <summary>
+	/// A blow hit something: if a vehicle, the move's VehicleDamage (human_combat_get_melee_damage RM 0xA09850, the move's +0x44 for a vehicle), less for
+	/// each thing it struck before (vehicle::process_melee_hit 0xBC2920). Whether it hit one. Ours: VehicleDamage's default as DefaultDamage; its push,
+	/// 10 kg m/s, and the attacker's own scaling of it are left out.
+	/// </summary>
+	public static bool Blow( WeaponHit hit )
+	{
+		if ( hit.Blow is null || Of( hit.Object ) is not { } health ) return false;
+		var row = hit.Blow.Row;
+		float whole = row.Number( "set/damage/defaultdamage", row.Number( "defaultdamage/npcdamage" ) );
+		float amount = row.Number( "set/damage/vehicledamage", whole ) * hit.Times;
+		var striker = health.Scene.GetAllComponents<GuerrillaPlayer>().FirstOrDefault();
+		health.Take( MathF.Round( amount ), DamagedBy.Melee, striker?.GameObject );
 		return true;
 	}
 
@@ -293,7 +345,10 @@ public sealed class VehicleHealth : Component, Component.ICollisionListener
 		if ( away >= kind.Crumble ) return;
 		float damage = MathF.Round( MathX.Lerp( kind.VehicleLeast, kind.VehicleMost, (1 - away / kind.Crumble).Clamp( 0, 1 ) ) );
 		if ( HoldsPlayer ) damage = (int)(damage * kind.PlayerVehicleTimes);
-		Take( damage, DamagedBy.Explosion, owner );
+		// The nano rifle's swarm is its weapon's: ours, as by the explosion's nano dissolve flag
+		bool nano = kind.Flags.Contains( "nano dissolve" );
+		Take( damage, DamagedBy.Explosion, owner, nano );
+		if ( nano && Wrecked ) Dissolve();
 	}
 
 	void ICollisionListener.OnCollisionStart( Collision collision ) => Struck( collision );

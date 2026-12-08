@@ -21,8 +21,21 @@ public static class BodyDamage
 		// (havok_ragdoll_apply_point_impulse 0x81D480); which hits call it isn't checked
 		if ( thing.GetComponentInChildren<BodyRagdoll>() is { Limp: true } ragdoll && hit.Weapon.Values.Number( "ragdoll_force_shoot" ) is > 0 and var shove )
 			ragdoll.Nudge( hit.Place, hit.Way * shove );
+		bool wasDead = thing.Dead;
 		thing.Take( new Hurt( ShotDamage( hit, thing.Kind == ThingKind.Player ), DamagedBy.Bullet, null, hit.Place, hit.Way, hit.Weapon ) );
+		if ( hit.Weapon.Class == "nano_rifle" ) Nano( thing, hit.Place, wasDead );
 		return true;
+	}
+
+	/// <summary>
+	/// The nano rifle struck someone (human::start_nano_rifle_fade_out, Re-Mars-tered 0xAD33A0): nanorifle_damage for 1.5 s from where it struck, or once
+	/// he is dead reconstructor_shards for 3.7 s (0xAD3487), the swarm's wep_nanorifle_chunk_a on him as it kills him (0xAD3545). Ours: it plays once at
+	/// where it struck, not at six of his bones; and he isn't taken away when it ends (0xA9CEE0).
+	/// </summary>
+	static void Nano( WorldThing thing, Vector3 at, bool wasDead )
+	{
+		MaterialEffects.Apply( thing.GameObject, thing.Dead ? "reconstructor_shards" : "nanorifle_damage", thing.Dead ? 3700 : 1500, true, at );
+		if ( thing.Dead && !wasDead ) thing.Scene.GetSystem<EffectSystem>()?.Run( "wep_nanorifle_chunk_a", new Transform( at ) );
 	}
 
 	/// <summary>

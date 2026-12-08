@@ -113,9 +113,34 @@ float3 RfgFogged( float3 color, float3 positionWs )
 	return lerp( color, g_vRfgFogColor, fog );
 }
 
+// Guerrilla's material effects' masks, as game code sets them: what of the model is still drawn, as their stencil layers do (rl_layered_material RM
+// 0x526C40). RfgMask x: 1 rfg-vfx-repair-dissolve, 2 rfg-vfx-stealth-mask; y: the effect's time, 1 to 0; zw: the map's tiling. RfgMaskHeight:
+// the stealth mask's line, in the world (inches up); RfgMaskMap: Alpha_Map or Diffuse_Map. Ours: the cut-out's reference, which wasn't read, 0.5.
+float4 g_vRfgMask < Attribute( "RfgMask" ); Default4( 0, 0, 1, 1 ); >;
+float g_flRfgMaskHeight < Attribute( "RfgMaskHeight" ); Default( 100000 ); >;
+Texture2D g_tRfgMask < Attribute( "RfgMaskMap" ); SrgbRead( false ); >;
+
+void RfgMasked( float2 uv, float3 positionWs )
+{
+	if ( g_vRfgMask.x < 0.5 ) return;
+	if ( g_vRfgMask.x < 1.5 )
+	{
+		// rfg-vfx-repair-dissolve with no edge: drawn where its noise, looked at twice, is over 1 - (time + 0.1 of the first look)
+		float2 tiled = uv * g_vRfgMask.zw;
+		float a = g_tRfgMask.Sample( g_sWrap, tiled ).x;
+		float b = g_tRfgMask.Sample( g_sWrap, tiled + 0.1 * a ).x;
+		clip( b - (1 - (g_vRfgMask.y + 0.1 * a)) );
+		return;
+	}
+	// rfg-vfx-stealth-mask: below its line solid, above only the glitch's brightest
+	float above = positionWs.z > g_flRfgMaskHeight ? 1 : 0;
+	clip( 0.48 * (2 * g_tRfgMask.Sample( g_sWrap, uv * 2 ).x - 1) + (1 - above) - 0.5 );
+}
+
 [shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
 {
 	float2 uv0 = i.vTextureCoords.xy, uv1 = i.vTextureCoords.zw, uv2 = i.vTextureCoords3;
+	RfgMasked( uv0, i.vPositionWithOffsetWs.xyz + g_vHighPrecisionLightingOffsetWs.xyz );
 	// rfg-animated scrolls its UV sets with the clock, in seconds (its vertex shader: + Time.x × the offsets)
 	uv0 += g_vScroll.xy * g_flTime;
 	uv1 += g_vScroll.zw * g_flTime;

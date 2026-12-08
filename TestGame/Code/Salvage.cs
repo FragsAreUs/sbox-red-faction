@@ -130,6 +130,8 @@ public sealed class Salvage : GameObjectSystem
 		made.WorldPosition = at;
 		made.WorldRotation = Rotation.Random;
 		made.AddComponent<ModelRenderer>().Model = model;
+		// It shines until it is taken (salvage_sheen, its items_3d MaterialEffect: object_item_process RM 0xAA775E)
+		MaterialEffects.Apply( made, "salvage_sheen" );
 		var box = made.AddComponent<BoxCollider>();
 		box.Center = model.Bounds.Center;
 		box.Scale = model.Bounds.Size;

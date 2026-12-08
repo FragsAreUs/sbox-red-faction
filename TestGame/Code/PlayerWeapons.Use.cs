@@ -379,11 +379,13 @@ public sealed partial class PlayerWeapons
 			if ( thing is not null && !struck.Add( thing ) ) continue;
 			var shot = new WeaponHit( data, null, hit.HitPosition, hit.Normal, way, hit.GameObject, hit.Shape, From: muzzle );
 			Scene.GetSystem<HitEffects>()?.Shot( shot, OnTo( hit ) );
+			// What it hit is read before the shot breaks it: a piece that breaks loses its shape
+			string material = data.Explosion is { Length: > 0 } ? World?.SurfaceOf( hit ).Material : null;
 			ShotHit?.Invoke( shot );
 			// One whose bullets explode where they hit, as the nano rifle's swarm does
 			if ( data.Explosion is { Length: > 0 } explosion )
 			{
-				_ = Scene.GetSystem<Explosions>()?.Explode( explosion, new Transform( hit.HitPosition, EffectSystem.Upward( hit.Normal ) ), GameObject, World?.SurfaceOf( hit ).Material );
+				_ = Scene.GetSystem<Explosions>()?.Explode( explosion, new Transform( hit.HitPosition, EffectSystem.Upward( hit.Normal ) ), GameObject, material );
 				if ( data.Class == "nano_rifle" ) _ = GuerrillaSounds.Play( SwarmSound( data, hit ), hit.HitPosition );
 			}
 			if ( through && (built || GoesThrough( hit )) ) continue;
@@ -701,6 +703,7 @@ public sealed partial class PlayerWeapons
 		var on = OnTo( hit );
 		bool through = held ? WorldDamage.Blow( World, blow ) : GoesThrough( hit );
 		BodyDamage.Blow( blow );
+		VehicleHealth.Blow( blow );
 		if ( World is { } world ) PropDamage.Blow( world, blow, WorldRotation.Forward );
 		LooseWeapons.Blow( Scene, blow, WorldRotation.Forward, GameObject );
 		SwingHit?.Invoke( blow );

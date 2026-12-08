@@ -96,6 +96,7 @@ public partial class GuerrillaMount : CharacterMount
 		context.Add( ResourceType.Text, "footsteps.txt", new FootstepLoader() );
 		context.Add( ResourceType.Text, "effects.txt", new EffectListLoader() );
 		context.Add( ResourceType.Text, "explosions.txt", new ExplosionLoader() );
+		context.Add( ResourceType.Text, "matfx.txt", new MatfxLoader() );
 		context.Add( ResourceType.Text, "hit_effects.txt", new HitEffectLoader() );
 		int people = 0;
 		foreach ( var (name, character) in PeopleTable.Read( ReadTable ) )

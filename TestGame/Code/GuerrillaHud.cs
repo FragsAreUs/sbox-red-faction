@@ -99,6 +99,27 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 
 	/// <summary>The health meter's bar under its fill: black at a third (the_health_meter_bg), and its top left and size (health_meter_main).</summary>
 	static readonly Vector2 MeterAt = new( 461, 63 ), MeterSize = new( 358, 6 );
+	/// <summary>Where the meter starts without armour: health_anchor's x (rfg_ui_hud_health.vint_doc).</summary>
+	const float ShortMeterX = 556;
+
+	/// <summary>
+	/// The second armour's meter (armor_meter_main, at -8, -8 from the health meter): armor_meter, dark red (0.251, 0, 0) at 0.8, from 0, -11 as long
+	/// as 372 times what of his health is over half, seen only through armor2's frame of four lines.
+	/// </summary>
+	static void DrawArmor( ref Painter painter, Vector2 meter, float share, float alpha, float unit )
+	{
+		var origin = meter + new Vector2( -8, -8 ) * unit;
+		var colour = new Color( 0.251f, 0, 0, 0.8f * alpha );
+		using ( painter.Scope() )
+		{
+			painter.Clip( new Rect( origin + new Vector2( 0, -11 ) * unit, new Vector2( 372 * share, 50 ) * unit ), default );
+			Fill( ref painter, new Rect( origin + new Vector2( 2, 2 ) * unit, new Vector2( 370, 4 ) * unit ), colour );
+			Fill( ref painter, new Rect( origin + new Vector2( 2, 16 ) * unit, new Vector2( 370, 4 ) * unit ), colour );
+			Fill( ref painter, new Rect( origin + new Vector2( 2, 2 ) * unit, new Vector2( 4, 17 ) * unit ), colour );
+			Fill( ref painter, new Rect( origin + new Vector2( 368, 2 ) * unit, new Vector2( 4, 18 ) * unit ), colour );
+		}
+	}
+
 
 	/// <summary>
 	/// Guerrilla's health (rfg_ui_hud_health.lua, health_change): dark red blood from the screen's four corners (ui_hud_blood_gradient,
@@ -109,6 +130,8 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 	{
 		if ( Health is null ) return;
 		var (health, vehicle) = Health( player );
+		// While he drives, his vehicle's
+		vehicle ??= player.GetComponent<VehicleDriver>() is { Drives: true, Vehicle: { } driven } ? driven.GetComponent<VehicleHealth>()?.Share : null;
 		float unit = Unit;
 		if ( health < 1 && HudPictures.Get( "textures/ui_hud_blood_gradient" ) is { } blood )
 		{
@@ -124,10 +147,24 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 		if ( shown >= 1 || shown <= 0 && vehicle is null ) return;
 		bool blink = shown <= (vehicle is null ? 0.6f : 0.3f);
 		float alpha = blink ? 0.5f + 0.5f * MathF.Cos( RealTime.Now * MathF.Tau * 2 ) : 1;
-		var bar = new Rect( AtMiddle( MeterAt ), MeterSize * unit );
+		// Its length by his armour (health_change): without any bought half as long, from health_anchor's x; with the first the whole meter; with
+		// the second the meter holds the first half of his health and the armour meter around it the rest. A vehicle's is always the whole
+		int armor = vehicle is null ? (int)(PeopleTables.Now?.ArmorLevel ?? 0) : 1;
+		float fill = shown, armorFill = 0;
+		if ( armor >= 2 )
+		{
+			float above = shown * 2 - 1;
+			fill = above >= 0 ? 1 : shown * 2;
+			armorFill = MathF.Max( above, 0 );
+		}
+		var at = armor < 1 ? new Vector2( ShortMeterX, MeterAt.y ) : MeterAt;
+		var bar = new Rect( AtMiddle( at ), new Vector2( armor < 1 ? MeterSize.x / 2 : MeterSize.x, MeterSize.y ) * unit );
 		Fill( ref painter, bar, Color.Black.WithAlpha( 0.33f * alpha ) );
-		var filled = bar with { Width = bar.Width * shown.Clamp( 0, 1 ) };
-		if ( vehicle is not null ) Fill( ref painter, filled, new Color( 1, 0.74f, 0.26f, alpha ) );
+		if ( armorFill > 0 ) DrawArmor( ref painter, bar.Position, armorFill, alpha, unit );
+		var filled = bar with { Width = bar.Width * fill.Clamp( 0, 1 ) };
+		// A vehicle on fire's is dark red
+		bool burns = vehicle is not null && player.GetComponent<VehicleDriver>() is { Vehicle: { } burning } && burning.GetComponent<VehicleHealth>() is { Burns: true };
+		if ( vehicle is not null ) Fill( ref painter, filled, burns ? new Color( 0.5f, 0, 0, alpha ) : new Color( 1, 0.74f, 0.26f, alpha ) );
 		else if ( HudPictures.Get( "pictures/ui_hud_stamp_border" ) is { } stamp )
 			using ( painter.Scope() )
 			{
