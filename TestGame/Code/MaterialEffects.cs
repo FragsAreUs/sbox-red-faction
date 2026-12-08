@@ -60,6 +60,8 @@ public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 	readonly Dictionary<GameObject, Held> _held = new();
 	readonly List<GameObject> _roots = new();
 	readonly Dictionary<string, Texture> _textures = new( StringComparer.OrdinalIgnoreCase );
+	/// <summary>When a texture not found is looked for again: the mount may list it later than the effect first wants it.</summary>
+	Dictionary<string, float> _missing;
 	Material _material;
 
 	public MaterialEffects( Scene scene ) : base( scene )
@@ -180,10 +182,16 @@ public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 	Texture TextureOf( Layer layer, string slot )
 	{
 		if ( !layer.Textures.TryGetValue( slot, out var name ) ) return null;
-		if ( _textures.TryGetValue( name, out var known ) ) return known;
+		if ( _textures.TryGetValue( name, out var known ) && known is not null ) return known;
+		_missing ??= new( StringComparer.OrdinalIgnoreCase );
+		if ( _missing.TryGetValue( name, out float again ) && Time.Now < again ) return null;
 		var path = $"mount://{Edition.Ident}/textures/{name}.vtex";
-		var texture = _mount?.Result?.GetByPath( path ) is null ? null : Texture.Load( path, false );
-		return _textures[name] = texture is { IsValid: true } ? texture : null;
+		// The mount as it is now: one read again (a remount) lists what the one first asked for may not
+		var mount = Sandbox.Mounting.Directory.Mount( Edition.Ident );
+		var texture = !mount.IsCompleted || mount.Result?.GetByPath( path ) is null ? null : Texture.Load( path, false );
+		if ( texture is { IsValid: true } ) return _textures[name] = texture;
+		_missing[name] = Time.Now + 1;
+		return null;
 	}
 
 	/// <summary>The kind rfg_matfx draws for a shader; -1 for one it doesn't.</summary>
@@ -216,7 +224,8 @@ public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 			{
 				var bones = copy.AddComponent<SkinnedModelRenderer>();
 				bones.Model = skinned.Model;
-				bones.BoneMergeTarget = skinned;
+				bones.UseAnimGraph = false;
+				copy.AddComponent<MatfxBones>().From = skinned;
 				over = bones;
 			}
 			else
@@ -350,5 +359,23 @@ public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 		if ( player is null ) return;
 		var at = player.WorldPosition + Vector3.Up * M;
 		Apply( player.GameObject, name, seconds > 0 ? (int)(seconds * 1000) : -1, true, at );
+	}
+}
+
+/// <summary>
+/// A material effect's copy takes every bone of the model it is drawn over, as that model has them when drawn: the vehicles' parts and their debris put
+/// theirs by hand (VehicleBones, VehicleDebris), hiding what is off at no size, which a bone merge doesn't follow.
+/// </summary>
+public sealed class MatfxBones : Component
+{
+	public SkinnedModelRenderer From { get; set; }
+	SkinnedModelRenderer _look;
+
+	protected override void OnPreRender()
+	{
+		_look ??= GetComponent<SkinnedModelRenderer>();
+		if ( !From.IsValid() || From.SceneModel is not { } from || !from.IsValid() || !_look.IsValid() || _look.SceneModel is not { } to || !to.IsValid() ) return;
+		int count = From.Model?.BoneCount ?? 0;
+		for ( int b = 0; b < count; b++ ) to.SetBoneWorldTransform( b, from.GetBoneWorldTransform( b ) );
 	}
 }

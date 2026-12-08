@@ -32,6 +32,12 @@ struct PixelInput
 [shader( "vertex" )] PixelInput MainVs( VertexInput v )
 {
 	PixelInput o = ProcessVertex( v );
+	// Ours: drawn a little nearer the eye than the model, instead of at its very depth. A copy posed bone by bone (MatfxBones) lands within a
+	// rounding error of it, which an equal depth fails on all but what writes none (glass)
+	float3 toEye = g_vCameraPositionWs.xyz - (o.vPositionWithOffsetWs.xyz + g_vHighPrecisionLightingOffsetWs.xyz);
+	float away = length( toEye );
+	o.vPositionWithOffsetWs.xyz += toEye / max( away, 0.001 ) * min( 0.05 + 0.001 * away, 2 );
+	o.vPositionPs = Position3WsToPs( o.vPositionWithOffsetWs.xyz );
 	return FinalizeVertex( o );
 }
 
