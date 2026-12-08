@@ -259,7 +259,11 @@ public sealed class VehicleSounds : Component
 		foreach ( var layer in new[] { _ground, _treads, _brake, _lightBrake } ) layer.Update( GameObject, false, fade, delta );
 	}
 
-	/// <summary>It comes down on its wheels: heard as the strain on it is over its most.</summary>
+	/// <summary>
+	/// It comes down on its wheels: heard as the strain on it is over its most, and the camera of the player in it shakes as hard as it sounds
+	/// (vehicle_camera_shake_play_land and _land_soft, RM 0xB66C80 and 0xB66CC0, called by automobile_handle_chassis_sounds with the sound's volume,
+	/// only while the local player is in it: human_in_vehicle).
+	/// </summary>
 	void Land( VehicleDynamics dynamics, float time )
 	{
 		if ( time <= 0 ) return;
@@ -275,16 +279,24 @@ public sealed class VehicleSounds : Component
 		bool soft = last < high || up;
 		float volume = soft ? (last / high).Clamp( 0.2f, 1 ) : (last / T( "vehicle_chassis_maximum_impact_high", 200 )).Clamp( 0.6f, 1 );
 		_ = GuerrillaSounds.Play( _vehicle.Data.Values.Text( soft ? "foley/chassis_land_low" : "foley/chassis_land_high" ), WorldPosition, GameObject, volume: volume );
+		if ( PlayerIn ) CameraShakes.Start( Scene, soft ? "vehicle_jump_land_soft" : "vehicle_jump_land", volume );
 		_landAgain = 0.15f;
 	}
 
-	/// <summary>It ran into something.</summary>
+	/// <summary>Whether the player is in it.</summary>
+	bool PlayerIn => _vehicle.Driver.IsValid() && _vehicle.Driver.Drives;
+
+	/// <summary>
+	/// It ran into something, or broke what it ran into (<see cref="GuerrillaVehicle.Touched"/>). Ours: the camera of the player in it shakes as for a landing,
+	/// harder the faster it hit; Guerrilla shakes it for none of its collisions, only as it lands, goes fast, brakes, shifts or burns.
+	/// </summary>
 	void Touch( Vector3 place, float into, float along )
 	{
 		var v = _vehicle.Data.Values;
 		if ( into >= 2.5f && _knockAgain <= 0 )
 		{
 			_ = GuerrillaSounds.Play( v.Text( into >= 10 ? "foley/high_impact" : "foley/low_impact" ), place );
+			if ( PlayerIn ) CameraShakes.Start( Scene, into >= 10 ? "vehicle_jump_land" : "vehicle_jump_land_soft", (into / 10).Clamp( 0.3f, 1 ) );
 			_knockAgain = 0.25f;
 		}
 		if ( along >= 2 && _scrapeAgain <= 0 )
