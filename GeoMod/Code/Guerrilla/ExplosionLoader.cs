@@ -4,7 +4,8 @@ namespace GeoMod.Guerrilla;
 
 /// <summary>
 /// Guerrilla's explosions for game code: mount://rfg/explosions.txt, from explosions.xtbl. A line each, its parts with tabs between: the name, then a value
-/// for each of Values (empty where there is none), then its flags, its effects, its effects by the material at it as material=effect, all with commas between.
+/// for each of Values (empty where there is none), then its flags, its effects, its effects by the material at it as material=effect, all with commas between,
+/// then its player_veh_mult.
 /// </summary>
 public class ExplosionLoader : ResourceLoader<GuerrillaMount>
 {
@@ -25,6 +26,7 @@ public class ExplosionLoader : ResourceLoader<GuerrillaMount>
 			parts.Add( string.Join( ',', Table.Elements( Table.First( row, "Effects" ), "Element" ) ) );
 			var materials = Table.Elements( Table.First( row, "Material_Effects" ), "Entry" );
 			parts.Add( string.Join( ',', materials.Select( x => Table.First( x, "Material" ) + "=" + Table.First( x, "Effect" ) ) ) );
+			parts.Add( Table.First( row, "player_veh_mult" ) );
 			lines.Add( string.Join( '\t', parts ).ToLowerInvariant() );
 		}
 		return string.Join( '\n', lines );

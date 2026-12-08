@@ -15,7 +15,7 @@ public sealed record Vehicle( string Name, string Mesh, List<(string Path, strin
 public static class VehicleTable
 {
 	/// <summary>What the game doesn't need of them here.</summary>
-	static readonly string[] s_left = { "_Editor", "LODs", "Effects", "Anim_Offsets", "VT_Curve", "Description" };
+	static readonly string[] s_left = { "_Editor", "LODs", "Anim_Offsets", "VT_Curve", "Description" };
 
 	/// <summary>The defaults' names for what axles have under others.</summary>
 	static readonly Dictionary<string, string> s_axleNames = new()

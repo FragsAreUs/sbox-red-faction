@@ -212,12 +212,13 @@ public sealed class EffectSystem : GameObjectSystem<EffectSystem>
 	/// <summary>Runs one that just happens.</summary>
 	/// <param name="volume">How loud, times what it says.</param>
 	/// <param name="goes">Whether it goes on until it is stopped.</param>
+	/// <param name="lasts">How long it may go on at most, in seconds.</param>
 	/// <param name="place">Where, turned as the effect is: its up the effect's up (Guerrilla's y; see <see cref="Upward"/>), its forward the effect's z.</param>
-	public GuerrillaEffect Run( string name, Transform place, float volume = 1, bool goes = false )
+	public GuerrillaEffect Run( string name, Transform place, float volume = 1, bool goes = false, float lasts = Once )
 	{
 		if ( _lists is null || !_lists.Kinds.TryGetValue( name.ToLowerInvariant(), out var kind ) ) return null;
 		var effect = new GuerrillaEffect( kind, place, goes, volume, seen: true );
-		_once.Add( (effect, Time.Now + Once) );
+		_once.Add( (effect, Time.Now + lasts) );
 		return effect;
 	}
 

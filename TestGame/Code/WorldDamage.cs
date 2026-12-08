@@ -66,7 +66,7 @@ public static class WorldDamage
 			body.Velocity += way * speed * M;
 			body.AngularVelocity += Vector3.Cross( Vector3.Up, way ) * 2.5f * falls;
 		}
-		foreach ( var vehicle in scene.GetAllComponents<GuerrillaVehicle>().ToList() ) Blast( vehicle, at, kind );
+		foreach ( var vehicle in scene.GetAllComponents<GuerrillaVehicle>().ToList() ) Blast( vehicle, at, kind, owner );
 		if ( kind.Flags.Contains( "ignore projectiles" ) ) return;
 		foreach ( var other in scene.GetAllComponents<WeaponProjectile>().ToList() )
 			if ( other.Weapon.ProjectileFlag( "detonate on explosion impact" ) && other.WorldPosition.Distance( at ) < kind.Crumble * M ) other.End( null );
@@ -76,28 +76,30 @@ public static class WorldDamage
 	/// An explosion's push on a vehicle (explosion_get_damage_and_impulse, Re-Mars-tered 0x6E76E0, and vehicle_process_explosion_hit 0xBC2AD0). Within its
 	/// radius of the nearest side of the vehicle's box, it pushes it away by its impulse, falling to nothing at its crumble radius (fl_parameter on
 	/// m_secondary_radius), and what points up points 0.7071 nearer straight up (0x3F3504F3, a vehicle's); it turns it as hard about the level line across
-	/// that. The player's driving would times it by player_vehicle_impulse_mult, which is 1 in every explosion. Its damage, from vehicle_damage_max at its
-	/// middle to vehicle_damage_min at its crumble radius, waits for the vehicles' health.
+	/// that. The player's driving would times it by player_vehicle_impulse_mult, which is 1 in every explosion. Its damage is the vehicle's
+	/// (<see cref="VehicleHealth.Blasted"/>), to its crumble radius.
 	/// </summary>
-	static void Blast( GuerrillaVehicle vehicle, Vector3 at, Explosions.Kind kind )
+	static void Blast( GuerrillaVehicle vehicle, Vector3 at, Explosions.Kind kind, GameObject owner )
 	{
 		if ( vehicle.Waiting || vehicle.NearestOnBox( at ) is not { } near ) return;
 		float away = near.Distance( at ) / M;
-		if ( away >= kind.Radius ) return;
+		var health = vehicle.GetComponent<VehicleHealth>();
+		health?.Blasted( kind, away, owner );
+		if ( away >= kind.Radius || health is { JustBlewUp: true } ) return;
 		float falls = (1 - away / kind.Crumble).Clamp( 0, 1 ), push = kind.Impulse * falls;
 		if ( push <= 0 ) return;
 		var way = (away > 0.001f ? near - at : vehicle.Middle - at).Normal;
 		if ( way.z > 0 ) way.z += (1 - way.z) * 0.70710677f;
 		// Ours: the order of the cross isn't read out; this one rolls it away from the blast
 		var turn = Vector3.Cross( Vector3.Up, way ).Normal;
-		if ( PlayerWeapons.Tells ) Log.Info( $"{kind.Name} on {vehicle.Data.Name} {away:0.0} m off: {push:0} kg m/s, damage {MathX.Lerp( kind.VehicleMost, kind.VehicleLeast, 1 - falls ):0} (no health yet)" );
+		if ( PlayerWeapons.Tells ) Log.Info( $"{kind.Name} on {vehicle.Data.Name} {away:0.0} m off: {push:0} kg m/s" );
 		vehicle.Blast( way * push, turn * push );
 	}
 
 	/// <summary>A shot hit something. What flies does its damage by its explosion.</summary>
 	public static void Shot( WorldStreamer world, WeaponHit hit )
 	{
-		if ( BodyDamage.Shot( hit ) || PropDamage.Shot( world, hit ) || LooseWeapons.Shot( world.Scene, hit ) ) return;
+		if ( VehicleHealth.Shot( hit ) || BodyDamage.Shot( hit ) || PropDamage.Shot( world, hit ) || LooseWeapons.Shot( world.Scene, hit ) ) return;
 		if ( hit.Weapon.HasProjectile || hit.Weapon.IsThrown || world.PieceOf( hit.Shape ) is not { } held ) return;
 		var (building, structure) = (held.Building, held.Building.Structure);
 		// What is loose is pushed as a prop is (object_mover::process_bullet_hit, PropDamage.Shot)

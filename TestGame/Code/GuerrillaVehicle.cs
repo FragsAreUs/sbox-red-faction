@@ -141,6 +141,7 @@ public sealed class GuerrillaVehicle : Component, Component.ICollisionListener
 		foreach ( var part in shape.Parts )
 			if ( part.Type == "Turret" && !Turrets.Any( x => x.Has( part ) ) ) Bones.Hide( part.Bone );
 		AddComponent<VehicleSounds>();
+		AddComponent<VehicleHealth>();
 		return true;
 	}
 

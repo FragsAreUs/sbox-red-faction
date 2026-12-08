@@ -96,7 +96,7 @@ public sealed class VehicleDriver : Component
 		GuerrillaVehicle nearest = null;
 		float least = Near;
 		foreach ( var vehicle in Scene.GetAllComponents<GuerrillaVehicle>() )
-			if ( vehicle.Dynamics is { CanDrive: true } && !vehicle.Driver.IsValid() && vehicle.Distance( WorldPosition ) is var away && away < least ) (nearest, least) = (vehicle, away);
+			if ( vehicle.Dynamics is { CanDrive: true } && !vehicle.Driver.IsValid() && vehicle.GetComponent<VehicleHealth>() is not { Wrecked: true } && vehicle.Distance( WorldPosition ) is var away && away < least ) (nearest, least) = (vehicle, away);
 		return nearest;
 	}
 
@@ -405,6 +405,12 @@ public sealed class VehicleDriver : Component
 		_doing = Steps.Out;
 		_switched = true;
 		Next();
+	}
+
+	/// <summary>He is thrown out where he sits: his vehicle blew up (vehicle_kill_passengers, RM 0xBB3710).</summary>
+	public void Thrown()
+	{
+		if ( _doing != Steps.None ) Leave();
 	}
 
 	/// <summary>He is on his feet again.</summary>

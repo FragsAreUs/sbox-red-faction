@@ -172,7 +172,7 @@ public sealed class ParkedVehicles : GameObjectSystem<ParkedVehicles>
 				if ( groups.GetValueOrDefault( node.Thing.Text( "spawn_set" ) ?? "" ) is not { Count: > 0 } kinds ) continue;
 				foreach ( var vehicle in Scene.GetAllComponents<GuerrillaVehicle>() )
 				{
-					if ( _held.Contains( vehicle ) || vehicle.Driver.IsValid() || vehicle.Data is null || vehicle.WorldPosition.Distance( spot ) >= Holds * M ) continue;
+					if ( _held.Contains( vehicle ) || vehicle.Driver.IsValid() || vehicle.Data is null || vehicle.GetComponent<VehicleHealth>() is { Wrecked: true } || vehicle.WorldPosition.Distance( spot ) >= Holds * M ) continue;
 					bool ours = false;
 					foreach ( var kind in kinds )
 						if ( string.Equals( kind, vehicle.Data.Name, StringComparison.OrdinalIgnoreCase ) ) ours = true;
