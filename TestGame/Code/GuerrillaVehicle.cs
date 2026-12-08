@@ -176,10 +176,19 @@ public sealed class GuerrillaVehicle : Component, Component.ICollisionListener
 	/// <summary>A place on it in the world.</summary>
 	public Transform At( VehicleShape.Tag tag ) => WorldTransform.ToWorld( Bones.Place( tag ) );
 
-	/// <summary>How far away its nearest side is, in metres.</summary>
+	/// <summary>How far a vehicle's box may be for <see cref="Distance"/> to find its nearest side, in metres.</summary>
+	const float FarOff = 10;
+
+	/// <summary>
+	/// How far away its nearest side is, in metres; past <see cref="FarOff"/> from its body's box, how far the box is. Ours: the nearest point of its
+	/// shape is slow to find, and the use prompts asked it of every vehicle about several times a frame (3 ms a frame with the safehouses' cars).
+	/// </summary>
 	public float Distance( Vector3 from )
 	{
 		if ( !_collider.IsValid() ) return float.MaxValue;
+		if ( _body.IsValid() && _body.PhysicsBody is { } physics && physics.IsValid() && physics.GetBounds() is var box
+			&& MathF.Min( box.ClosestPoint( from ).Distance( from ), box.ClosestPoint( from + Vector3.Up * M ).Distance( from + Vector3.Up * M ) ) is var boxed && boxed > FarOff * M )
+			return boxed / M;
 		return MathF.Min( _collider.FindClosestPoint( from ).Distance( from ), _collider.FindClosestPoint( from + Vector3.Up * M ).Distance( from + Vector3.Up * M ) ) / M;
 	}
 

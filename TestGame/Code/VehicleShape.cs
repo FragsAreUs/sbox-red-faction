@@ -42,9 +42,27 @@ public sealed class VehicleShape
 	public List<Track> Tracks { get; } = new();
 	public List<Tag> Tags { get; } = new();
 
-	public Part OnBone( int bone ) => Parts.Find( x => x.Bone == bone );
-	public Part Named( string name ) => Parts.Find( x => x.Name == name );
-	public Tag Find( string tag ) => Tags.Find( x => x.Name == tag );
+	// Loops, not Find with a lambda: posing vehicles asks these for each bone each frame, and each lambda that took its argument made a closure
+	public Part OnBone( int bone )
+	{
+		foreach ( var part in Parts )
+			if ( part.Bone == bone ) return part;
+		return null;
+	}
+
+	public Part Named( string name )
+	{
+		foreach ( var part in Parts )
+			if ( part.Name == name ) return part;
+		return null;
+	}
+
+	public Tag Find( string tag )
+	{
+		foreach ( var each in Tags )
+			if ( each.Name == tag ) return each;
+		return null;
+	}
 
 	/// <summary>A place or direction in Guerrilla's axes and metres.</summary>
 	public static Vec3 ToGame( Vector3 v ) => new Vec3( -v.y, v.z, v.x ) / M;
