@@ -971,9 +971,14 @@ public sealed partial class WorldStreamer : Component
 
 	/// <summary>How near a building is for what its parts are drawn with to be read ahead, in metres.</summary>
 	const float PrepareWithin = 15;
-	/// <summary>So many loose parts stay; over that the oldest that lie still go, but none so near, in metres.</summary>
-	[ConVar( "rfg_debris", ConVarFlags.Saved, Min = 100, Max = 20000 )]
-	public static int MostLoose { get; set; } = 5000;
+	/// <summary>
+	/// So many loose parts that aren't large stay; over that the oldest of them that lie still go, but none so near, in metres. A large one
+	/// (<see cref="WorldBuilding.Chunk.Large"/>) always stays: Guerrilla keeps those as debris and fades only small ones past its debris budget
+	/// (rfg_dyn_shardify_setup RM 0x7380C0). Ours, the number: what lies still costs little, what moves costs, so many are kept (5,476 lying
+	/// still took 1.1 ms a frame of ours and 0.25 ms of physics).
+	/// </summary>
+	[ConVar( "rfg_debris", ConVarFlags.Saved, Min = 100, Max = 100000 )]
+	public static int MostLoose { get; set; } = 20000;
 	const float KeptWithin = 15;
 	/// <summary>So many of them go in a second.</summary>
 	const int MostGoing = 30;
@@ -1006,7 +1011,7 @@ public sealed partial class WorldStreamer : Component
 				float off = chunk.Middle.Distance( at );
 				if ( off > hold || waits ) chunk.Hold( true );
 				else if ( off < free || Joined( chunk ) ) chunk.Hold( false );
-				loose++;
+				if ( !chunk.Large ) loose++;
 			}
 			float away = building.Prepared ? float.MaxValue : building.Box.ClosestPoint( at ).Distance( at );
 			if ( away < nearest ) (next, nearest) = (building, away);
@@ -1034,7 +1039,7 @@ public sealed partial class WorldStreamer : Component
 					if ( chunk.Body.IsValid() && chunk.Body.GetBounds() is var its && its.Overlaps( box ) && !Joined( chunk ) ) yield return (its, chunk.Mass);
 	}
 
-	/// <summary>Has the oldest loose parts go.</summary>
+	/// <summary>Has the oldest loose parts that aren't large go.</summary>
 	void Tidy( int count )
 	{
 		_tidyAt = Time.Now + 1;
@@ -1042,7 +1047,7 @@ public sealed partial class WorldStreamer : Component
 		var still = new List<(WorldBuilding Building, WorldBuilding.Chunk Chunk)>();
 		foreach ( var building in Buildings )
 			foreach ( var chunk in building.Chunks )
-				if ( chunk.Going <= 0 && (chunk.Held || chunk.Body.Sleeping) && chunk.Middle.Distance( eye ) > KeptWithin * 39.37f && !Joined( chunk ) && !Waits( building ) ) still.Add( (building, chunk) );
+				if ( chunk.Going <= 0 && !chunk.Large && (chunk.Held || chunk.Body.Sleeping) && chunk.Middle.Distance( eye ) > KeptWithin * 39.37f && !Joined( chunk ) && !Waits( building ) ) still.Add( (building, chunk) );
 		foreach ( var (building, chunk) in still.OrderByDescending( x => x.Chunk.Age ).Take( Math.Min( count, MostGoing ) ) ) building.LetGo( chunk );
 	}
 
