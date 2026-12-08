@@ -378,7 +378,7 @@ static partial class Kinds
 
 		// M5: effects, as the mount lists them, and their g-files
 		var effectsBad = new List<string>();
-		int effectCount = 0, emitters = 0, lightCount = 0, coronas = 0, filters = 0, meshes = 0, gChecked = 0;
+		int effectCount = 0, emitters = 0, lightCount = 0, coronas = 0, filters = 0, meshes = 0, gChecked = 0, meshesRead = 0, meshTriangles = 0;
 		var versions = new SortedDictionary<int, int>();
 		var types = new SortedDictionary<string, int>();
 		var bitmapsUsed = new HashSet<string>();
@@ -400,13 +400,22 @@ static partial class Kinds
 					var g = game.Get( Base( file ) + ".gefct_pc" );
 					if ( g is null ) effectsBad.Add( $"{file}: meshes but no g-file" );
 					else if ( effect.GSize > g.Length ) effectsBad.Add( $"{file}: meshes need {effect.GSize} bytes, the g-file has {g.Length}" );
-					else gChecked++;
+					else
+					{
+						gChecked++;
+						// Their vertices, triangles, keys and materials, as the game draws them
+						foreach ( var mesh in EffectMeshes.Read( Get( file ), g ) )
+						{
+							meshesRead++;
+							meshTriangles += mesh.Triangles.Length / 3;
+						}
+					}
 				}
 				if ( example.Length == 0 && effect.Emitters.Count > 1 && effect.Lights.Count > 0 ) example = text;
 			}
 			catch ( Exception e ) { effectsBad.Add( $"{file}: {e.Message}" ); }
 		}
-		Console.WriteLine( $"effects: {effectCount} read (versions {string.Join( ", ", versions.Select( x => $"{x.Key}: {x.Value}" ) )}), {emitters} emitters ({string.Join( ", ", types.Select( x => $"{x.Key} {x.Value}" ) )}), {lightCount} lights, {coronas} coronas, {filters} filters, {meshes} meshes ({gChecked} effects' g-files fit; {game.Named( ".gefct_pc" ).Count()} g-files), {bitmapsUsed.Count} textures; not: {effectsBad.Count} ({string.Join( "; ", effectsBad.Take( 4 ) )})" );
+		Console.WriteLine( $"effects: {effectCount} read (versions {string.Join( ", ", versions.Select( x => $"{x.Key}: {x.Value}" ) )}), {emitters} emitters ({string.Join( ", ", types.Select( x => $"{x.Key} {x.Value}" ) )}), {lightCount} lights, {coronas} coronas, {filters} filters, {meshes} meshes ({gChecked} effects' g-files fit; {game.Named( ".gefct_pc" ).Count()} g-files; {meshesRead} meshes read, {meshTriangles} triangles), {bitmapsUsed.Count} textures; not: {effectsBad.Count} ({string.Join( "; ", effectsBad.Take( 4 ) )})" );
 		Console.WriteLine( string.Join( "\n", example.Split( '\n' ).Take( 6 ) ) );
 
 		// M5: material files

@@ -55,6 +55,8 @@ public sealed partial class EffectDrawer
 		var thirdAcross = Target( "rfg glow 2 across", 16 );
 		_late.SetRenderTarget( particles );
 		_late.Clear( Color.Transparent, true, false, false );
+		// The effects' meshes first, the particles over them
+		DrawMeshes();
 		for ( int n = 0; n < _batches.Count; n++ )
 		{
 			var (_, start, count) = _batches[n];

@@ -16,7 +16,8 @@ public sealed class EffectLook
 	/// <summary>An emitter's texture and how many tiles across and down it is.</summary>
 	public sealed record Sprite( Texture Texture, int Across, int Down );
 
-	sealed record Parts( byte[] Bytes, string[] Lines, EffectSummary Summary, IReadOnlyList<LightSettings> Lights, IReadOnlyList<CoronaSettings> Coronas );
+	sealed record Parts( byte[] Bytes, string[] Lines, EffectSummary Summary, IReadOnlyList<LightSettings> Lights, IReadOnlyList<CoronaSettings> Coronas,
+		List<GeoMod.Guerrilla.EffectMesh> Meshes );
 
 	/// <summary>
 	/// How far off it is seen, in metres, from vfx.xtbl's LOD: it fades from Fading_start to Fading_end (0 without), whether it comes back
@@ -40,6 +41,30 @@ public sealed class EffectLook
 	/// <summary>Its coronas (60 of Guerrilla's 434 visuals have some, 188 in all), and each one's texture, null where it can't be read.</summary>
 	public IReadOnlyList<CoronaSettings> Coronas { get; private init; } = [];
 	public Sprite[] CoronaSprites { get; private init; } = [];
+
+	/// <summary>
+	/// One of its meshes and its textures, and which of Guerrilla's effect shaders it is drawn as (rfg_effect_mesh.shader): 0 rfg-vfx-mask-scroll-a,
+	/// 1 rfg-vfx-mask-scroll-b, 2 rfg-vfx-light-cone, 3 rfg-vfx-glow2.
+	/// </summary>
+	/// <param name="Map">Its Diffuse_Map, <paramref name="Map2"/> its Diffuse_Map2; null where it has none or it can't be read.</param>
+	public sealed record MeshLook( GeoMod.Guerrilla.EffectMesh Mesh, int Kind, Texture Map, Texture Map2 );
+
+	/// <summary>
+	/// Its meshes that are drawn: those whose shader is one of the four above, 19 of Guerrilla's 290 effect meshes (the EDF force fields' and riot
+	/// shields' sheets, the power core's, the lamps' and headlights' light cones, the comm towers' light rings, the markers' arrows and rings,
+	/// the grinder's trail, the thermobaric rocket's flash). Not yet: the shields' (rfg-vfx-shield 4), the markers' stripes (rfg-vfx-anim-fade 5),
+	/// the grinder's glows (rfg-vfx-glow 2), the sniper's scope (1), and the 259 lit as models (debris that flies apart, kiosk screens, jellyfish).
+	/// </summary>
+	public IReadOnlyList<MeshLook> Meshes { get; private init; } = [];
+
+	/// <summary>The shaders of Guerrilla's effect meshes that are drawn, by their names' hashes, as <see cref="MeshLook.Kind"/>.</summary>
+	static readonly Dictionary<uint, int> s_meshKinds = new()
+	{
+		[GeoMod.Formats.Bytes.Hash( "rfg-vfx-mask-scroll-a" )] = 0,
+		[GeoMod.Formats.Bytes.Hash( "rfg-vfx-mask-scroll-b" )] = 1,
+		[GeoMod.Formats.Bytes.Hash( "rfg-vfx-light-cone" )] = 2,
+		[GeoMod.Formats.Bytes.Hash( "rfg-vfx-glow2" )] = 3,
+	};
 
 	/// <summary>Whether an emitter isn't drawn.</summary>
 	public bool IsHidden( int emitter ) => Hidden is { } hidden && emitter < hidden.Length && hidden[emitter];
@@ -116,13 +141,27 @@ public sealed class EffectLook
 		var name = (await (s_files ??= Files())).TryGetValue( visual, out var file ) ? file : visual;
 		var path = $"mount://{Edition.Ident}/effects/{name}";
 		if ( mount?.GetByPath( path + ".effect" ) is not { } effect || mount.GetByPath( path + ".tiles" ) is not { } tiles ) return null;
+		// Its meshes are read from its files as they are: the effect the mount turns it into has none
+		var meshFile = mount.GetByPath( $"mount://{Edition.Ident}/data/{name}.cefct_pc" );
+		var meshParts = mount.GetByPath( $"mount://{Edition.Ident}/data/{name}.gefct_pc" );
 		var parts = await GameTask.RunInThreadAsync( async () =>
 		{
 			if ( await effect.GetOrCreate() is not byte[] bytes || await tiles.GetOrCreate() is not string lines ) return null;
+			var meshes = new List<GeoMod.Guerrilla.EffectMesh>();
+			try
+			{
+				if ( meshFile is not null && meshParts is not null && await meshFile.GetOrCreate() is byte[] c && GeoMod.Guerrilla.EffectMeshes.Count( c ) > 0
+					&& await meshParts.GetOrCreate() is byte[] g )
+					meshes = GeoMod.Guerrilla.EffectMeshes.Read( c, g );
+			}
+			catch ( InvalidDataException e )
+			{
+				Log.Warning( $"effect {name}'s meshes: {e.Message}" );
+			}
 			try
 			{
 				return new Parts( bytes, lines.Split( '\n', StringSplitOptions.RemoveEmptyEntries ), EffectSummary.Read( bytes ), LightSettings.ReadAll( bytes ),
-					CoronaSettings.ReadAll( bytes ) );
+					CoronaSettings.ReadAll( bytes ), meshes );
 			}
 			catch ( Exception e ) when ( e is InvalidDataException or NotSupportedException or IndexOutOfRangeException or ArgumentException )
 			{
@@ -143,12 +182,21 @@ public sealed class EffectLook
 		var coronaSprites = new Sprite[parts.Coronas.Count];
 		for ( int n = 0; n < coronaSprites.Length && n < parts.Summary.Coronas.Count; n++ )
 			coronaSprites[n] = SpriteOf( mount, parts.Lines, parts.Summary.Coronas[n].Material );
+		var meshes = new List<MeshLook>();
+		foreach ( var mesh in parts.Meshes )
+		{
+			if ( !s_meshKinds.TryGetValue( mesh.Shader, out int kind ) ) continue;
+			var map = mesh.Texture( "Diffuse_Map" ) is { } first ? Load( mount, first.ToLowerInvariant() ) : null;
+			var map2 = mesh.Texture( "Diffuse_Map2" ) is { } second ? Load( mount, second.ToLowerInvariant() ) : null;
+			meshes.Add( new MeshLook( mesh, kind, map, map2 ) );
+		}
 		return new EffectLook( name, parts.Bytes, sprites, hidden )
 		{
 			Seen = s_reaches.GetValueOrDefault( visual ),
 			Lights = parts.Lights,
 			Coronas = parts.Coronas,
 			CoronaSprites = coronaSprites,
+			Meshes = meshes,
 		};
 	}
 

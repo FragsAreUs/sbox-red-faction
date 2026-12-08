@@ -2,7 +2,7 @@ using System.Threading.Tasks;
 
 namespace RfgMountTest;
 
-/// <summary>One of Guerrilla's effects that runs: heard, and seen where it is started to be (its particles; not yet its meshes, lights or coronas).</summary>
+/// <summary>One of Guerrilla's effects that runs: heard, and seen where it is started to be (its particles, lights, coronas and meshes: EffectDrawer).</summary>
 public sealed class GuerrillaEffect
 {
 	const float M = 39.37f;

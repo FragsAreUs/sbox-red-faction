@@ -221,8 +221,10 @@ public sealed partial class EffectDrawer : GameObjectSystem<EffectDrawer>
 			Add( visual );
 			_lights.Light( visual );
 			AddCoronas( visual );
+			AddMeshes( visual );
 		}
 		_lights.End();
+		PlaceMeshes();
 		_opacity = 1;
 		_tint = Vector3.One;
 		Draw();
@@ -458,7 +460,8 @@ public sealed partial class EffectDrawer : GameObjectSystem<EffectDrawer>
 		if ( _pieces.Count == 0 )
 		{
 			if ( _drawn.IsValid() ) _drawn.RenderingEnabled = false;
-			DrawLate( false );
+			// The meshes alone, if there are any
+			DrawLate( _meshBatches.Count > 0 && AfterToneMapping );
 			return;
 		}
 		// Back to front, those of one texture one after the other together
@@ -522,6 +525,7 @@ public sealed partial class EffectDrawer : GameObjectSystem<EffectDrawer>
 		RemoveLate();
 		_buffer?.Dispose();
 		RemoveCoronas();
+		RemoveMeshes();
 		_running.Clear();
 		_lights.Clear();
 		base.Dispose();
