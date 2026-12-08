@@ -290,7 +290,7 @@ public sealed partial class WorldBuilding
 		foreach ( var (n, model) in _groupModels )
 			if ( !_groups.ContainsKey( n ) ) models.Add( model );
 		foreach ( var (n, model) in _pieceModels )
-			if ( !_pieces.ContainsKey( n ) && Structure.PartOf( n ) != Structure.Gone ) models.Add( model );
+			if ( !_pieces.ContainsKey( n ) && !_heapOf.ContainsKey( n ) && Structure.PartOf( n ) != Structure.Gone ) models.Add( model );
 		foreach ( var model in models )
 		{
 			if ( _removed || !Prepared ) return;
@@ -442,7 +442,7 @@ public sealed partial class WorldBuilding
 	{
 		var (first, count) = File.Groups[group];
 		for ( int n = first; n < first + count; n++ )
-			if ( !_pieces.ContainsKey( n ) && Structure.PartOf( n ) != Structure.Gone && Draw( _pieceModels.GetValueOrDefault( n ), Place.ToWorld( new Transform( File.Pieces[n].Centre ) ) ) is { } drawn ) _pieces[n] = drawn;
+			if ( !_pieces.ContainsKey( n ) && !_heapOf.ContainsKey( n ) && Structure.PartOf( n ) != Structure.Gone && Draw( _pieceModels.GetValueOrDefault( n ), Place.ToWorld( new Transform( File.Pieces[n].Centre ) ) ) is { } drawn ) _pieces[n] = drawn;
 	}
 
 	/// <summary>Sets loose what no longer leads to the ground.</summary>

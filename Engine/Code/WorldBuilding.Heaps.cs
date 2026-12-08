@@ -16,12 +16,16 @@ namespace RedFaction;
 /// Heaps that have lain still a while are drawn together a block of them at a time (ours): a heap costs a draw for each of its
 /// materials, and a building's rubble lay in tens of heaps of much the same materials. Their own models are kept, not drawn: once
 /// one of them changes, the block is gone and they are drawn again at once. A model's mesh can't be changed once it is made.
+/// Ours: once a heap's model draws its pieces, their own objects are let go of (<see cref="LetGoOfPieces"/>): each kept switched off cost the
+/// renderer every frame (about 50 ns; 10,000 in a town's rubble) and didn't keep its mesh either (s&amp;box frees a model nothing draws
+/// after 10 s, hidden or not). Whether such a piece is still where it was is worked out from its part (<see cref="WhereNow"/>), and one
+/// drawn alone again is made anew there (<see cref="Show"/>).
 /// </summary>
 public sealed partial class WorldBuilding
 {
 	sealed class Heap
 	{
-		/// <summary>Its pieces: what each is drawn with when it is drawn alone, and where that was when it joined.</summary>
+		/// <summary>Its pieces: what each is drawn with when it is drawn alone (null once let go of), and where that was when it joined.</summary>
 		public readonly Dictionary<int, (SceneObject Drawn, Transform At)> Pieces = new();
 		public SceneObject Drawn;
 		/// <summary>Its next model, drawn out of sight till its mesh is made; and when it takes over.</summary>
@@ -58,6 +62,10 @@ public sealed partial class WorldBuilding
 	PieceMeshes _meshes;
 	bool _loadingMeshes;
 	float _heapIn;
+	/// <summary>Pieces whose objects are let go of or drawn again, looked at one heap at a time; where loose parts are this frame.</summary>
+	readonly List<int> _letGo = new();
+	readonly Dictionary<Chunk, Transform> _bodyAt = new();
+	float _bodyAtFrame = -1;
 	/// <summary>Where each piece that rests but isn't in a heap was at the last look: it joins if it is still there at the next.</summary>
 	Dictionary<int, Transform> _waitingAt = new();
 	/// <summary>What is to join a heap, made a few a frame.</summary>
@@ -128,7 +136,7 @@ public sealed partial class WorldBuilding
 				var drawn = heap.Pieces[n].Drawn;
 				heap.Pieces.Remove( n );
 				_heapOf.Remove( n );
-				if ( drawn.IsValid() ) drawn.RenderingEnabled = true;
+				Show( n, drawn );
 			}
 			// Its model would still show what left: the rest are drawn alone till it is made again, once none has left for a while
 			Scatter( heap );
@@ -143,8 +151,7 @@ public sealed partial class WorldBuilding
 			heap.Drawn?.Delete();
 			(heap.Drawn, heap.Next, heap.Since) = (heap.Next, null, Time.Now);
 			heap.Drawn.Transform = Place;
-			foreach ( var (drawn, _) in heap.Pieces.Values )
-				if ( drawn.IsValid() ) drawn.RenderingEnabled = false;
+			LetGoOfPieces( heap );
 		}
 		foreach ( var block in _blocks.Values )
 		{
@@ -218,8 +225,68 @@ public sealed partial class WorldBuilding
 		heap.Next?.Delete();
 		(heap.Drawn, heap.Next) = (null, null);
 		heap.Made++;
-		foreach ( var (drawn, _) in heap.Pieces.Values )
+		ShowAll( heap );
+	}
+
+	/// <summary>Lets go of the objects its pieces were drawn with alone, now that its model draws them (ours).</summary>
+	void LetGoOfPieces( Heap heap )
+	{
+		_letGo.Clear();
+		foreach ( var (n, (drawn, _)) in heap.Pieces )
+			if ( drawn is not null ) _letGo.Add( n );
+		foreach ( int n in _letGo )
+		{
+			var (drawn, at) = heap.Pieces[n];
+			if ( _pieces.TryGetValue( n, out var now ) && now == drawn ) _pieces.Remove( n );
+			if ( drawn.IsValid() ) drawn.Delete();
+			heap.Pieces[n] = (null, at);
+		}
+	}
+
+	/// <summary>Its pieces drawn alone again, where they are.</summary>
+	void ShowAll( Heap heap )
+	{
+		_letGo.Clear();
+		_letGo.AddRange( heap.Pieces.Keys );
+		foreach ( int n in _letGo )
+		{
+			var (drawn, at) = heap.Pieces[n];
+			var shown = Show( n, drawn );
+			if ( shown != drawn ) heap.Pieces[n] = (shown, at);
+		}
+	}
+
+	/// <summary>A piece drawn alone again: its object switched on, or, let go of, made again where it is now (ours). What draws it; null for none.</summary>
+	SceneObject Show( int n, SceneObject drawn )
+	{
+		if ( drawn is not null )
+		{
 			if ( drawn.IsValid() ) drawn.RenderingEnabled = true;
+			return drawn;
+		}
+		if ( _pieces.TryGetValue( n, out var there ) ) return there;
+		if ( WhereNow( n, true ) is not { } at || Draw( _pieceModels.GetValueOrDefault( n ), at ) is not { } made ) return null;
+		_pieces[n] = made;
+		return made;
+	}
+
+	/// <summary>
+	/// Where a piece is drawn now as its part has it: where the building has it while it stands, else as its loose part lies. Null if it is
+	/// gone, or its part fades and <paramref name="fading"/> isn't asked for (ours, for pieces in a heap whose objects were let go of).
+	/// </summary>
+	Transform? WhereNow( int piece, bool fading = false )
+	{
+		int part = Structure.PartOf( piece );
+		if ( part == 0 ) return Place.ToWorld( new Transform( File.Pieces[piece].Centre ) );
+		if ( part == Structure.Gone || ChunkOf( part ) is not { } chunk || !chunk.Body.IsValid() || chunk.Going > 0 && !fading ) return null;
+		// Each loose part's place read once a frame: many pieces lie in one
+		if ( _bodyAtFrame != Time.Now )
+		{
+			_bodyAtFrame = Time.Now;
+			_bodyAt.Clear();
+		}
+		if ( !_bodyAt.TryGetValue( chunk, out var place ) ) _bodyAt[chunk] = place = chunk.Body.Transform;
+		return place.ToWorld( new Transform( File.Pieces[piece].Centre ) );
 	}
 
 	/// <summary>Whether a piece stands, or lies in a part that is asleep or held still.</summary>
@@ -232,8 +299,9 @@ public sealed partial class WorldBuilding
 	}
 
 	/// <summary>Whether a piece in a heap is still drawn with the same thing, where it was.</summary>
-	bool Kept( int piece, SceneObject drawn, Transform at ) =>
-		_pieces.TryGetValue( piece, out var now ) && now == drawn && drawn.IsValid() && Same( drawn.Transform, at );
+	bool Kept( int piece, SceneObject drawn, Transform at ) => drawn is null
+		? !_pieces.ContainsKey( piece ) && WhereNow( piece ) is { } where && Same( where, at )
+		: _pieces.TryGetValue( piece, out var now ) && now == drawn && drawn.IsValid() && Same( drawn.Transform, at );
 
 	/// <summary>Within about 5 cm and 2 degrees: what a piece at rest creeps when something nudges it awake for a moment; in rubble the
 	/// eye doesn't tell it, and each heap made again costs.</summary>
@@ -252,7 +320,7 @@ public sealed partial class WorldBuilding
 			if ( Kept( n, drawn, at ) ) continue;
 			heap.Pieces.Remove( n );
 			_heapOf.Remove( n );
-			if ( drawn.IsValid() ) drawn.RenderingEnabled = true;
+			Show( n, drawn );
 			changed = true;
 		}
 		if ( joining is not null )
@@ -273,8 +341,7 @@ public sealed partial class WorldBuilding
 		{
 			heap.Drawn?.Delete();
 			heap.Drawn = null;
-			foreach ( var (drawn, _) in heap.Pieces.Values )
-				if ( drawn.IsValid() ) drawn.RenderingEnabled = true;
+			ShowAll( heap );
 		}
 		if ( heap.Pieces.Count == 0 )
 		{
