@@ -31,6 +31,12 @@ public sealed class ParkedVehicles : GameObjectSystem<ParkedVehicles>
 	/// <summary>No vehicle is made at a safehouse's node with a vehicle or the player within 5 m of it (0xA931C0).</summary>
 	const float RefillClear = 5;
 
+	/// <summary>
+	/// A node lets its vehicle go once it is this far from the node, and takes as its own an empty one of its group this near (distance squared 16:
+	/// evaluate_abandon_child RM 0xA1C8E0, evaluate_adopt_child 0xA6CE30).
+	/// </summary>
+	const float Holds = 4;
+
 	/// <summary>"rfg_parked 0" makes no parked vehicles.</summary>
 	[ConVar( "rfg_parked" )]
 	public static bool Makes { get; set; } = true;
@@ -39,6 +45,8 @@ public sealed class ParkedVehicles : GameObjectSystem<ParkedVehicles>
 	sealed class Node
 	{
 		public ZoneSpawns.Thing Thing;
+		/// <summary>Whether it lets its vehicle go and takes others: not under a safehouse, nor with disable_ambient_parking (evaluate_child_relation RM 0xA94110).</summary>
+		public bool Free;
 		public bool Rolled;
 		public bool Making;
 		public GuerrillaVehicle Vehicle;
@@ -60,6 +68,7 @@ public sealed class ParkedVehicles : GameObjectSystem<ParkedVehicles>
 	}
 
 	readonly Dictionary<string, Zone> _zones = new();
+	readonly HashSet<GuerrillaVehicle> _held = new();
 	/// <summary>The safehouse the player is in, if any (global 0x1694678): its handle, as a p_ zone holds it again.</summary>
 	uint _house = uint.MaxValue;
 	float _since;
@@ -120,6 +129,7 @@ public sealed class ParkedVehicles : GameObjectSystem<ParkedVehicles>
 
 		var at = player.WorldPosition;
 		var last = player.GetComponent<VehicleDriver>()?.Last;
+		Relate( groups.Result );
 		foreach ( var zone in _zones.Values )
 			foreach ( var node in zone.Nodes ?? new() )
 			{
@@ -137,6 +147,41 @@ public sealed class ParkedVehicles : GameObjectSystem<ParkedVehicles>
 				if ( Pick( node, groups.Result, list ) is { } data ) _ = Spawn( node, data );
 			}
 		if ( Makes ) Refill( player, last, groups.Result, list );
+	}
+
+	/// <summary>
+	/// Each free node lets its vehicle go once it is 4 m off, or, with none, takes an empty vehicle of its group within 4 m that is no other node's
+	/// (evaluate_child_relation RM 0xA94110). A vehicle let go is no longer taken away with the node's zone. Ours: each half second, not each frame.
+	/// </summary>
+	void Relate( Dictionary<string, List<string>> groups )
+	{
+		_held.Clear();
+		foreach ( var zone in _zones.Values )
+			foreach ( var node in zone.Nodes ?? new() )
+				if ( node.Vehicle.IsValid() ) _held.Add( node.Vehicle );
+		foreach ( var zone in _zones.Values )
+			foreach ( var node in zone.Nodes ?? new() )
+			{
+				if ( !node.Free || node.Making ) continue;
+				var spot = node.Thing.Place.Position;
+				if ( node.Vehicle.IsValid() )
+				{
+					if ( node.Vehicle.WorldPosition.Distance( spot ) >= Holds * M ) node.Vehicle = null;
+					continue;
+				}
+				if ( groups.GetValueOrDefault( node.Thing.Text( "spawn_set" ) ?? "" ) is not { Count: > 0 } kinds ) continue;
+				foreach ( var vehicle in Scene.GetAllComponents<GuerrillaVehicle>() )
+				{
+					if ( _held.Contains( vehicle ) || vehicle.Driver.IsValid() || vehicle.Data is null || vehicle.WorldPosition.Distance( spot ) >= Holds * M ) continue;
+					bool ours = false;
+					foreach ( var kind in kinds )
+						if ( string.Equals( kind, vehicle.Data.Name, StringComparison.OrdinalIgnoreCase ) ) ours = true;
+					if ( !ours ) continue;
+					node.Vehicle = vehicle;
+					_held.Add( vehicle );
+					break;
+				}
+			}
 	}
 
 	/// <summary>
@@ -203,6 +248,8 @@ public sealed class ParkedVehicles : GameObjectSystem<ParkedVehicles>
 		var houses = new List<House>();
 		foreach ( var thing in things )
 			if ( thing.Kind == "object_safehouse" && thing.Number( "enabled", 1 ) != 0 ) houses.Add( new House { Handle = thing.Handle } );
+		foreach ( var node in zone.Nodes )
+			node.Free = parents.GetValueOrDefault( node.Thing.Parent ) != "object_safehouse" && node.Thing.Number( "disable_ambient_parking" ) == 0;
 		foreach ( var house in houses )
 		{
 			foreach ( var thing in things )
