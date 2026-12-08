@@ -15,7 +15,10 @@ public sealed class AmmoCrates : GameObjectSystem<AmmoCrates>
 	public sealed class Crate
 	{
 		public string Key, Item;
+		/// <summary>Where it is: where the zone put it, then where it lies.</summary>
 		public Transform Place;
+		/// <summary>Its items_3d.xtbl Mass, in kilograms.</summary>
+		public float Mass;
 		public GameObject Made;
 		public MixedAnimation Lid;
 		public bool Open;
@@ -38,7 +41,7 @@ public sealed class AmmoCrates : GameObjectSystem<AmmoCrates>
 	/// <summary>The crates opened. Ours: kept for as long as the game runs; what Guerrilla saves of them is still to find.</summary>
 	static readonly HashSet<string> s_used = new();
 
-	static Task<HashSet<string>> s_kinds;
+	static Task<Dictionary<string, float>> s_kinds;
 
 	readonly Dictionary<string, (ZoneData Data, List<Crate> Crates)> _zones = new();
 	float _since;
@@ -113,11 +116,15 @@ public sealed class AmmoCrates : GameObjectSystem<AmmoCrates>
 				mixer.Update( Time.Delta );
 			}
 
+		foreach ( var crate in All )
+			if ( crate.Made.IsValid() ) crate.Place = crate.Made.WorldTransform;
+
 		_since += Time.Delta;
 		if ( _since < 0.5f ) return;
 		_since = 0;
 		foreach ( var player in Scene.GetAllComponents<GuerrillaPlayer>().ToList() ) player.GetOrAddComponent<CrateOpener>();
 		var world = Scene.GetAllComponents<WorldStreamer>().FirstOrDefault();
+		if ( world.IsValid() ) Hold( world );
 		var there = world.IsValid() ? world.Zones.ToList() : new();
 		foreach ( var (name, zone) in _zones.ToList() )
 		{
@@ -133,6 +140,38 @@ public sealed class AmmoCrates : GameObjectSystem<AmmoCrates>
 			}
 	}
 
+	/// <summary>How far a crate has to be for it to move, and to be held still again, in metres. Ours: what it stands on is solid only so far (WorldStreamer).</summary>
+	const float MovesWithin = 45, HeldPast = 63;
+
+	/// <summary>
+	/// Ours. A crate moves only near the viewer, where the world under it is solid, and once something lies under it to stand or land on; farther it is held
+	/// where it is. One asleep whose floor is gone is woken: what it lay on went away under it, which doesn't wake it.
+	/// </summary>
+	void Hold( WorldStreamer world )
+	{
+		var at = world.Viewer.IsValid() ? world.Viewer.WorldPosition : Scene.Camera.WorldPosition;
+		foreach ( var crate in All )
+		{
+			if ( !crate.Made.IsValid() || crate.Made.GetComponent<Rigidbody>() is not { } body ) continue;
+			float away = crate.Place.Position.Distance( at ) / M;
+			if ( body.MotionEnabled )
+			{
+				if ( away > HeldPast ) body.MotionEnabled = false;
+				else if ( body.PhysicsBody is { Sleeping: true } asleep && !Under( crate, 0.1f ) ) asleep.Sleeping = false;
+			}
+			else if ( away < MovesWithin && Under( crate, 100 ) )
+				body.MotionEnabled = true;
+		}
+	}
+
+	/// <summary>Whether something solid lies within so many metres under a crate's bottom.</summary>
+	bool Under( Crate crate, float metres )
+	{
+		var bounds = crate.Made.GetComponent<ModelRenderer>( true )?.Model?.Bounds ?? new BBox( 0, 0 );
+		var bottom = crate.Made.WorldTransform.PointToWorld( bounds.Center.WithZ( bounds.Mins.z ) );
+		return Scene.Trace.Ray( bottom + Vector3.Up * 2, bottom + Vector3.Down * metres * M ).IgnoreGameObjectHierarchy( crate.Made ).Run().Hit;
+	}
+
 	async Task Begin( string name, ZoneData data )
 	{
 		var kinds = await (s_kinds ??= Kinds());
@@ -142,8 +181,8 @@ public sealed class AmmoCrates : GameObjectSystem<AmmoCrates>
 		for ( int n = 0; n < things.Count; n++ )
 		{
 			var thing = things[n];
-			if ( !thing.Kind.Equals( "item", StringComparison.OrdinalIgnoreCase ) || thing.Text( "item_type" )?.Trim().ToLowerInvariant() is not { } item || !kinds.Contains( item ) ) continue;
-			var crate = new Crate { Key = $"{name}/{n}", Item = item, Place = thing.Place };
+			if ( !thing.Kind.Equals( "item", StringComparison.OrdinalIgnoreCase ) || thing.Text( "item_type" )?.Trim().ToLowerInvariant() is not { } item || !kinds.ContainsKey( item ) ) continue;
+			var crate = new Crate { Key = $"{name}/{n}", Item = item, Place = thing.Place, Mass = kinds[item] };
 			crate.Open = crate.Used;
 			crates.Add( crate );
 		}
@@ -151,22 +190,24 @@ public sealed class AmmoCrates : GameObjectSystem<AmmoCrates>
 		foreach ( var crate in crates ) await Make( crate );
 	}
 
-	/// <summary>The rows of items_3d.xtbl with the flag is_ammo_box, by name in lower case.</summary>
-	static async Task<HashSet<string>> Kinds()
+	/// <summary>The rows of items_3d.xtbl with the flag is_ammo_box, by name in lower case, and their Mass.</summary>
+	static async Task<Dictionary<string, float>> Kinds()
 	{
-		var kinds = new HashSet<string>();
+		var kinds = new Dictionary<string, float>();
 		FacingLeast = await PlayerWeapons.Tweak( "Usable_object_facing_dot_prod_min", 0.4f );
 		var mount = await Sandbox.Mounting.Directory.Mount( Edition.Ident );
 		if ( mount?.GetByPath( $"mount://{Edition.Ident}/tables/items_3d.xtbl" ) is not { } loader || await loader.GetOrCreate() is not string text ) return kinds;
 		foreach ( var row in Table.Elements( Table.Rows( text ), "Item" ) )
 			if ( Table.Elements( Table.First( row, "Item_Flags" ), "Flag" ).Any( x => x.Trim() == "is_ammo_box" ) )
-				kinds.Add( Table.First( row, "Name" ).Trim().ToLowerInvariant() );
+				kinds[Table.First( row, "Name" ).Trim().ToLowerInvariant()] =
+					float.TryParse( Table.First( row, "Mass" ).Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float mass ) && mass > 0 ? mass : 1000;
 		return kinds;
 	}
 
 	/// <summary>
-	/// Its model where the zone puts it, with the animations of Guerrilla's set Weap_RM for its lid. Ours: it is held in place by a box of its size (its flags
-	/// collide_as_box and collide_as_mover, mass 1000, would let it be pushed); shut, it is as its model is made, where Guerrilla starts an item in "stand".
+	/// Its model where the zone puts it, with the animations of Guerrilla's set Weap_RM for its lid; shut, it is as its model is made, where Guerrilla starts
+	/// an item in "stand". It is a body of its Mass (items_3d.xtbl: 1000 kg, flags collide_as_box and collide_as_mover), so it falls when what it stands on
+	/// breaks and can be pushed. Ours: it collides as a box of its model's size, and is held still till something solid lies under it (<see cref="Hold"/>).
 	/// </summary>
 	async Task Make( Crate crate )
 	{
@@ -180,6 +221,9 @@ public sealed class AmmoCrates : GameObjectSystem<AmmoCrates>
 		var box = made.AddComponent<BoxCollider>();
 		box.Center = model.Bounds.Center;
 		box.Scale = model.Bounds.Size;
+		var rigid = made.AddComponent<Rigidbody>();
+		rigid.MassOverride = crate.Mass;
+		rigid.MotionEnabled = false;
 		crate.Made = made;
 		crate.Lid = made.AddComponent<MixedAnimation>();
 		await crate.Lid.Load( body, path, "weap_rm.default" );
