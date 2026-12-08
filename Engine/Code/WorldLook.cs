@@ -54,7 +54,7 @@ public sealed class WorldLook : Component
 	const float Step = 0.01f;
 
 	/// <summary>Which way the light last came from and its colour then, frames since, and the haze last given the world.</summary>
-	Vector3 _lightWay, _lightColor, _fogColor;
+	Vector3 _lightWay, _lightColor, _fogColor, _ambient;
 	int _lightSet;
 	Vector4 _fogDist;
 
@@ -175,6 +175,9 @@ public sealed class WorldLook : Component
 		if ( Moved( _fogDist, fogDist ) || Moved( new Vector4( _fogColor, 0 ), new Vector4( fogColor, 0 ) ) ) (_fogDist, _fogColor) = (fogDist, fogColor);
 		attributes.Set( "RfgFogDist", _fogDist );
 		attributes.Set( "RfgFogColor", _fogColor );
+		// The ambient light, for what Guerrilla lights by it alone (rfg_surface's glass); given anew only once it moved, as the haze
+		if ( Moved( new Vector4( _ambient, 0 ), new Vector4( ambient, 0 ) ) ) _ambient = ambient;
+		attributes.Set( "RfgAmbient", _ambient );
 
 		// The sky: west0 to 3 and the zenith, east0 to 3 and the zenith
 		_sky ??= Material.Create( "rfg sky", "shaders/rfg_sky.shader" );

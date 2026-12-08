@@ -99,6 +99,9 @@ float RoughnessOf( float power )
 // Guerrilla's haze (rfg-nodecal_s and the rest): a fog thickest low down, set each frame by WorldLook.cs from the time of day.
 // RfgFogDist: k (how fast it thins with height, per metre), its thickness at the eye, its thickness, how far it starts clear.
 float4 g_vRfgFogDist < Attribute( "RfgFogDist" ); Default4( 0, 0, 0, 0 ); >;
+// The time of day's ambient light (WorldLook.cs), which alone lights glass: rfg-glass_s.fxo_d3d10's colour pass takes its colour ×
+// the ambient (by the facing, between the back ambient and the ambient) plus its shine, and no direct light
+float3 g_vRfgAmbient < Attribute( "RfgAmbient" ); Default3( 0.3, 0.3, 0.3 ); >;
 float3 g_vRfgFogColor < Attribute( "RfgFogColor" ); Default3( 0, 0, 0 ); >;
 
 float3 RfgFogged( float3 color, float3 positionWs )
@@ -184,14 +187,16 @@ float3 RfgFogged( float3 color, float3 positionWs )
 	if ( g_flKind < 1.5 || g_flKind > 2.5 ) albedo = Exposed( albedo );  // not mirror glass
 
 	Material m = Material::Init( i.vPositionWithOffsetWs.xyz, i.vPositionSs );
-	m.Albedo = albedo;
+	// See-through glass: lit by the ambient light alone, as Guerrilla's (its shine kept)
+	bool glass = g_flKind > 2.5 && g_flKind < 3.5;
+	m.Albedo = glass ? 0 : albedo;
 	m.Normal = Vec3TsToWsNormalized( TangentNormal( normal ), normalize( i.vNormalWs ), normalize( i.vTangentUWs ), normalize( i.vTangentVWs ) );
 	m.GeometricNormal = i.vNormalWs;
 	m.Roughness = lerp( 0.95, roughness, shine );
 	m.Metalness = metalness * shine;
 	// rfg-animated's light pulses: (1 + cos(2 t / (illum_cycle + 0.01))) / 2
 	float pulse = g_vScroll2.w > 0.5 ? 0.5 * (1 + cos( 2 * g_flTime / (g_vScroll2.z + 0.01) )) : 1;
-	m.Emission = albedo * g_vShape.w * pulse;
+	m.Emission = glass ? albedo * g_vRfgAmbient : albedo * g_vShape.w * pulse;
 	#if S_ALPHA_TEST || S_TRANSLUCENT
 		m.Opacity = opacity;
 	#endif

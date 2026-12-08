@@ -543,7 +543,10 @@ public partial class GuerrillaMount : CharacterMount
 		var material = Material.Create( $"{Ident} surface {_materials.Count}", "shaders/rfg_surface.shader" );
 		if ( surface.CutOut ) material.SetFeature( "F_ALPHA_TEST", 1 );
 		if ( surface.Blended ) material.SetFeature( "F_TRANSLUCENT", 1 );
-		if ( surface.TwoSided || surface.Blended ) material.SetFeature( "F_RENDER_BACKFACES", 1 );
+		// Glass both sides only when its material says so (flag 0x40), as Guerrilla culls the rest: its panes have a face for each side
+		// (0203bldg_retail_tall: 32 of its 96 glass triangles have a facing-away twin within 15 cm; 0203boardwalks 958 of 1,409), and
+		// drawn both sides that was two layers, a pane letting through some 3% of what is behind it instead of the 23% its alpha says
+		if ( surface.TwoSided || (surface.Blended && surface.Kind != SurfaceKind.Glass) ) material.SetFeature( "F_RENDER_BACKFACES", 1 );
 
 		material.Set( "g_tColor", Load( surface.Color ) ?? Texture.White );
 		material.Set( "g_tNormal", Load( surface.Normal ) ?? FlatNormal );
