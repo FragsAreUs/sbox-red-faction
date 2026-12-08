@@ -133,6 +133,10 @@ float3 FarColor( float2 uv )
 float4 g_vRfgFogDist < Attribute( "RfgFogDist" ); Default4( 0, 0, 0, 0 ); >;
 float3 g_vRfgFogColor < Attribute( "RfgFogColor" ); Default3( 0, 0, 0 ); >;
 
+// Guerrilla draws its landmarks with their own near plane, its far clip less 20 m (rl_terrain_renderer::render_landmarks_internal):
+// nothing of one nearer than so many metres along the view. Set on each landmark by WorldStreamer.cs; 0 for all else.
+float g_flRfgNearClip < Attribute( "RfgNearClip" ); Default( 0 ); >;
+
 float3 RfgFogged( float3 color, float3 positionWs )
 {
 	float3 d = (positionWs - g_vCameraPositionWs.xyz) / 39.37;  // metres; z is up
@@ -144,6 +148,9 @@ float3 RfgFogged( float3 color, float3 positionWs )
 
 [shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
 {
+	if ( g_flRfgNearClip > 0 && dot( i.vPositionWithOffsetWs.xyz + g_vHighPrecisionLightingOffsetWs.xyz - g_vCameraPositionWs.xyz, g_vCameraDirWs.xyz ) / 39.37 < g_flRfgNearClip )
+		discard;
+
 	float2 place = i.vTextureCoords.xy;
 	float2 uvZone = place * (511.0 / 512.0) + 1.0 / 1024.0;
 	float shown = saturate( i.vTextureCoords3.y );

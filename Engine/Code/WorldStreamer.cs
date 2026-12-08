@@ -98,6 +98,9 @@ public sealed partial class WorldStreamer : Component
 		/// <summary>The loose props that aren't where the file has them, and where they are.</summary>
 		public readonly Dictionary<int, Transform> Moved = new();
 
+		/// <summary>Its things' lod_off_distance (<see cref="LodOffsOf"/>), once worked out.</summary>
+		public float[] LodOffs;
+
 		public Transform PlaceOf( int index ) => Moved.TryGetValue( index, out var place ) ? place : Data.Things[index].Place;
 	}
 
@@ -161,6 +164,7 @@ public sealed partial class WorldStreamer : Component
 		UpdateBuildings( at );
 		using ( Slow.Time( "joints" ) ) UpdateJoints();
 		using ( Slow.Time( "far" ) ) DrawFar( at, watch );
+		using ( Slow.Time( "far clip" ) ) ClipFar();
 		ThingsDrawn = _zones.Values.Sum( x => x.Drawn.Count );
 	}
 
@@ -400,10 +404,11 @@ public sealed partial class WorldStreamer : Component
 			if ( _far.TryGetValue( name, out var far ) )
 			{
 				if ( far is not null ) far.RenderingEnabled = !hidden;
-				if ( _landmarks.GetValueOrDefault( name ) is { } landmark ) landmark.RenderingEnabled = !hidden && FarFrom( landmark.Bounds, at, LandmarksFrom );
+				if ( _landmarks.GetValueOrDefault( name ) is { } landmark ) landmark.RenderingEnabled = LandmarkShown( landmark, hidden, at );
 				continue;
 			}
-			if ( hidden || watch.Elapsed.TotalMilliseconds > Budget || !BuiltAhead( $"mount://{Edition.Ident}/zones/{name}.vmdl", name ) ) continue;
+			// A loaded zone's landmark is drawn as well past the far clip (ClipFar), so it is made too
+			if ( hidden && !FarClips || watch.Elapsed.TotalMilliseconds > Budget || !BuiltAhead( $"mount://{Edition.Ident}/zones/{name}.vmdl", name ) ) continue;
 			MakeFar( name, corner );
 		}
 	}
@@ -414,7 +419,7 @@ public sealed partial class WorldStreamer : Component
 	void MakeFar( string name, Vector3 corner ) => Make( name + " far", () =>
 	{
 		var model = Model.Load( $"mount://{Edition.Ident}/zones/{name}.vmdl" );
-		_far[name] = model is null || model.IsError ? null : new SceneObject( Scene.SceneWorld, model, new Transform( corner ) );
+		_far[name] = model is null || model.IsError ? null : new SceneObject( Scene.SceneWorld, model, new Transform( corner ) ) { RenderingEnabled = false };
 		if ( _mount.GetByPath( $"mount://{Edition.Ident}/landmarks/{name}.vmdl" ) is not null && Model.Load( $"mount://{Edition.Ident}/landmarks/{name}.vmdl" ) is { IsError: false } landmark )
 			_landmarks[name] = new SceneObject( Scene.SceneWorld, landmark, new Transform( corner ) ) { RenderingEnabled = false };
 	} );
