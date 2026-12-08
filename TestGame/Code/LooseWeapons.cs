@@ -245,6 +245,7 @@ public sealed class LooseWeapons : GameObjectSystem<LooseWeapons>
 		var box = made.AddComponent<BoxCollider>();
 		box.Center = model.Bounds.Center;
 		box.Scale = model.Bounds.Size;
+		made.Tags.Add( WorldBuilding.LooseTag );
 		var body = made.AddComponent<Rigidbody>();
 		// Ours: a weapon thrown away without a Mass weighs 10 kg
 		body.MassOverride = loose.Item.Mass > 0 ? loose.Item.Mass : loose.Dropped ? 10 : body.MassOverride;

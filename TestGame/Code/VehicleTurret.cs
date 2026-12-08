@@ -49,6 +49,10 @@ public sealed class VehicleTurret
 	/// <summary>How fast it goes, in inches a second.</summary>
 	public Vector3 Velocity => Vehicle.IsValid() ? Vehicle.Velocity : Vector3.Zero;
 	public VehicleData.Mount Mount => _mount;
+	/// <summary>Its row of turrets.xtbl.</summary>
+	public VehicleData.Row Row => _row;
+	/// <summary>Where it stands, in the world: its foot.</summary>
+	public Transform Foot => Base;
 	/// <summary>The place of who fires it: "driver", "passenger_1" or "none".</summary>
 	public string Seat => _mount.Seat;
 	public string Weapon { get; }

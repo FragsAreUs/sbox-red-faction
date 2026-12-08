@@ -216,15 +216,30 @@ public sealed partial class WorldBuilding
 	}
 
 	/// <summary>A loose part, with its pieces' shapes and weight.</summary>
+	/// <summary>
+	/// The tag of what lies loose in the world: pieces broken off, props, items. What a walker stands and walks on passes through them (Guerrilla's
+	/// WALKER_HULL layer meets no props, items or loose pieces, havok_system_init RM; its legs and chassis push them).
+	/// </summary>
+	public const string LooseTag = "loose";
+
+	/// <summary>
+	/// The tag of small debris, a loose part under 10 pieces that isn't large: Guerrilla puts it on its ULTRA_LITE layer, which vehicles don't meet
+	/// (havok_system_init RM; props-vs-vehicles-re.md). Ours: a part broken smaller gets it as it is made.
+	/// </summary>
+	public const string SmallDebrisTag = "smalldebris";
+
 	Chunk NewChunk( int part, PhysicsBody body, List<int> pieces )
 	{
 		var size = Size( pieces );
 		float longest = MathF.Max( size.x, MathF.Max( size.y, size.z ) ), mass = MathF.Max( 1, pieces.Sum( x => File.Pieces[x].Mass ) );
 		foreach ( int n in pieces ) _shapes[n] = AddShapes( body, n );
+		foreach ( var shape in body.Shapes ) shape.Tags.Add( LooseTag );
 		body.RebuildMass();
 		body.Mass = mass;
 		(body.LinearDamping, body.AngularDamping, body.SleepThreshold) = (Drag, SpinDrag, 0.25f * M);
 		var chunk = new Chunk { Part = part, Body = body, Pieces = pieces, Large = longest > 3 || size.x * size.y * size.z > 10, Mass = mass, Largest = longest };
+		if ( !chunk.Large && pieces.Count < DebrisUnder )
+			foreach ( var shape in body.Shapes ) shape.Tags.Add( SmallDebrisTag );
 		Chunks.Add( chunk );
 		_byPart[part] = chunk;
 		return chunk;

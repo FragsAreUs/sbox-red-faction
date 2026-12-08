@@ -253,7 +253,10 @@ public sealed class TurretGunner : Component
 	public void Draw( ref Painter painter )
 	{
 		if ( _doing != Steps.Man || VehicleGuns.Data( Turret.Turret.Weapon ) is not { } data || string.IsNullOrEmpty( data.Reticle ) ) return;
-		WeaponHud.DrawReticle( ref painter, Fine ? data.FineReticle : data.Reticle, true );
+		var reticle = Fine ? data.FineReticle : data.Reticle;
+		var heat = Scene.GetSystem<VehicleGuns>()?.HeatOf( Turret.Turret, Turret.Turret.Weapon ) ?? (0, false);
+		WeaponHud.DrawReticle( ref painter, reticle, !heat.Overheated );
+		VehicleHud.DrawOverheat( ref painter, Turret.Turret, reticle );
 	}
 
 	/// <summary>Where he stands at it: behind its foot the way its gun points, facing that way.</summary>

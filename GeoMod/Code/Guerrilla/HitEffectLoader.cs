@@ -11,6 +11,7 @@ namespace GeoMod.Guerrilla;
 ///   bullet, a group of weapons, 1 if it is that of those with none, the material, the shape, the effect, its hole's decal
 ///   blow, the same of blows without a decal
 ///   stress, one of the settings of what stands, its value
+///   physical, one of rfg_materials.xtbl's materials, the material above it counts as (its EffectMaterial)
 /// </summary>
 public class HitEffectLoader : ResourceLoader<GuerrillaMount>
 {
@@ -40,7 +41,11 @@ public class HitEffectLoader : ResourceLoader<GuerrillaMount>
 	void Things()
 	{
 		var effects = new Dictionary<string, string>();
-		foreach ( var row in Table.Elements( Rows( "rfg_materials.xtbl" ), "Material" ) ) effects[Table.First( row, "Name" ).ToLowerInvariant()] = Table.First( row, "EffectMaterial" );
+		foreach ( var row in Table.Elements( Rows( "rfg_materials.xtbl" ), "Material" ) )
+		{
+			effects[Table.First( row, "Name" ).ToLowerInvariant()] = Table.First( row, "EffectMaterial" );
+			Line( "physical", Table.First( row, "Name" ), Table.First( row, "EffectMaterial" ) );
+		}
 		foreach ( var row in Table.Elements( Rows( "level_objects.xtbl" ), "Level_Object" ) )
 		{
 			var material = effects.GetValueOrDefault( Table.First( row, "Physical_Material" ).ToLowerInvariant(), "" );

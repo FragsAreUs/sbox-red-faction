@@ -75,7 +75,7 @@ public sealed class VehicleHealth : Component, Component.ICollisionListener
 	GuerrillaEffect _smoke, _fire, _corpse;
 	VehicleParts _parts;
 
-	public static VehicleHealth Of( GameObject thing ) => thing.IsValid() ? thing.GetComponentInParent<GuerrillaVehicle>()?.GetComponent<VehicleHealth>() : null;
+	public static VehicleHealth Of( GameObject thing ) => thing.IsValid() ? (thing.GetComponentInParent<GuerrillaVehicle>() ?? thing.GetComponent<WalkerPart>()?.Vehicle)?.GetComponent<VehicleHealth>() : null;
 
 	protected override void OnStart()
 	{

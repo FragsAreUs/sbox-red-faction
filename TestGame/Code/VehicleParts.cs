@@ -277,6 +277,7 @@ public sealed class VehicleParts : Component
 		box.Center = state.Part.Size.Center;
 		box.Scale = Vector3.Max( state.Part.Size.Size, Vector3.One );
 		box.Friction = 0.5f;
+		made.Tags.Add( WorldBuilding.LooseTag );
 		var body = made.AddComponent<Rigidbody>();
 		float mass = state.Part.Volume * state.Part.Density * 0.25f;
 		body.MassOverride = mass > 0 ? MathF.Min( mass, 0.3f * _vehicle.Data.Mass ) : 60;

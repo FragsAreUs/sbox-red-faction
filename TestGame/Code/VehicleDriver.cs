@@ -3,8 +3,8 @@ using System.Threading.Tasks;
 namespace RfgMountTest;
 
 /// <summary>
-/// The player's getting into vehicles, driving and getting out again (E), by Guerrilla's own ways in and out: places beside the vehicle, the animations
-/// between them and the doors that are opened on the way.
+/// The player's getting into vehicles, driving, changing seats and getting out again (E), by Guerrilla's own ways in and out: places beside the vehicle,
+/// the animations between them and the doors that are opened on the way.
 /// </summary>
 public sealed class VehicleDriver : Component
 {
@@ -40,6 +40,20 @@ public sealed class VehicleDriver : Component
 	Step _step;
 	Place _at;
 	string _seated;
+	/// <summary>The seat he sits in, or is on his way to: "driver" or "passenger_1" and on (vehicle_seat_name_to_index RM 0xB64DB0).</summary>
+	string _seat = Driver;
+	/// <summary>The door he went through to a seat not the driver's, as a gunner's hatch: left open while he is there.</summary>
+	VehicleShape.Part _through;
+	TurretCamera _gunner;
+	VehicleTurret _manned;
+	/// <summary>His own set's Turret Machinegun group, while he mans a gun from a seat (see <see cref="Pose"/>).</summary>
+	MixedAnimation _twists;
+	readonly List<(string, float)> _shares = new();
+	static readonly string[] s_twists = { "turret left", "turret slight left", "turret middle", "turret slight right", "turret right" };
+	static readonly string[] s_none = { };
+	/// <summary>How far the gun points up or down for the whole blend, and how far apart the twists are, in radians (as <see cref="TurretGunner"/>'s).</summary>
+	const float Up = 0.7679449f, Down = 0.87266463f, Twist = 0.43633232f;
+	const string Driver = "driver";
 	float _time, _length, _steer, _nose;
 	bool _switched;
 	Transform _from;
@@ -49,8 +63,15 @@ public sealed class VehicleDriver : Component
 	public GuerrillaVehicle Vehicle { get; private set; }
 	/// <summary>The one he last got into (Guerrilla's player keeps its handle at +0x294C; read by 0xA3E590).</summary>
 	public GuerrillaVehicle Last { get; private set; }
-	/// <summary>Whether he sits at the wheel.</summary>
+	/// <summary>Whether he sits in it, in any seat.</summary>
 	public bool Drives => _doing == Steps.Drive;
+	/// <summary>Whether he sits at the wheel: only the driver's seat drives (set_control_permissions_in_vehicle RM 0x6FC0E0: another seat gets the on-foot
+	/// controls, none of the vehicle's).</summary>
+	public bool AtWheel => Drives && _seat == Driver;
+	/// <summary>The gun he mans from a seat not the driver's, if he does.</summary>
+	public VehicleTurret Manned => Drives && _seat != Driver ? _manned : null;
+	/// <summary>The gun he operates: his seat's, or at the wheel the driver's own or the roof gun he takes (see Control).</summary>
+	public VehicleTurret Operated => Manned ?? (AtWheel ? Vehicle.Turrets.FirstOrDefault( IsHis ) : null);
 	/// <summary>Whether the key for it is for a vehicle now: he is at one, or near enough to get into it or put it right.</summary>
 	public bool Uses => _doing != Steps.None || Prompt != Prompts.None;
 
@@ -84,6 +105,7 @@ public sealed class VehicleDriver : Component
 			case Steps.Walk: Walk( use, delta ); break;
 			case Steps.Drive:
 				if ( use ) GetOut();
+				else if ( Input.Pressed( "ChangeSeat" ) ) ChangeSeat();
 				else Control( delta );
 				break;
 			default: Do( delta ); break;
@@ -93,7 +115,7 @@ public sealed class VehicleDriver : Component
 
 	protected override void OnFixedUpdate()
 	{
-		if ( Drives && Vehicle.IsValid() ) Steer( Time.Delta );
+		if ( AtWheel && Vehicle.IsValid() ) Steer( Time.Delta );
 	}
 
 	protected override void OnDestroy()
@@ -103,15 +125,35 @@ public sealed class VehicleDriver : Component
 
 	/// <summary>
 	/// The nearest one within reach, as Guerrilla takes only the nearest (vehicle_get_closest_vehicle within 2 m, from player_is_near_vehicle): ours, not
-	/// one without wheels (walkers, flyers, the Tharsis gun), which nothing steers yet.
+	/// one without wheels that isn't a walker (flyers, the Tharsis gun), which nothing steers yet.
 	/// </summary>
 	GuerrillaVehicle Closest()
 	{
 		GuerrillaVehicle nearest = null;
 		float least = Near;
 		foreach ( var vehicle in Scene.GetAllComponents<GuerrillaVehicle>() )
-			if ( vehicle.Dynamics is { CanDrive: true } && !vehicle.Driver.IsValid() && vehicle.GetComponent<VehicleHealth>() is not { Wrecked: true } && vehicle.Distance( WorldPosition ) is var away && away < least ) (nearest, least) = (vehicle, away);
+			if ( (vehicle.Dynamics is { CanDrive: true } || vehicle.Walker is { Ready: true }) && !vehicle.Driver.IsValid() && vehicle.GetComponent<VehicleHealth>() is not { Wrecked: true } && Away( vehicle ) is var away && away < least ) (nearest, least) = (vehicle, away);
 		return nearest;
+	}
+
+	/// <summary>How far he is from it, in metres; one whose interaction is flagged Player_prompt_only_at_entry (the bulldozer, the civilian and small
+	/// walkers) only counts within 1.6 m of one of its ways in (vehicle_is_usable RM 0xB8C160: 2.56 square metres to an entry waypoint).</summary>
+	float Away( GuerrillaVehicle vehicle )
+	{
+		if ( vehicle.Data.Values.Text( "vehicle_interaction" )?.ToLowerInvariant() is not { } name || !vehicle.Data.Of.Interactions.TryGetValue( name, out var row )
+			|| !row.Has( "vehicle_interaction_flags/flag", "Player_prompt_only_at_entry" ) ) return vehicle.Distance( WorldPosition );
+		float least = float.MaxValue;
+		for ( int k = 0; row.Any( $"waypoints/{k}/" ); k++ )
+		{
+			if ( !row.Has( $"waypoints/{k}/node_type/flag", "Enter Node" ) ) continue;
+			var on = row.Text( $"waypoints/{k}/parent_component" );
+			VehicleShape.Part part = null;
+			foreach ( var each in vehicle.Shape.Parts )
+				if ( on is not null && string.Equals( each.Name, on, StringComparison.OrdinalIgnoreCase ) ) part = each;
+			var frame = part is null ? vehicle.WorldTransform : vehicle.WorldTransform.ToWorld( vehicle.Bones.Place( part ) );
+			least = MathF.Min( least, frame.PointToWorld( VehicleShape.FromGame( row.Vector( $"waypoints/{k}/pos" ) ) ).Distance( WorldPosition ) / M );
+		}
+		return least <= 1.6f ? least : float.MaxValue;
 	}
 
 	/// <summary>The nearest, if he can get into it: not into one that lies flipped (vehicle_is_usable, RM 0xB8C22D, without its allow-flipped argument).</summary>
@@ -165,6 +207,7 @@ public sealed class VehicleDriver : Component
 			return;
 		}
 		var best = ways.MinBy( x => x.Away );
+		_seat = Driver;
 		Vehicle.Driver = this;
 		Last = Vehicle;
 		_at = best.Place;
@@ -227,6 +270,7 @@ public sealed class VehicleDriver : Component
 			{
 				_doing = Steps.Drive;
 				_switched = true;
+				if ( _seat != Driver ) Man();
 			}
 			else Leave();
 			return;
@@ -234,6 +278,7 @@ public sealed class VehicleDriver : Component
 		_time = 0;
 		_from = WorldTransform;
 		_seated = _step.State;
+		if ( _step.Door is { } through && _step.To.Seat is not null ) _through = through;
 		_clip = _mixed.Mixer?.Do( _step.Action )?.Clip;
 		_length = _clip?.Length ?? 0;
 		if ( _step.State is not null ) _mixed.Mixer?.Play( _step.State, 0.6f );
@@ -294,8 +339,10 @@ public sealed class VehicleDriver : Component
 		}
 		WorldPosition = place.Position;
 		WorldRotation = place.Rotation;
-		_mixed.Mixer?.Update( delta );
-		if ( _switched || _doing == Steps.Drive ) _camera.Follow( Scene.Camera, delta );
+		if ( Manned is { } posed && _twists.IsValid() ) Pose( posed, delta );
+		else _mixed.Mixer?.Update( delta );
+		if ( Manned is { } gun && _gunner is not null ) _gunner.Follow( Scene.Camera, gun, Fine, Vehicle.GameObject, GameObject, delta );
+		else if ( _switched || _doing == Steps.Drive ) _camera.Follow( Scene.Camera, delta );
 		else if ( _walking.IsValid() ) _walking.Follow( _player, delta );
 	}
 
@@ -320,7 +367,7 @@ public sealed class VehicleDriver : Component
 	void CloseDoors( float delta )
 	{
 		foreach ( var (bone, open) in Vehicle.Bones.Doors.ToList() )
-			if ( open > 0 )
+			if ( open > 0 && !(_seat != Driver && _through?.Bone == bone) )
 			{
 				Vehicle.Bones.Doors[bone] = MathF.Max( 0, open - delta / 0.33f );
 				if ( Vehicle.Bones.Doors[bone] == 0 && Vehicle.Data.Values.Text( "foley/door_close" ) is { } sound ) _ = GuerrillaSounds.Play( sound, WorldPosition, Vehicle.GameObject );
@@ -330,21 +377,23 @@ public sealed class VehicleDriver : Component
 	/// <summary>What isn't steering: the view, the guns, the horn.</summary>
 	void Control( float delta )
 	{
+		if ( _seat != Driver )
+		{
+			Gun();
+			return;
+		}
 		if ( Input.Pressed( "view" ) ) VehicleCamera.Far = !VehicleCamera.Far;
 		var camera = Scene.Camera;
 		var from = camera.WorldPosition;
-		var hit = Scene.Trace.Ray( from, from + _camera.Turned.Forward * 300 * M ).IgnoreGameObjectHierarchy( Vehicle.GameObject ).WithoutTags( "player" ).Run();
+		var hit = Scene.Trace.Ray( from, from + _camera.Turned.Forward * 300 * M ).IgnoreGameObjectHierarchy( Vehicle.GameObject ).WithoutTags( WalkerBody.PartTag, "player" ).Run();
 		// As Guerrilla's (set_enter_complete, Player_vehicle_turret_override): he mans his seat's guns, and if it has none, a first mount on
 		// passenger_1, as the scout car's and the APC's roof guns. Those aim by themselves unless it is a tank (turret::should_autoaim): at an
 		// enemy near where they point, else 50 m straight on (turret::autoaim); there are no enemies yet. rfg_vehicle_gunner gives him every gun,
 		// aimed where he looks.
-		var mounts = Vehicle.Data.Mounts;
-		var roof = mounts.FirstOrDefault() is { } first && string.Equals( first.Seat, "passenger_1", StringComparison.OrdinalIgnoreCase )
-			&& !mounts.Any( x => x.Seat == "driver" ) ? first : null;
 		var ahead = Vehicle.WorldPosition + Vehicle.WorldRotation.Forward * 50 * M;
 		foreach ( var turret in Vehicle.Turrets )
 		{
-			bool his = turret.Seat == "driver" || turret.Mount == roof || GuerrillaVehicle.Gunner;
+			bool his = IsHis( turret );
 			turret.Aim = !his ? null : Vehicle.Data.IsTank || GuerrillaVehicle.Gunner ? hit.EndPosition : ahead;
 			if ( his ) turret.Pull( Input.Down( "attack1" ), Input.Pressed( "attack1" ), Input.Down( "attack2" ), Input.Pressed( "attack2" ) );
 		}
@@ -363,6 +412,12 @@ public sealed class VehicleDriver : Component
 		var dynamics = Vehicle.Dynamics;
 		var move = Input.AnalogMove;
 		float ahead = move.x.Clamp( -1, 1 ), side = (-move.y).Clamp( -1, 1 );
+		// A walker takes the stick itself (walker_steer, from control_gameplay_process RM 0x701DFC), with where the camera looks
+		if ( Vehicle.Walker is { } walker )
+		{
+			walker.Steer( ahead, side, _camera.Turned.Yaw() );
+			return;
+		}
 		var stick = Vehicle.Data.IsTank ? new Vector2( side, ahead ) : ToSquare( side, ahead );
 		if ( MathF.Abs( stick.x ) < 0.1f && MathF.Abs( stick.y ) < 0.1f )
 		{
@@ -450,7 +505,7 @@ public sealed class VehicleDriver : Component
 		else if ( right < -0.70710677f ) kinds = new[] { "exit onside right", "exit dive" };
 		else kinds = new[] { "exit dive" };
 
-		foreach ( var turret in Vehicle.Turrets ) turret.Aim = null;
+		LetGo();
 		Vehicle.GetComponent<VehicleSounds>()?.Horn( false );
 		_ahead.Clear();
 		foreach ( var kind in kinds )
@@ -466,7 +521,7 @@ public sealed class VehicleDriver : Component
 			return;
 		}
 		LoadAnimations();
-		if ( _walking.IsValid() ) _walking.Heading = _camera.Turned.Yaw();
+		if ( _walking.IsValid() ) _walking.Heading = _gunner is not null && _seat != Driver ? _gunner.Yaw : _camera.Turned.Yaw();
 		_doing = Steps.Out;
 		_switched = true;
 		Next();
@@ -493,11 +548,138 @@ public sealed class VehicleDriver : Component
 			_player.Enabled = true;
 			if ( GetComponent<PlayerWeapons>() is { } weapons ) weapons.PutAway( this, false );
 		}
+		if ( Vehicle.IsValid() ) LetGo();
 		_player.Stick = null;
 		_doing = Steps.None;
 		_step = null;
 		_seated = null;
+		(_seat, _through, _gunner) = (Driver, null, null);
 		Vehicle = null;
+	}
+
+	/// <summary>
+	/// The change-seat control (CBA_VDC_CHANGE_SEAT, the middle mouse button; control_gameplay_process RM 0x70100D, player_switch_seat 0xA34200): from
+	/// the driver's seat to the seat of the vehicle's first gun mount, and back; nothing on one whose first mount is the driver's own or nobody's
+	/// ("none"). No speed or class is asked about. He goes there as he gets in (vehicle_interaction_request_enter with that seat), along the ways
+	/// between the two seats and their animations (vi_human_pathfind_to_interior 0xBABE60). Ours: a vehicle without a way between them (Min_Jetter_1,
+	/// Col_FixedFlatbed_2; Guerrilla's then is unread) keeps him where he is; nobody else sits anywhere yet, so no seat is taken.
+	/// </summary>
+	void ChangeSeat()
+	{
+		if ( Vehicle.Data.Mounts.FirstOrDefault() is not { } first || string.IsNullOrEmpty( first.Seat ) || first.Seat.Equals( "none", StringComparison.OrdinalIgnoreCase ) ) return;
+		var to = _seat == Driver ? first.Seat.ToLowerInvariant() : Driver;
+		if ( to == _seat || !Vehicle.Data.Of.Interactions.TryGetValue( Interaction, out var row ) ) return;
+		if ( Way( row, _at, new SeatIs( to ).Test ) is not { Count: > 0 } way ) return;
+		LetGo();
+		// Back at the wheel, the chase camera behind where he looked
+		if ( _gunner is not null ) _camera = new VehicleCamera( Vehicle, false, _gunner.Yaw );
+		_gunner = null;
+		_seat = to;
+		_ahead.Clear();
+		foreach ( var step in way ) _ahead.Enqueue( step );
+		LoadAnimations();
+		_doing = Steps.In;
+		_switched = true;
+		Next();
+	}
+
+	sealed class SeatIs
+	{
+		readonly string _seat;
+		public SeatIs( string seat ) => _seat = seat;
+		public bool Test( Place place ) => string.Equals( place.Seat, _seat, StringComparison.OrdinalIgnoreCase );
+	}
+
+	/// <summary>
+	/// In a seat not the driver's he mans its gun (set_enter_complete RM 0xBB5200: human_combat_man_turret), seen through the turret camera
+	/// (<see cref="TurretCamera"/>), from where the chase camera looked.
+	/// </summary>
+	void Man()
+	{
+		_manned = null;
+		foreach ( var turret in Vehicle.Turrets )
+			if ( string.Equals( turret.Seat, _seat, StringComparison.OrdinalIgnoreCase ) )
+			{
+				_manned = turret;
+				break;
+			}
+		_gunner = _manned is not null ? new TurretCamera( _camera.Turned ) : null;
+		if ( _manned is null || _manned.Row.Has( "flags/flag", "No Operator Animation" ) || GetComponent<SkinnedModelRenderer>() is not { } body ) return;
+		var weapons = GetComponent<PlayerWeapons>();
+		if ( weapons is not null ) weapons.Grips = Grip;
+		_twists = AddComponent<MixedAnimation>();
+		_ = _twists.Load( body, $"mount://{Edition.Ident}/characters/{_player.Character}.vmdl", "turret machinegun" );
+		if ( weapons is not null ) _twists.Posed = weapons.HoldGrips;
+		foreach ( var mixed in GetComponents<MixedAnimation>( true ) ) mixed.Enabled = mixed == _twists;
+	}
+
+	/// <summary>
+	/// A gunner is posed as a standing turret's (<see cref="TurretGunner"/>): human_do_frame (RM 0xAE63A2) runs human_get_turret_state_anim for whoever
+	/// mans a turret in a vehicle, in his own set's Turret Machinegun group (0xAC6898), the two twists the gun is between by its heading less his
+	/// (0xAC667F), each blended by its pitch; his hands on the gun's grips (IK_REASON_USING_TURRET, ik_joint::get_ik_pos 0xA7D682). Not for a turret
+	/// flagged No Operator Animation. He turns with its ring, so the twist stays near the middle and he doesn't walk. Ours: the twists take the place
+	/// of the vehicle set's "turret middle" (how Guerrilla mixes the two is unread); his body isn't bent toward where he looks.
+	/// </summary>
+	void Pose( VehicleTurret turret, float delta )
+	{
+		if ( _twists.Mixer is not { } mixer || !mixer.Load( s_twists, s_none ) ) return;
+		float pitch = turret.Pitch;
+		mixer.Input = (pitch > 0 ? -pitch / Up : -pitch / Down).Clamp( -1, 1 );
+		float twist = MathX.DeltaDegrees( WorldRotation.Yaw(), turret.Muzzle.Rotation.Yaw() ).DegreeToRadian();
+		float at = (twist.Clamp( -2 * Twist, 2 * Twist ) / Twist) + 2;
+		int first = Math.Clamp( (int)MathF.Floor( at ), 0, 3 );
+		float part = at - first;
+		_shares.Clear();
+		_shares.Add( (s_twists[first], 1 - part) );
+		_shares.Add( (s_twists[first + 1], part) );
+		mixer.Weigh( _shares, 0.2f );
+		mixer.Update( delta );
+	}
+
+	/// <summary>Where a hand of his goes on the gun he mans: its weapon_handle and secondary_handle (the turret's places 5 and 4).</summary>
+	(Vector3 At, float Strength)? Grip( bool left )
+	{
+		if ( Manned is not { } turret || !turret.OnGun( left ? "secondary_handle" : "weapon_handle", out var at ) ) return null;
+		return (at, 1);
+	}
+
+	/// <summary>Whether he aims finely: the second trigger held on a gun without a second weapon (player_is_fine_aimed).</summary>
+	bool Fine => _manned is { SecondWeapon: null } && Input.Down( "attack2" );
+
+	/// <summary>
+	/// A gunner aims the gun with the view and fires it with the vehicle's fire buttons (0x701911); a seat without a gun only looks about, his own
+	/// weapon put away as he got in. The vehicle meanwhile has nobody at the wheel (<see cref="VehicleDynamics.LeaveControls"/>).
+	/// </summary>
+	void Gun()
+	{
+		if ( Manned is not { } gun || _gunner is null ) return;
+		_gunner.Look( gun );
+		gun.Aim = _gunner.Aim;
+		gun.AtOnce = true;
+		gun.Pull( Input.Down( "attack1" ), Input.Pressed( "attack1" ), Input.Down( "attack2" ), Input.Pressed( "attack2" ) );
+	}
+
+	/// <summary>He lets go of the guns (remove_human_from_seat RM 0xBABDA0 abandons the seat's turret).</summary>
+	void LetGo()
+	{
+		foreach ( var turret in Vehicle.Turrets ) (turret.Aim, turret.AtOnce) = (null, false);
+		_manned = null;
+		if ( !_twists.IsValid() ) return;
+		_twists.Destroy();
+		_twists = null;
+		if ( GetComponent<PlayerWeapons>() is { } weapons ) weapons.Grips = null;
+		foreach ( var mixed in GetComponents<MixedAnimation>( true ) ) mixed.Enabled = !_mixed.IsValid() || mixed == _mixed;
+	}
+
+	/// <summary>Whether a gun is the driver's: his seat's, a first mount on passenger_1 where the driver's seat has none, or any with rfg_vehicle_gunner.</summary>
+	bool IsHis( VehicleTurret turret )
+	{
+		if ( turret.Seat == Driver || GuerrillaVehicle.Gunner ) return true;
+		var mounts = Vehicle.Data.Mounts;
+		if ( mounts.Count == 0 || turret.Mount != mounts[0] || !string.Equals( mounts[0].Seat, "passenger_1", StringComparison.OrdinalIgnoreCase ) ) return false;
+		foreach ( var mount in mounts )
+			if ( mount.Seat == Driver ) return false;
+		return true;
 	}
 
 	void ReadPlaces( VehicleData.Row row )

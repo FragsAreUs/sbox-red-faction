@@ -42,6 +42,8 @@ public sealed class VehicleShape
 	public Vec3 Inertia { get; private set; }
 	public List<Part> Parts { get; } = new();
 	public List<Hinge> Hinges { get; } = new();
+	/// <summary>The boxes the chassis' own shape's hulls fill, in its axes.</summary>
+	public List<BBox> ChassisHulls { get; } = new();
 	public List<Light> Lights { get; } = new();
 	public List<Track> Tracks { get; } = new();
 	public List<Tag> Tags { get; } = new();
@@ -95,6 +97,7 @@ public sealed class VehicleShape
 					Parts.Add( new Part( I( 1 ), words[2], words[3], I( 4 ), T( 5 ), new BBox( V( 12 ), V( 15 ) ), more ? I( 18 ) : 0, more ? uint.Parse( words[19], CultureInfo.InvariantCulture ) : 0,
 						more ? F( 20 ) : 0, more ? F( 21 ) : 0 ) );
 					break;
+				case "hull": ChassisHulls.Add( new BBox( V( 1 ), V( 4 ) ) ); break;
 				case "hinge": Hinges.Add( new Hinge( I( 1 ), V( 2 ), V( 5 ), F( 8 ).RadianToDegree() ) ); break;
 				case "light": Lights.Add( new Light( words[1], I( 2 ), I( 3 ), I( 4 ), V( 5 ) ) ); break;
 				case "track": Tracks.Add( new Track( V( 1 ), F( 4 ), new() ) ); break;

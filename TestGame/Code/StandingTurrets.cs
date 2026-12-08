@@ -86,9 +86,15 @@ public sealed class StandingTurrets : GameObjectSystem<StandingTurrets>
 /// (turret::serialize RM 0xAAFE23: h_fov_pos the limit, h_fov_neg less it, in degrees), and as far up and down as its row.
 /// Ours: the base is held by a box of its size; the turret's own pieces don't collide.
 /// </summary>
-public sealed class StandingTurret : Component
+public sealed class StandingTurret : Component, IWorldSurface
 {
 	public VehicleData.Row Row { get; set; }
+	/// <summary>What it counts as for shots and sounds (<see cref="HitEffects.Steel"/>).</summary>
+	public (string Material, string Shape)? Surface
+	{
+		get => HitEffects.Steel( GetComponent<ModelRenderer>()?.Model );
+		set { }
+	}
 	/// <summary>How far it turns either way, in degrees; null: as far as its row.</summary>
 	public float? Limit { get; set; }
 	/// <summary>Its turret, once its models are loaded.</summary>

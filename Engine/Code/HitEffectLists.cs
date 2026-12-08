@@ -35,6 +35,11 @@ public sealed class HitEffectLists
 	/// <summary>A thing by its name in level_objects.xtbl; null if there is nothing about it.</summary>
 	public Thing ThingOf( string kind ) => string.IsNullOrEmpty( kind ) ? null : _things.GetValueOrDefault( kind.ToLowerInvariant() );
 
+	readonly Dictionary<string, string> _physical = new();
+
+	/// <summary>What one of the game's physical materials counts as ("stone-indestructo": "stone", its EffectMaterial in rfg_materials.xtbl); null if it isn't there.</summary>
+	public string OfPhysical( string name ) => _physical.GetValueOrDefault( name.ToLowerInvariant() );
+
 	readonly Dictionary<string, string> _shapes = new();
 	readonly Dictionary<(string Material, string What), Event> _events = new();
 	readonly Dictionary<(string Group, string Material), Mark> _bullets = new(), _blows = new(), _holes = new();
@@ -103,6 +108,9 @@ public sealed class HitEffectLists
 					break;
 				case "stress":
 					Stress[p[1]] = F( 2 );
+					break;
+				case "physical":
+					if ( p[2] != "" ) _physical[p[1]] = p[2];
 					break;
 			}
 		}

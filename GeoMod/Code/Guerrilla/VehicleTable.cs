@@ -208,6 +208,8 @@ public static class VehicleTable
 				foreach ( var (path, value) in Leaves( way ) ) lines.Add( $"transitions/{number}/{path}\t{value}" );
 				number++;
 			}
+			// Player_prompt_only_at_entry and the like
+			foreach ( var flag in Table.Elements( Table.First( text, "Vehicle_Interaction_Flags" ), "Flag" ) ) lines.Add( $"vehicle_interaction_flags/flag\t{flag.Trim()}" );
 			if ( Table.First( text, "Anim_Set" ).ToLowerInvariant() is not { Length: > 0 } set ) continue;
 			lines.Add( $"anim_set\t{set}" );
 			if ( read( set + ".xtbl" ) is not { } animations ) continue;

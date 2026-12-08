@@ -135,6 +135,7 @@ public sealed class Salvage : GameObjectSystem
 		var box = made.AddComponent<BoxCollider>();
 		box.Center = model.Bounds.Center;
 		box.Scale = model.Bounds.Size;
+		made.Tags.Add( WorldBuilding.LooseTag );
 		var body = made.AddComponent<Rigidbody>();
 		var way = Vector3.Random.Normal;
 		body.Velocity = way.WithZ( MathF.Abs( way.z ) ) * Game.Random.Float( 2, 5 ) * M;

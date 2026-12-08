@@ -21,6 +21,7 @@ public sealed class PushedProp : Component, Component.ICollisionListener, IWorld
 	/// <summary>Makes a loose prop the world makes one that is pushed: the world asks this of each, before its body (<see cref="WorldStreamer.LooseProp"/>).</summary>
 	public static IWorldSurface Add( GameObject made, ZoneData.Thing thing )
 	{
+		made.Tags.Add( WorldBuilding.LooseTag );
 		var pushed = made.AddComponent<PushedProp>();
 		pushed.Prop = thing.Prop;
 		pushed.Kind = thing.Kind;
@@ -42,9 +43,10 @@ public sealed class PushedProp : Component, Component.ICollisionListener, IWorld
 
 	Vector3 SpeedAt( Vector3 place ) => (_velocity + Vector3.Cross( _spin, place - WorldPosition )) / M;
 
-	/// <summary>It hits something, which is heard.</summary>
+	/// <summary>It hits something, which is heard, and hurts it (<see cref="Crash"/>).</summary>
 	void ICollisionListener.OnCollisionStart( Collision collision )
 	{
+		Crash( collision );
 		if ( Surface is not { } own || Prop is null || Scene.GetAllComponents<WorldStreamer>().FirstOrDefault() is not { } world || Scene.GetSystem<HitEffects>() is not { } hits ) return;
 		var other = collision.Other;
 		var thing = other.GameObject;
@@ -69,6 +71,31 @@ public sealed class PushedProp : Component, Component.ICollisionListener, IWorld
 		}
 		var size = GetComponent<ModelRenderer>().Model.Bounds.Size / M;
 		if ( hits.Collide( own, world.SurfaceOf( other.Shape, thing, place ), place, Prop.Mass, MathF.Max( size.x, MathF.Max( size.y, size.z ) ), against, (va - vb).LengthSquared - against, _spin.LengthSquared, restA || restB, energy, _hasHit, 0, this, HitEffectLists.Now?.ThingOf( Kind ) ?? HitEffectLists.Now?.ThingOf( prop.IsValid() ? prop.Kind : null ) ) ) _hasHit = true;
+	}
+
+	/// <summary>
+	/// Its crash damage, as a loose prop's in Guerrilla (havok_collide_mover_damage RM 0x819D20, props-crash-re.md): calculate_damage's 0.0004 x the
+	/// pair's mass, m1 m2 / (m1 + m2), or its own against what doesn't move, x the speed they close at along the contact squared (0x80F570), times
+	/// 10, from 20 on; by a vehicle it is a car's damage, by anything else a level object's. Ours: a walker's part counts as what doesn't move, at
+	/// its own speed.
+	/// </summary>
+	void Crash( Collision collision )
+	{
+		if ( Prop is null || Scene.GetSystem<PropDamage>() is not { } props || Scene.GetAllComponents<WorldStreamer>().FirstOrDefault() is not { } world ) return;
+		var other = collision.Other;
+		var thing = other.GameObject;
+		var place = collision.Contact.Point;
+		var normal = collision.Contact.Normal.Length > 0.1f ? collision.Contact.Normal.Normal : Vector3.Up;
+		var prop = thing.IsValid() ? thing.GetComponent<PushedProp>() : null;
+		bool moves = other.Body.IsValid() && other.Body.BodyType == PhysicsBodyType.Dynamic;
+		var part = thing.IsValid() ? thing.GetComponent<WalkerPart>() : null;
+		var vb = prop.IsValid() ? prop.SpeedAt( place ) : moves || part.IsValid() ? other.Body.GetVelocityAtPoint( place ) / M : Vector3.Zero;
+		float closing = (SpeedAt( place ) - vb).Dot( normal );
+		float mass = moves ? Prop.Mass * other.Body.Mass / MathF.Max( Prop.Mass + other.Body.Mass, 0.001f ) : Prop.Mass;
+		float damage = 0.004f * mass * closing * closing;
+		if ( damage < 20 ) return;
+		var vehicle = thing.IsValid() ? thing.GetComponentInParent<GuerrillaVehicle>() ?? part?.Vehicle : null;
+		props.Damage( world, this, Thing, damage, vehicle.IsValid() ? DamagedBy.Car : DamagedBy.LevelObject, vehicle.IsValid() ? vehicle.GameObject : thing );
 	}
 
 	/// <summary>How fast it goes along a direction, in metres a second, if that is against it; 0 otherwise.</summary>

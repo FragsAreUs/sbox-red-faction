@@ -167,7 +167,7 @@ public sealed class AmmoCrates : GameObjectSystem<AmmoCrates>
 	/// <summary>Whether something solid lies within so many metres under a crate's bottom.</summary>
 	bool Under( Crate crate, float metres )
 	{
-		var bounds = crate.Made.GetComponent<ModelRenderer>( true )?.Model?.Bounds ?? new BBox( 0, 0 );
+		var bounds = crate.Made.GetComponent<ModelRenderer>( true )?.Model?.Bounds ?? new BBox( Vector3.Zero, Vector3.Zero );
 		var bottom = crate.Made.WorldTransform.PointToWorld( bounds.Center.WithZ( bounds.Mins.z ) );
 		return Scene.Trace.Ray( bottom + Vector3.Up * 2, bottom + Vector3.Down * metres * M ).IgnoreGameObjectHierarchy( crate.Made ).Run().Hit;
 	}

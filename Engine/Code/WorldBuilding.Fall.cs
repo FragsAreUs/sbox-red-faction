@@ -255,7 +255,7 @@ public sealed partial class WorldBuilding
 	/// <param name="normal">Away from what hit it.</param>
 	/// <param name="way">Where what stands is knocked to.</param>
 	/// <param name="most">What it was hit with holds no more than that.</param>
-	void Strike( Chunk chunk, int piece, Vector3 place, Vector3 normal, float damage, Vector3? way = null, float most = float.MaxValue )
+	void Strike( Chunk chunk, int piece, Vector3 place, Vector3 normal, float damage, Vector3? way = null, float most = float.MaxValue, bool breakAll = false )
 	{
 		int part = Structure.PartOf( piece );
 		if ( part == Structure.Gone || chunk is null && part != 0 ) return;
@@ -277,7 +277,7 @@ public sealed partial class WorldBuilding
 		}
 		int times = chunk is null ? Time.Now < _heavyUntil ? 2 : 1 : 1 + chunk.Heavy;
 		damage = MathF.Min( MathF.Min( damage * times, most ), int.MaxValue );
-		if ( Structure.Damage( piece, damage, at ) && chunk is null && way is { } goes ) Structure.Knock( piece, damage, Place.NormalToLocal( goes ) );
+		if ( Structure.Damage( piece, damage, at, breakAll ) && chunk is null && way is { } goes ) Structure.Knock( piece, damage, Place.NormalToLocal( goes ) );
 	}
 
 	/// <summary>
@@ -287,13 +287,28 @@ public sealed partial class WorldBuilding
 	/// </summary>
 	/// <param name="way">Where it is pushed: the way what hit it went.</param>
 	/// <returns>The mass of what came off with it, in kilograms; 0 if it holds.</returns>
-	public float Struck( int piece, Vector3 place, float energy, Vector3 way )
+	/// <param name="breakAll">It breaks all the piece's links (<see cref="Structure.Damage"/>).</param>
+	public float Struck( int piece, Vector3 place, float energy, Vector3 way, bool breakAll = false )
 	{
 		if ( Sturdy || Structure.PartOf( piece ) != 0 ) return 0;
-		Strike( null, piece, place, way, energy, way );
+		Strike( null, piece, place, way, energy, way, breakAll: breakAll );
 		Settle();
 		int part = Structure.PartOf( piece );
 		return part == 0 ? 0 : ChunkOf( part )?.Mass ?? MathF.Max( 1, File.Pieces[piece].Mass );
+	}
+
+	/// <summary>A loose part that isn't large is debris under so many pieces.</summary>
+	const int DebrisUnder = 10;
+
+	/// <summary>
+	/// Whether a piece is of a loose part that vehicles go through: one of fewer than 10 pieces that isn't <see cref="Chunk.Large"/>. Guerrilla moves such
+	/// a shard as ULTRA_LITE (get_move_type_for_new_shard, Re-Mars-tered 0x712590, by the shard's piece count and its large flag 0x10, which
+	/// rfg_dyn_shardify_setup 0x7380C0 sets over Small_shard_length_limit 3 m or Small_shard_volume_limit 10 m³), a layer vehicles don't collide with.
+	/// </summary>
+	public bool IsDebris( int piece )
+	{
+		int part = piece >= 0 && piece < File.Pieces.Count ? Structure.PartOf( piece ) : 0;
+		return part > 0 && ChunkOf( part ) is { } chunk && !chunk.Large && chunk.Pieces.Count < DebrisUnder;
 	}
 
 	/// <summary>Cuts a loose part in two.</summary>

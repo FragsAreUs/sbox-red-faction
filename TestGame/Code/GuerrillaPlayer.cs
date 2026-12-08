@@ -476,7 +476,7 @@ public sealed class GuerrillaPlayer : Component
 
 	SceneTraceResult Body( Vector3 from, Vector3 to )
 	{
-		var trace = Scene.Trace.Capsule( new Capsule( Vector3.Up * (Radius + Lift) * M, Vector3.Up * (Height - Radius) * M, Radius * M ), from, to ).WithoutTags( BodyRagdoll.Tag );
+		var trace = Scene.Trace.Capsule( new Capsule( Vector3.Up * (Radius + Lift) * M, Vector3.Up * (Height - Radius) * M, Radius * M ), from, to ).WithoutTags( BodyRagdoll.Tag, WalkerBody.HullTag );
 		var hit = trace.Run();
 		if ( !hit.StartedSolid ) return hit;
 		// He doesn't fall through what came down on him
@@ -503,7 +503,7 @@ public sealed class GuerrillaPlayer : Component
 		var middle = place + Vector3.Up * Height / 2 * M;
 		var away = Vector3.Zero;
 		var seen = new HashSet<PhysicsBody>();
-		foreach ( var hit in Scene.Trace.Capsule( new Capsule( Vector3.Zero, Vector3.Up * (Height - 2 * Radius - Lift) * M, Radius * M ), from, from + Vector3.Up * 0.01f ).WithoutTags( BodyRagdoll.Tag ).RunAll() )
+		foreach ( var hit in Scene.Trace.Capsule( new Capsule( Vector3.Zero, Vector3.Up * (Height - 2 * Radius - Lift) * M, Radius * M ), from, from + Vector3.Up * 0.01f ).WithoutTags( BodyRagdoll.Tag, WalkerBody.HullTag ).RunAll() )
 		{
 			var body = hit.Body;
 			if ( !hit.StartedSolid || !body.IsValid() || body.BodyType != PhysicsBodyType.Dynamic || !seen.Add( body ) ) continue;

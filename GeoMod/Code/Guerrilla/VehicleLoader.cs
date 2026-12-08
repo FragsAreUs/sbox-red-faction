@@ -197,6 +197,11 @@ public class VehicleLoader : ResourceLoader<GuerrillaMount>
 	static string PartsText( VehicleFile file, Dictionary<uint, float> densities )
 	{
 		var lines = new List<string> { $"body\t{Text( Units.Point( file.CentreOfMass ) )}\t{Text( file.Inertia.X, file.Inertia.Y, file.Inertia.Z )}" };
+		// The chassis' own shape, each of its hulls as the box it fills (a walker's chassis is a body of its own)
+		var shapes = file.ReadShapes();
+		if ( file.Shape >= 0 && file.Shape < shapes.Count )
+			foreach ( var hull in shapes[file.Shape] )
+				if ( hull.Length >= 4 && BBox.FromPoints( hull.Select( x => Units.Point( x ) ) ) is var box ) lines.Add( $"hull\t{Text( box.Mins )}\t{Text( box.Maxs )}" );
 		var bones = BonesOf( file );
 		for ( int b = 0; b < bones.Count; b++ )
 		{

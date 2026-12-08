@@ -162,6 +162,11 @@ public sealed class VehicleSounds : Component
 			if ( !_vehicle.Waiting ) _ = GuerrillaSounds.Play( _vehicle.Data.Values.Text( runs ? "foley/engine_start" : "foley/engine_off" ), WorldPosition, GameObject, runs );
 		}
 		if ( runs ) _ranFor += delta;
+		if ( _vehicle.Walker is { } walker )
+		{
+			WalkerEngine( walker, runs && _ranFor >= _startWait, delta );
+			return;
+		}
 		Engine( dynamics, runs && _ranFor >= _startWait, delta );
 		Wheels( dynamics, delta );
 		_knockAgain -= delta;
@@ -171,8 +176,33 @@ public sealed class VehicleSounds : Component
 
 	protected override void OnFixedUpdate()
 	{
-		if ( _vehicle.Dynamics is { } dynamics && !_vehicle.Waiting ) Land( dynamics, Time.Delta );
+		if ( _vehicle.Dynamics is { } dynamics && !_vehicle.Waiting && _vehicle.Walker is null ) Land( dynamics, Time.Delta );
 	}
+
+	/// <summary>
+	/// A walker's engine (vehicle_audio_engine_update RM 0xB968D0): its RPM is how fast its sphere goes, in metres a second, times 10 / 6.5 (its
+	/// engine's ranges go 0 to 9), with no floor; its load goes up 1 a second while it wants to go faster than it does by over 0.05 m/s or rises
+	/// faster than 0.5 m/s, else down 1 a second. Nothing of a car's: no tyres, brakes, gears, horn, landing or impacts. Ours: its jets' load not yet.
+	/// </summary>
+	void WalkerEngine( WalkerBody walker, bool sounds, float delta )
+	{
+		var velocity = _vehicle.Velocity / VehicleShape.M;
+		float speed = velocity.Length;
+		bool works = walker.Wanted > velocity.WithZ( 0 ).Length + 0.05f || velocity.z > 0.5f;
+		_walkerLoad = (_walkerLoad + (works ? delta : -delta)).Clamp( 0, 1 );
+		// As the game's sounds, 30 times a second
+		_rpm += (speed * 10 / 6.5f - _rpm) * (1 - MathF.Pow( 0.75f, delta * 30 ));
+		_load += (_walkerLoad - _load) * (1 - MathF.Pow( 0.88f, delta * 30 ));
+		float on = _load <= 0 ? 0 : _load >= 1 ? 1 : At( _onCurve, _load ), off = _load >= 1 ? 0 : At( _offCurve, MathF.Max( 0, _load ) );
+		foreach ( var range in _off ) Set( _off, range, sounds ? off : 0, delta );
+		foreach ( var range in _on )
+		{
+			bool alone = off == 0 || !_off.Any( x => x.Slot == range.Slot && x.Layer.Volume > 0 );
+			Set( _on, range, sounds ? alone ? 1 : on : 0, delta );
+		}
+	}
+
+	float _walkerLoad;
 
 	void Engine( VehicleDynamics dynamics, bool sounds, float delta )
 	{
@@ -292,6 +322,7 @@ public sealed class VehicleSounds : Component
 	/// </summary>
 	void Touch( Vector3 place, float into, float along )
 	{
+		if ( _vehicle.Walker is not null ) return;
 		var v = _vehicle.Data.Values;
 		if ( into >= 2.5f && _knockAgain <= 0 )
 		{

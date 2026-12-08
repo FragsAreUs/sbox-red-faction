@@ -123,6 +123,7 @@ static partial class Kinds
 			ZoneGrid.Corner( Base( k ), out float x, out float z );
 			if ( TerrainFile.Undergrowth( t, new( x, 0, z ) ) is { } growth ) { layers += growth.Layers.Count; patches += growth.Patches; }
 		} );
+		if ( !armageddon ) HitMaterials( game, ground );
 		vertices = 0;
 		Each( ".ctmesh_pc", () => $": {vertices} vertices, {triangles} triangles, {roads} roads", k =>
 		{
@@ -657,5 +658,30 @@ static partial class Kinds
 		foreach ( var k in game.Named( ".cpeg_pc" ) ) Add( Need( game, k ) );
 		foreach ( var (archive, file) in game.WorldPacks ) Add( archive.Read( file ) );
 		return s_packed;
+	}
+}
+
+static partial class Kinds
+{
+	/// <summary>
+	/// What shots hit counts as (the mount's hit_effects.txt, HitEffectLists): the ground's materials by its layer maps (obj_zone::get_effect_material
+	/// RM 0xA71780), and the physical materials the game gives all its rocks (Stone-Indestructo, terrain_instantiate_stitch_physics 0x91B2C3), its
+	/// vehicles and its turrets (Steel-Normal, vehicle_system_init 0xBB362A, turret_system_init 0xA43C00). Each is to be one of rfg_effect_materials.xtbl's
+	/// that the default bullets (rfg_bullet_groups.xtbl's Default group) have an effect on.
+	/// </summary>
+	static void HitMaterials( GameFiles game, IEnumerable<string> ground )
+	{
+		string Rows( string table ) => Table.Rows( game.Text( table ) ?? "" );
+		var physical = new Dictionary<string, string>();
+		foreach ( var row in Table.Elements( Rows( "rfg_materials.xtbl" ), "Material" ) )
+			physical[Table.First( row, "Name" ).ToLowerInvariant()] = Table.First( row, "EffectMaterial" ).ToLowerInvariant();
+		// A material's row has elements of the same name in it (as HitEffectLoader reads it)
+		var known = System.Text.RegularExpressions.Regex.Split( Rows( "rfg_effect_materials.xtbl" ), @"<Material>\s*(?=<Name>)" ).Skip( 1 ).Select( x => Table.First( x, "Name" ).ToLowerInvariant() ).ToHashSet();
+		var standard = Table.Elements( Rows( "rfg_bullet_groups.xtbl" ), "Bullet_Group" ).FirstOrDefault( x => Table.First( x, "Default" ).ToLowerInvariant() == "true" ) ?? "";
+		var shot = Table.Elements( Table.First( standard, "Effects" ), "Group" ).Where( x => Table.First( x, "Effect" ) != "" ).Select( x => Table.First( x, "Material" ).ToLowerInvariant() ).ToHashSet();
+		var wanted = ground.Select( x => (What: "ground", Material: x) ).ToList();
+		foreach ( string name in new[] { "Stone-Indestructo", "Steel-Normal" } ) wanted.Add( (name, physical.GetValueOrDefault( name.ToLowerInvariant(), "" )) );
+		var bad = wanted.Where( x => !known.Contains( x.Material ) || !shot.Contains( x.Material ) ).Select( x => $"{x.What} {x.Material}" ).ToList();
+		Console.WriteLine( $"hit materials: {string.Join( ", ", wanted.Select( x => $"{x.What} {x.Material}" ) )}; not one the default bullets have an effect on: {bad.Count} ({string.Join( ", ", bad )})" );
 	}
 }

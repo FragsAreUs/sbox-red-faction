@@ -55,17 +55,17 @@ public class MatfxLoader : ResourceLoader<GuerrillaMount>
 				}
 				var m = materials[index];
 				var textures = new List<string>();
-				foreach ( var (slot, texture) in m.Textures ) textures.Add( $"{Name( named, slot )}={texture}" );
+				foreach ( var (slot, texture) in m.Textures ) textures.Add( $"{NameOf( named, slot )}={texture}" );
 				var constants = new List<string>();
 				foreach ( var (name, value) in m.Constants )
-					constants.Add( $"{Name( named, name )}={Number( value.X )} {Number( value.Y )} {Number( value.Z )} {Number( m.Fourths.GetValueOrDefault( name ) )}" );
-				lines.Add( $"layer\t{Name( named, m.Shader )}\t{flags}\t{m.Flags}\t{string.Join( ',', textures )}\t{string.Join( ',', constants )}" );
+					constants.Add( $"{NameOf( named, name )}={Number( value.X )} {Number( value.Y )} {Number( value.Z )} {Number( m.Fourths.GetValueOrDefault( name ) )}" );
+				lines.Add( $"layer\t{NameOf( named, m.Shader )}\t{flags}\t{m.Flags}\t{string.Join( ',', textures )}\t{string.Join( ',', constants )}" );
 			}
 		}
 		return string.Join( '\n', lines );
 	}
 
-	static string Name( Dictionary<uint, string> named, uint hash ) => named.GetValueOrDefault( hash, hash.ToString( "x8" ) );
+	static string NameOf( Dictionary<uint, string> named, uint hash ) => named.GetValueOrDefault( hash, hash.ToString( "x8" ) );
 
 	static string Number( float value ) => value.ToString( "0.#####", CultureInfo.InvariantCulture );
 }

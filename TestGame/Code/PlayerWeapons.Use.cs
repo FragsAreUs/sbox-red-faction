@@ -714,7 +714,7 @@ public sealed partial class PlayerWeapons
 	}
 
 	/// <summary>What it hit counts as.</summary>
-	(string Material, string Shape) OnTo( SceneTraceResult hit ) => hit.GameObject.IsValid() && hit.GameObject.GetComponentInParent<SkinnedModelRenderer>() is not null ? ("flesh", "solid") : World?.SurfaceOf( hit ) ?? ("terrain", "solid");
+	(string Material, string Shape) OnTo( SceneTraceResult hit ) => HitEffects.Struck( World, hit );
 
 	/// <summary>People and what moves let a blow through, the ground and what never breaks don't.</summary>
 	static bool GoesThrough( SceneTraceResult hit ) => hit.GameObject.IsValid() && (hit.GameObject.GetComponentInParent<Rigidbody>() is not null || hit.GameObject.GetComponentInParent<SkinnedModelRenderer>() is not null);

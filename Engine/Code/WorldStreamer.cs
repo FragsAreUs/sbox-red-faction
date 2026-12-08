@@ -62,6 +62,8 @@ public sealed partial class WorldStreamer : Component
 		public string Name;
 		public ZoneData Data;
 		public bool Ready, Loading;
+		/// <summary>When it failed to load, if it did: it is loaded again after <see cref="RetryAfter"/>.</summary>
+		public float? FailedAt;
 		public readonly Dictionary<int, SceneObject> Drawn = new();
 		public readonly Dictionary<int, GameObject> Loose = new();
 		public readonly SceneObject[] Ground = new SceneObject[9];
@@ -113,15 +115,28 @@ public sealed partial class WorldStreamer : Component
 	/// <summary>Guerrilla draws its landmarks only from its far clip less 20 m out (455 m), behind all else: never close by.</summary>
 	const float LandmarksFrom = 455;
 	List<(string Name, Vector3 Corner)> _map;
-	BaseGameMount _mount;
+	BaseGameMount _kept;
+
+	/// <summary>
+	/// The mount, asked of s&amp;box again once the one kept is no longer mounted. Ours: the editor can mount it anew during Play;
+	/// the one kept then had no files (IsMounted false, no resources) and every zone read after it failed, leaving zones without ground.
+	/// </summary>
+	BaseGameMount Mount
+	{
+		get => _kept is null or { IsMounted: true } ? _kept : _kept = Sandbox.Mounting.Directory.Get( Edition.Ident ) ?? _kept;
+		set => _kept = value;
+	}
+
+	/// <summary>Seconds before a zone that failed to load is loaded again. Ours.</summary>
+	const float RetryAfter = 5;
 	int _reading;
 
 	protected override void OnStart() => _ = Start();
 
 	async Task Start()
 	{
-		_mount = await Sandbox.Mounting.Directory.Mount( Edition.Ident );
-		if ( _mount?.GetByPath( $"mount://{Edition.Ident}/zones.txt" ) is not { } loader || await loader.GetOrCreate() is not string text ) return;
+		Mount = await Sandbox.Mounting.Directory.Mount( Edition.Ident );
+		if ( Mount?.GetByPath( $"mount://{Edition.Ident}/zones.txt" ) is not { } loader || await loader.GetOrCreate() is not string text ) return;
 		_map = new();
 		foreach ( var name in text.Split( '\n' ) )
 		{
@@ -147,6 +162,8 @@ public sealed partial class WorldStreamer : Component
 			if ( away < LoadWithin && !_zones.ContainsKey( name ) ) _ = Load( _zones[name] = new Zone { Name = name, Loading = true } );
 			else if ( away > KeepWithin && _zones.TryGetValue( name, out var zone ) && !zone.Loading )
 				using ( Slow.Time( "unloading" ) ) Unload( zone );
+			else if ( _zones.TryGetValue( name, out var failed ) && failed.FailedAt is { } when && Time.Now - when > RetryAfter )
+				Unload( failed );
 		}
 
 		foreach ( var zone in _zones.Values.Where( x => x.Ready ).OrderBy( x => DistanceTo( x.Data.Corner, at ) ).ToList() )
@@ -178,9 +195,9 @@ public sealed partial class WorldStreamer : Component
 	{
 		try
 		{
-			var loader = _mount.GetByPath( $"mount://{Edition.Ident}/zones/{zone.Name}.zone" );
+			var loader = Mount.GetByPath( $"mount://{Edition.Ident}/zones/{zone.Name}.zone" );
 			zone.Data = await GameTask.RunInThreadAsync( async () => new ZoneData( (byte[])await loader.GetOrCreate() ) );
-			if ( _mount.GetByPath( $"mount://{Edition.Ident}/zones/{zone.Name}.objects" ) is { } listing )
+			if ( Mount.GetByPath( $"mount://{Edition.Ident}/zones/{zone.Name}.objects" ) is { } listing )
 				(zone.Links, zone.Uses, zone.Anchors, zone.Cutters, zone.Hinges) = await GameTask.RunInThreadAsync( async () =>
 					await listing.GetOrCreate() is string text
 						? (ZoneLinks.Read( text ), ZoneLinks.Uses( text ), ZoneLinks.Anchors( text ), Edition.IsArmageddon ? new() : ZoneShapeCutters.Read( text ),
@@ -207,6 +224,7 @@ public sealed partial class WorldStreamer : Component
 		catch ( Exception e )
 		{
 			Failed++;
+			zone.FailedAt = Time.Now;
 			Log.Warning( $"{zone.Name}: {e.Message}" );
 		}
 		finally
@@ -225,7 +243,10 @@ public sealed partial class WorldStreamer : Component
 		foreach ( var body in zone.Bodies ) body?.Remove();
 		foreach ( var building in zone.Buildings.Values ) building.Remove();
 		foreach ( var solid in zone.Solid.Values )
+		{
 			if ( solid.IsValid() ) solid.Remove();
+			if ( solid is not null ) _rocks.Remove( solid );
+		}
 		_zones.Remove( zone.Name );
 	}
 
@@ -294,7 +315,7 @@ public sealed partial class WorldStreamer : Component
 	async Task Grow( Zone zone, int number )
 	{
 		zone.GrowthAsked[number] = true;
-		var loader = _mount.GetByPath( $"mount://{Edition.Ident}/ground/{zone.Name}_{number}.vmdl/undergrowth.vmdl" );
+		var loader = Mount.GetByPath( $"mount://{Edition.Ident}/ground/{zone.Name}_{number}.vmdl/undergrowth.vmdl" );
 		if ( loader is null ) return;
 		var model = await Model.LoadAsync( loader.Path );
 		if ( !this.IsValid() || !_zones.ContainsValue( zone ) || model is null || model.IsError || model.MeshCount == 0 || zone.Growth[number] is not null ) return;
@@ -309,7 +330,7 @@ public sealed partial class WorldStreamer : Component
 	async Task ReadGround( Zone zone, int number )
 	{
 		zone.Asked[number] = true;
-		var loader = _mount.GetByPath( $"mount://{Edition.Ident}/ground/{zone.Name}_{number}.vmdl" );
+		var loader = Mount.GetByPath( $"mount://{Edition.Ident}/ground/{zone.Name}_{number}.vmdl" );
 		if ( loader is null ) return;
 		try
 		{
@@ -347,15 +368,15 @@ public sealed partial class WorldStreamer : Component
 		if ( _built.Contains( path ) ) return true;
 		if ( _building.Contains( path ) || _building.Count >= 4 ) return false;
 		// Its textures first: read here, they took 50-60 ms a zone
-		if ( _mount is GeoMod.Guerrilla.GuerrillaMount reads && !_farTexturesRead.Contains( zone ) )
+		if ( Mount is GeoMod.Guerrilla.GuerrillaMount reads && !_farTexturesRead.Contains( zone ) )
 		{
 			if ( _farTexturesReading.Count < 4 && _farTexturesReading.Add( zone ) ) _ = ReadFarTextures( reads, zone );
 			return false;
 		}
 		_building.Add( path );
-		if ( _mount is GeoMod.Guerrilla.GuerrillaMount guerrilla )
+		if ( Mount is GeoMod.Guerrilla.GuerrillaMount guerrilla )
 			using ( Slow.Time( "far material" ) ) guerrilla.FarGroundMaterial( zone );
-		else if ( _mount is GeoMod.Armageddon.ArmageddonMount armageddon )
+		else if ( Mount is GeoMod.Armageddon.ArmageddonMount armageddon )
 			using ( Slow.Time( "far material" ) ) armageddon.FarGroundMaterial( zone );
 		_ = BuildAhead( path );
 		return false;
@@ -377,7 +398,7 @@ public sealed partial class WorldStreamer : Component
 
 	async Task BuildAhead( string path )
 	{
-		var loader = _mount.GetByPath( path );
+		var loader = Mount.GetByPath( path );
 		try
 		{
 			if ( loader is GeoMod.Guerrilla.IMadeAhead ahead ) await GameTask.RunInThreadAsync( () => ahead.MakeAhead() );
@@ -420,7 +441,7 @@ public sealed partial class WorldStreamer : Component
 	{
 		var model = Model.Load( $"mount://{Edition.Ident}/zones/{name}.vmdl" );
 		_far[name] = model is null || model.IsError ? null : new SceneObject( Scene.SceneWorld, model, new Transform( corner ) ) { RenderingEnabled = false };
-		if ( _mount.GetByPath( $"mount://{Edition.Ident}/landmarks/{name}.vmdl" ) is not null && Model.Load( $"mount://{Edition.Ident}/landmarks/{name}.vmdl" ) is { IsError: false } landmark )
+		if ( Mount.GetByPath( $"mount://{Edition.Ident}/landmarks/{name}.vmdl" ) is not null && Model.Load( $"mount://{Edition.Ident}/landmarks/{name}.vmdl" ) is { IsError: false } landmark )
 			_landmarks[name] = new SceneObject( Scene.SceneWorld, landmark, new Transform( corner ) ) { RenderingEnabled = false };
 	} );
 
@@ -483,9 +504,9 @@ public sealed partial class WorldStreamer : Component
 
 	async Task ReadAhead( string name, uint uid )
 	{
-		var loader = _mount.GetByPath( $"mount://{Edition.Ident}/buildings/{name}.vmdl/object_{uid}.pieces" );
+		var loader = Mount.GetByPath( $"mount://{Edition.Ident}/buildings/{name}.vmdl/object_{uid}.pieces" );
 		// Its textures apart: what stands on it waits for its pieces
-		var textures = _mount.GetByPath( $"mount://{Edition.Ident}/buildings/{name}.vmdl/textures.txt" );
+		var textures = Mount.GetByPath( $"mount://{Edition.Ident}/buildings/{name}.vmdl/textures.txt" );
 		try
 		{
 			if ( loader is not null ) await GameTask.RunInThreadAsync( async () => { await loader.GetOrCreate(); } );
@@ -514,6 +535,7 @@ public sealed partial class WorldStreamer : Component
 		{
 			if ( zone.Buildings.Remove( index, out var building ) ) building.Remove();
 			if ( zone.Solid.Remove( index, out var body ) && body.IsValid() ) body.Remove();
+			if ( body is not null ) _rocks.Remove( body );
 		}
 		for ( int n = 0; n < zone.Data.Things.Count; n++ )
 		{
@@ -549,7 +571,19 @@ public sealed partial class WorldStreamer : Component
 		foreach ( var part in model.Physics.Parts )
 			foreach ( var mesh in part.Meshes ) body.AddShape( mesh, global::Transform.Zero, false, false );
 		zone.Solid[index] = body;
+		if ( thing.Rock ) _rocks.Add( body );
 	} );
+
+	/// <summary>The bodies of the rocks solid whole, of <see cref="RockMaterial"/>.</summary>
+	readonly HashSet<PhysicsBody> _rocks = new();
+
+	/// <summary>
+	/// What a rock is of: Guerrilla's rocks (the terrain's stitch pieces) are all Stone-Indestructo, which counts as stone
+	/// (terrain_instantiate_stitch_physics RM 0x91B2C3 gives their bodies it and its EffectMaterial, 0x91B2DE). What a shot hits is of
+	/// what its body is: obj_zone::get_effect_material (0xA71780) reads the layer map only for the ground's body, and another's own
+	/// material (havok_get_property 4, 0xA718BC). Null where the game has none such.
+	/// </summary>
+	static string RockMaterial => HitEffectLists.Now?.OfPhysical( "Stone-Indestructo" );
 
 	/// <summary>Physics for the loose props near the viewer, once what they lie on is solid; those far away again stay where they are.</summary>
 	bool MakeLoose( Zone zone, Vector3 at, Stopwatch watch )
@@ -637,7 +671,7 @@ public sealed partial class WorldStreamer : Component
 	{
 		// Its pieces tell what it is of; one without any, its kind does
 		if ( (await HitEffectLists.Read()).ThingOf( thing.Kind )?.Material is { } material && prop.IsValid() ) prop.Surface = (material, null);
-		var loader = _mount.GetByPath( $"mount://{Edition.Ident}/buildings/{thing.Name}.vmdl/object_{thing.Uid}.pieces" );
+		var loader = Mount.GetByPath( $"mount://{Edition.Ident}/buildings/{thing.Name}.vmdl/object_{thing.Uid}.pieces" );
 		if ( loader is null ) return;
 		var file = await GameTask.RunInThreadAsync( async () => await loader.GetOrCreate() is byte[] bytes ? new PieceFile( bytes ) : null );
 		await GameTask.MainThread();
@@ -652,7 +686,7 @@ public sealed partial class WorldStreamer : Component
 		try
 		{
 			if ( thing.Rock ) (file, models) = await (rock ?? RockPieces?.Invoke( thing ) ?? Task.FromResult<(PieceFile, Func<string, Model>)?>( null )) ?? default;
-			else if ( _mount.GetByPath( $"mount://{Edition.Ident}/buildings/{thing.Name}.vmdl/object_{thing.Uid}.pieces" ) is { } loader )
+			else if ( Mount.GetByPath( $"mount://{Edition.Ident}/buildings/{thing.Name}.vmdl/object_{thing.Uid}.pieces" ) is { } loader )
 				file = await GameTask.RunInThreadAsync( async () => await loader.GetOrCreate() is byte[] bytes ? new PieceFile( bytes ) : null );
 		}
 		catch ( Exception e ) { Log.Warning( $"{thing.Name}: {e.Message}" ); }
@@ -667,6 +701,7 @@ public sealed partial class WorldStreamer : Component
 				foreach ( var part in model.Physics.Parts )
 					foreach ( var mesh in part.Meshes ) whole.AddShape( mesh, global::Transform.Zero, false, false );
 				zone.Solid[index] = whole;
+				_rocks.Add( whole );
 			}
 			zone.Reading.Remove( index );
 			return;
@@ -916,6 +951,7 @@ public sealed partial class WorldStreamer : Component
 		if ( !_zones.TryGetValue( zone, out var its ) ) return;
 		its.Gone.Add( index );
 		if ( its.Solid.Remove( index, out var body ) && body.IsValid() ) body.Remove();
+		if ( body is not null ) _rocks.Remove( body );
 		if ( its.Drawn.Remove( index, out var drawn ) ) drawn.Delete();
 	}
 
@@ -1013,12 +1049,13 @@ public sealed partial class WorldStreamer : Component
 			bool waits = Waits( building );
 			foreach ( var chunk in building.Chunks )
 			{
-				// Further away there is no ground it could lie on, but round where a shot went off (Around); what hangs on a joint needs none, and
-				// waits for what it hangs on (WorldStreamer.Joints)
+				// Further away there is no ground it could lie on, but round where a shot went off (Around); what flies goes on till it lands (Flies);
+				// what hangs on a joint needs none, and waits for what it hangs on (WorldStreamer.Joints)
 				if ( chunk.Going > 0 ) continue;
 				float off = chunk.Middle.Distance( at );
 				bool shot = off > hold && Wanted( chunk.Middle );
-				if ( off > hold && !shot || waits ) chunk.Hold( true );
+				bool flies = off > hold && !shot && !waits && Flies( chunk );
+				if ( off > hold && !shot && !flies || waits ) chunk.Hold( true );
 				else if ( off < free || Joined( chunk ) || shot ) chunk.Hold( false );
 				if ( !chunk.Large ) loose++;
 			}
@@ -1042,6 +1079,26 @@ public sealed partial class WorldStreamer : Component
 	}
 
 	readonly List<WorldBuilding> _updating = new();
+
+	/// <summary>
+	/// Ours. Whether a part farther than loose parts move still flies: one that was moving as it went there goes on, as in Guerrilla, whose world
+	/// is solid all through (<see cref="Around"/>), where it would have been held still in the air. Over ground that isn't solid it is set on the
+	/// ground's height as it comes down to it, and held there; one that lies still is held where it is.
+	/// </summary>
+	bool Flies( WorldBuilding.Chunk chunk )
+	{
+		if ( chunk.Held || !chunk.Body.IsValid() || chunk.Body.Sleeping ) return false;
+		// One that has hardly moved for a second (WorldBuilding.CalmDown) lies somewhere and is held, awake or not: in flight gravity alone changes
+		// its speed by 9.8 m/s a second. A pile of thousands of parts doesn't fall asleep by itself once a slow frame has shaken it, and they cost
+		// physics every frame (8,500 awake past 90 m: 34 ms)
+		if ( chunk.Still >= 1 ) return false;
+		if ( GroundSolidUnder( chunk.Middle ) ) return true;
+		if ( HeightAt( chunk.Middle ) is not { } height ) return false;
+		float low = chunk.Body.GetBounds().Mins.z;
+		if ( low > height ) return true;
+		chunk.Body.Position += Vector3.Up * (height - low);
+		return false;
+	}
 
 	IEnumerable<(BBox Box, float Mass)> LooseIn( BBox box )
 	{
@@ -1120,6 +1177,8 @@ public sealed partial class WorldStreamer : Component
 			return (piece.Material, piece.Shape);
 		}
 		if ( thing.IsValid() && thing.GetComponentInParent<IWorldSurface>() is { Surface: not null } prop ) return prop.Surface.Value;
+		// A rock is the ground's object as the ground is, so of the same shape (rfg_material_get_shape_type by the object's box, 0x725810)
+		if ( shape?.Body is { } body && _rocks.Contains( body ) && RockMaterial is { } rock ) return (rock, "solid");
 		return (GroundAt( place ), "solid");
 	}
 

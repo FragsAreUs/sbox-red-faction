@@ -46,7 +46,8 @@ public sealed class VehicleCamera
 		var velocity = _vehicle.Velocity / M;
 		float speed = velocity.Length;
 		Look( delta );
-		if ( !_vehicle.Data.IsTank )
+		// Ours: not behind a walker, which turns to where the camera looks (its camera is unread)
+		if ( !_vehicle.Data.IsTank && _vehicle.Walker is null )
 		{
 			TrackHill( velocity );
 			Swing( dynamics, speed, delta );
@@ -122,7 +123,7 @@ public sealed class VehicleCamera
 	/// <summary>Comes nearer where something is in between.</summary>
 	void Nearer( Vector3 place, Vector3 back, float delta )
 	{
-		var hit = _vehicle.Scene.Trace.Sphere( Size * M, place, place + back ).IgnoreGameObjectHierarchy( _vehicle.GameObject ).WithoutTags( "player" ).Run();
+		var hit = _vehicle.Scene.Trace.Sphere( Size * M, place, place + back ).IgnoreGameObjectHierarchy( _vehicle.GameObject ).WithoutTags( WalkerBody.PartTag, "player" ).Run();
 		float part = hit.Hit && !hit.StartedSolid ? hit.Fraction : 1;
 		if ( part < _free ) _free = hit.Body.IsValid() && hit.Body.BodyType == PhysicsBodyType.Dynamic ? MathF.Max( part, _free - 5 * delta ) : part;
 		else _free = MathF.Min( part, _free + delta );

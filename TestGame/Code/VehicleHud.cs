@@ -6,7 +6,7 @@ namespace RfgMountTest;
 /// nothing (0x8B3443): turret::should_autoaim (RM 0xA72610) is true for a player in the driver's seat of anything but a tank (vehicle_is_tank), so
 /// of what he drives only a tank's gun has a reticle. Its ammunition has no end (has_unlimited_magazine_ammo), so no rounds are shown. Ours: with
 /// rfg_vehicle_gunner he aims every gun himself, so the first of his has its reticle too.
-/// Not shown: the overheat meter (our turrets' guns have no heat yet: a tank's is its second gun's, use_secondary_weapon_heat), the reticle's
+/// The overheat meter (<see cref="DrawOverheat"/>) is of the gun he operates, its reticle shown or not. Not shown: the reticle's
 /// coming in (reticule_scale from 1.5, reticule_alpha) and the targeting tints (green at a friend, red at an enemy).
 /// </summary>
 public static class VehicleHud
@@ -18,27 +18,77 @@ public static class VehicleHud
 	public static VehicleTurret Aimed( VehicleDriver driver )
 	{
 		if ( driver?.Vehicle is not { } vehicle || !driver.Drives ) return null;
+		// A gunner aims his seat's gun himself. Ours: its reticle as a standing turret's (a gunner's HUD is unread)
+		if ( driver.Manned is { } manned ) return manned;
+		if ( !driver.AtWheel ) return null;
 		if ( !vehicle.Data.IsTank && !GuerrillaVehicle.Gunner ) return null;
 		return vehicle.Turrets.FirstOrDefault( x => x.Seat == "driver" ) ?? (GuerrillaVehicle.Gunner ? vehicle.Turrets.FirstOrDefault() : null);
 	}
 
 	public static void Draw( ref Painter painter, VehicleDriver driver )
 	{
-		if ( Aimed( driver ) is not { } turret || VehicleGuns.Data( turret.Weapon ) is not { } data ) return;
+		var reticle = Reticle( ref painter, driver );
+		if ( driver?.Operated is { } operated ) DrawOverheat( ref painter, operated, reticle );
+	}
+
+	/// <summary>Draws the reticle of the gun he aims himself, if he does; its picture's name.</summary>
+	static string Reticle( ref Painter painter, VehicleDriver driver )
+	{
+		if ( Aimed( driver ) is not { } turret || VehicleGuns.Data( turret.Weapon ) is not { } data ) return null;
 		string name = turret.Weapon, reticle = data.Reticle, second = null;
 		float secondScale = 1;
 		bool tank = name is "turret_mediumtank" or "turret_heavytank";
 		// fire_change's own pictures for three guns: the tanks' and the jetter's, each with a second reticle for its second gun
 		if ( tank ) (reticle, second) = ("ui_hud_reti_tank", "ui_hud_reti_tankturret");
 		else if ( name == "turret_jetter_rocket" ) (reticle, second, secondScale) = ("ui_hud_reti_rockets", "ui_hud_reti_assault2", 0.8f);
-		if ( string.IsNullOrEmpty( reticle ) ) return;
+		if ( string.IsNullOrEmpty( reticle ) ) return null;
 		var middle = GuerrillaHud.AtMiddle( new Vector2( 640, 360 ) );
 		// Its reload meter: the grinder's, under the reticle (FUDGE: 10 lower for a tank, 50 for the jetter)
 		if ( tank || name == "turret_jetter_rocket" ) DrawReload( ref painter, middle, Reloaded( turret, data ), tank ? 10 : 50 );
-		// can_fire: our turrets' guns always can (no heat), so at ALPHA_MAX_RETIC
-		WeaponHud.DrawReticle( ref painter, reticle, true );
+		// can_fire: not while it is overheated (weapon::can_fire); then at ALPHA_MIN_RETIC
+		WeaponHud.DrawReticle( ref painter, reticle, !Hot( turret, data ).Overheated );
 		// reticule_target_ridingshotgun: at alpha 1 while the second gun can fire, else 0.33 (secondary_can_fire); ours: always can
 		if ( second is not null ) DrawPicture( ref painter, second, middle, secondScale, Yellow );
+		return reticle;
+	}
+
+	/// <summary>Whose heat the meter shows: a gun flagged use_secondary_weapon_heat (the tanks' cannons, the jetter's rockets) shows its second gun's
+	/// (hud_ui_weapons_process_weapon_fire_info RM 0x8B33F8: the coaxial machine gun's).</summary>
+	static (float Percent, bool Overheated) Hot( VehicleTurret turret, WeaponData data )
+	{
+		var name = data.Flag( "use secondary weapon heat" ) && turret.SecondWeapon is not null ? turret.SecondWeapon : turret.Weapon;
+		return turret.Owner.Scene?.GetSystem<VehicleGuns>()?.HeatOf( turret, name ) ?? (0, false);
+	}
+
+	/// <summary>The overheat meter's blink: ammo_main's alpha from 1 to 0 in this long, over and over (overheat_tween1).</summary>
+	const float Blink = 0.403729f;
+
+	/// <summary>
+	/// rfg_ui_hud_reticles.lua's overheat meter (fire_change), of the gun he operates, whoever's turret it is (human::get_equipped_weapon RM 0xA7B390:
+	/// the manned turret's), shown while overheat_percent, its heat x 100 cut to a whole number, is over 0, whether or not its reticle is: overheat_fill
+	/// (a 1 x 1 square) over its black shadow (0.667, 1 off, behind) is overheat_percent x 0.7 wide and 5 high from its left, in the 81 x 14
+	/// ui_hud_overheatbox at (-4.29, -2.93); the meter (overheat_meter) at (8.05, 5.67) in ammo_main, which sits at y 350.51 and the reticle's x plus
+	/// half its width (702.18 without one), alpha 0.80. Tinted yellow (0.92, 0.80, 0) under 50, towards red from 50 to 100 (green 0.8 x (1 - (p - 50) / 50)),
+	/// red (0.92, 0, 0) overheated, when ammo_main blinks (<see cref="Blink"/>). Ours: the blink starts again from 1 (loop_mode "cycle" unread);
+	/// ammo_main's own yellow isn't laid over the meter's (how Vint mixes a group's tint into its children's is unread).
+	/// </summary>
+	public static void DrawOverheat( ref Painter painter, VehicleTurret turret, string reticle )
+	{
+		if ( VehicleGuns.Data( turret.Weapon ) is not { } data ) return;
+		var (heat, overheated) = Hot( turret, data );
+		int percent = (int)(heat * 100);
+		if ( percent <= 0 ) return;
+		var tint = overheated ? new Color( 0.92f, 0, 0 ) : percent < 50 ? Yellow : new Color( 0.92f, 0.8f * (1 - (percent - 50) / 50f), 0 );
+		float alpha = 0.8f;
+		if ( overheated ) alpha *= 1 - Time.Now % Blink / Blink;
+		float x = 702.18f;
+		if ( GuerrillaHud.Picture( reticle ) is { } picture ) x = 640 + picture.Size.x / (Edition.Ident == "rfgr" ? 4 : 1) / 2;
+		float unit = GuerrillaHud.Unit;
+		var meter = GuerrillaHud.AtMiddle( new Vector2( x, 350.51f ) ) + new Vector2( 8.05f, 5.67f ) * unit;
+		var fill = new Vector2( percent * 0.7f, 5 ) * unit;
+		GuerrillaHud.Fill( ref painter, new Rect( meter + new Vector2( 0.667f, 1 ) * unit, fill ), Color.Black.WithAlpha( alpha ) );
+		GuerrillaHud.Fill( ref painter, new Rect( meter, fill ), tint.WithAlpha( alpha ) );
+		GuerrillaHud.Texture( ref painter, GuerrillaHud.Picture( "ui_hud_overheatbox" ), new Rect( meter + new Vector2( -4.29f, -2.93f ) * unit, new Vector2( 81, 14 ) * unit ), tint.WithAlpha( alpha ) );
 	}
 
 	/// <summary>

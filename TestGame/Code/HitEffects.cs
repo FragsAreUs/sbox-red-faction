@@ -108,6 +108,24 @@ public sealed class HitEffects : GameObjectSystem<HitEffects>, IHitEffects
 		return tints;
 	}
 
+	/// <summary>
+	/// What a shot or a blow hit counts as: the material Guerrilla's raycast finds on what it hit (raycast_output::add_hit RM 0x835790: an
+	/// object's own get_effect_material, else its body's). A person is flesh (human::get_effect_material 0xA07EF0); a vehicle, a turret or a
+	/// loose prop is what it says it is of (<see cref="IWorldSurface"/>); else what the world has there: a building's piece, a rock, the ground.
+	/// </summary>
+	public static (string Material, string Shape) Struck( WorldStreamer world, SceneTraceResult hit ) =>
+		hit.GameObject.IsValid() && hit.GameObject.GetComponentInParent<IWorldSurface>() is null && hit.GameObject.GetComponentInParent<SkinnedModelRenderer>() is not null
+			? ("flesh", "solid")
+			: world?.SurfaceOf( hit ) ?? ("terrain", "solid");
+
+	/// <summary>
+	/// What a vehicle or a turret is of: Steel-Normal, each shaped by its box (rfg_material_get_shape_type 0x725810). Guerrilla's vehicles are
+	/// (DEFAULT_VEHICLE_PHYSICAL_MATERIAL_NAME, vehicle_system_init 0xBB362A), and its turrets (DEFAULT_TURRET_PHYSICAL_MATERIAL_NAME,
+	/// turret_system_init 0xA43C00, which set_material_properties gives each, 0xA20A8A). Null until the lists are read.
+	/// </summary>
+	public static (string Material, string Shape)? Steel( Model model ) =>
+		HitEffectLists.Now?.OfPhysical( "Steel-Normal" ) is { } steel ? (steel, model is null ? "solid" : PieceFile.ShapeOf( model.Bounds.Size )) : null;
+
 	/// <summary>A weapon's shot hits something.</summary>
 	public void Shot( WeaponHit hit, (string Material, string Shape) on )
 	{

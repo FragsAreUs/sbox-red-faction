@@ -18,21 +18,24 @@ public sealed class Footsteps
 	readonly Dictionary<(string Material, string Shape), Step> _steps = new();
 	readonly Dictionary<(string Material, string Shape), Jump> _jumps = new();
 
+	/// <summary>A row of footsteps.xtbl by its name, as a vehicle's Rig/Footsteps names it (Walker_Civ_PC), or null.</summary>
+	public static Task<Footsteps> Named( string set ) => Of( null, set );
+
 	/// <summary>A character's, or null.</summary>
-	public static async Task<Footsteps> Of( string character )
+	public static async Task<Footsteps> Of( string character, string set = null )
 	{
 		var mount = await Sandbox.Mounting.Directory.Mount( Edition.Ident );
 		if ( mount?.GetByPath( $"mount://{Edition.Ident}/footsteps.txt" ) is not { } loader || await loader.GetOrCreate() is not string list ) return null;
-		string wanted = null;
+		string wanted = set?.ToLowerInvariant();
 		Footsteps found = null;
 		foreach ( var line in list.Split( '\n' ) )
 		{
 			var parts = line.Split( '\t' );
-			if ( parts[0] == "person" && parts[1] == character.ToLowerInvariant() ) wanted ??= parts[2];
+			if ( parts[0] == "person" && character is not null && parts[1] == character.ToLowerInvariant() ) wanted ??= parts[2];
 			else if ( parts[0] == "set" )
 			{
 				if ( found is not null ) break;
-				if ( parts[1] == wanted ) found = new Footsteps { Walking = parts[2], Running = parts[3], Jumping = parts[4], Landing = parts[5] };
+				if ( string.Equals( parts[1], wanted, StringComparison.OrdinalIgnoreCase ) ) found = new Footsteps { Walking = parts[2], Running = parts[3], Jumping = parts[4], Landing = parts[5] };
 			}
 			else if ( found is null ) continue;
 			else if ( parts[0] == "step" ) Add( found._steps, parts[1], parts[2], new Step( parts[3], parts[4], parts[5], parts[6] ) );

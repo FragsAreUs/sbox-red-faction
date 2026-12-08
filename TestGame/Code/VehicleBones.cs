@@ -213,9 +213,13 @@ public sealed class VehicleBones
 		return MathF.Abs( speed ) < 0.01f ? 0 : speed;
 	}
 
+	/// <summary>Where the chassis is moved to, in the vehicle's axes; null: where it is made (only a walker's moves, <see cref="WalkerBody"/>).</summary>
+	public Transform? Chassis { get; set; }
+
 	/// <summary>Puts the model's bones where the parts are.</summary>
 	public void Pose( SceneModel model, Transform world )
 	{
+		if ( Chassis is { } chassis ) model.SetBoneWorldTransform( 0, world.ToWorld( chassis ) );
 		foreach ( var part in _shape.Parts )
 		{
 			var moved = Moved( part.Bone );
@@ -224,7 +228,8 @@ public sealed class VehicleBones
 		foreach ( var light in _shape.Lights )
 		{
 			bool on = light.Kind switch { "Brake" => BrakeLights, "Reverse" => ReverseLights, "Head" or "Tail" or "Fog" => HeadLights, _ => false };
-			var moved = Moved( light.Parent );
+			// One on the chassis moves with it, if it moves
+			var moved = light.Parent == 0 && Chassis is { } carried ? carried : Moved( light.Parent );
 			var place = world.ToWorld( new Transform( moved.PointToWorld( light.Place ), moved.Rotation ) );
 			bool hidden = _hidden.Contains( light.Parent );
 			model.SetBoneWorldTransform( light.Off, place.WithScale( on || hidden ? 0 : 1 ) );

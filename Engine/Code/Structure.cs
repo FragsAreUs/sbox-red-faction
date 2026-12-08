@@ -182,7 +182,9 @@ public sealed partial class Structure
 	}
 
 	/// <summary>Damage to a piece: its hold on the ground first, then its links by how near they are. Returns whether some of that gave way.</summary>
-	public bool Damage( int n, float damage, Vector3 at )
+	/// <param name="breakAll">Every link it reaches breaks, whatever the damage: a hit of a vehicle flagged Force_Break_Links (the civilian walkers;
+	/// rfg_dyn_apply_damage_to_subpiece RM 0x732E75). Its hold on the ground still wears as ever.</param>
+	public bool Damage( int n, float damage, Vector3 at, bool breakAll = false )
 	{
 		var piece = File.Pieces[n];
 		Touched = true;
@@ -210,6 +212,13 @@ public sealed partial class Structure
 		foreach ( int link in piece.Links )
 		{
 			if ( _left[link] <= 0 || _left[link] >= float.MaxValue ) continue;
+			if ( breakAll )
+			{
+				_left[link] = 0;
+				Broke( link );
+				broke = true;
+				continue;
+			}
 			var (a, b, area) = File.Links[link];
 			var other = File.Pieces[a == n ? b : a];
 			float near = ((1 - at.DistanceSquared( Between( piece.Box, other ) ) / across) * area).Clamp( 0.01f, 1 );
