@@ -618,26 +618,37 @@ public sealed partial class WorldBuilding
 		using ( Slow.Time( "growing" ) ) Grow( delta );
 		_updating.Clear();
 		_updating.AddRange( Chunks );
+		// Each step's time is added up over the parts and told once (Slow.Add): a timing of its own for each step of each of thousands of
+		// loose parts cost milliseconds a frame
+		long removing = 0, going = 0, drawing = 0, calming = 0, hits = 0, through = 0, leaning = 0, pressing = 0;
+		int removed = 0, gone = 0, drawn = 0, looked = 0;
 		foreach ( var chunk in _updating )
 		{
+			long at = Stopwatch.GetTimestamp(), now;
 			if ( !chunk.Body.IsValid() )
 			{
-				using ( Slow.Time( "removing" ) ) Remove( chunk );
+				Remove( chunk );
+				removing += Stopwatch.GetTimestamp() - at;
+				removed++;
 				continue;
 			}
 			chunk.Age += delta;
 			if ( chunk.Going > 0 )
 			{
-				using ( Slow.Time( "going" ) ) Goes( chunk, delta );
+				Goes( chunk, delta );
+				going += Stopwatch.GetTimestamp() - at;
+				gone++;
 				continue;
 			}
 			bool asleep = chunk.Body.Sleeping;
 			if ( !asleep )
 			{
-				using var drawing = Slow.Time( "parts drawn" );
+				at = Stopwatch.GetTimestamp();
 				var place = chunk.Body.Transform;
 				foreach ( int n in chunk.Pieces )
-					if ( _pieces.TryGetValue( n, out var drawn ) ) drawn.Transform = place.ToWorld( new Transform( File.Pieces[n].Centre ) );
+					if ( _pieces.TryGetValue( n, out var piece ) ) piece.Transform = place.ToWorld( new Transform( File.Pieces[n].Centre ) );
+				drawing += Stopwatch.GetTimestamp() - at;
+				drawn++;
 			}
 			// One asleep that nothing touches, not leaning over nor heavy, stays as it is: its physics isn't asked again until it wakes
 			if ( asleep && chunk.Touches.Count == 0 && chunk.Leans is null && chunk.Heavy == 0 )
@@ -649,23 +660,36 @@ public sealed partial class WorldBuilding
 				Plough( chunk );
 				continue;
 			}
-			using ( Slow.Time( "calming" ) )
-			{
-				CalmDown( chunk, delta );
-				Rest( chunk, delta );
-			}
-			using ( Slow.Time( "hits" ) ) Hit( world, chunk );
-			using ( Slow.Time( "going through" ) ) GoThrough( world, chunk, delta );
-			using ( Slow.Time( "leaning" ) )
-			{
-				UpdateHeavy( chunk, delta );
-				UpdateLean( chunk );
-			}
-			using ( Slow.Time( "pressing" ) ) Press( chunk, delta );
+			looked++;
+			at = Stopwatch.GetTimestamp();
+			CalmDown( chunk, delta );
+			Rest( chunk, delta );
+			now = Stopwatch.GetTimestamp();
+			calming += now - at;
+			Hit( world, chunk );
+			at = Stopwatch.GetTimestamp();
+			hits += at - now;
+			GoThrough( world, chunk, delta );
+			now = Stopwatch.GetTimestamp();
+			through += now - at;
+			UpdateHeavy( chunk, delta );
+			UpdateLean( chunk );
+			at = Stopwatch.GetTimestamp();
+			leaning += at - now;
+			Press( chunk, delta );
+			pressing += Stopwatch.GetTimestamp() - at;
 			(chunk.WasVelocity, chunk.WasSpin, chunk.WasMiddle) = (chunk.Velocity, chunk.Spin, chunk.Middle);
 			(chunk.Velocity, chunk.Spin, chunk.Middle) = (chunk.Body.Velocity, chunk.Body.AngularVelocity, chunk.Body.MassCenter);
 			Plough( chunk );
 		}
+		Slow.Add( "removing", removing, removed );
+		Slow.Add( "going", going, gone );
+		Slow.Add( "parts drawn", drawing, drawn );
+		Slow.Add( "calming", calming, looked );
+		Slow.Add( "hits", hits, looked );
+		Slow.Add( "going through", through, looked );
+		Slow.Add( "leaning", leaning, looked );
+		Slow.Add( "pressing", pressing, looked );
 		if ( Structure.Touched )
 			using ( Slow.Time( "carrying" ) ) Test();
 		Settle();

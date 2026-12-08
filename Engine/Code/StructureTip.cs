@@ -39,6 +39,27 @@ public sealed partial class Structure
 	/// <summary>As it is now, to look at while this one goes on.</summary>
 	public Structure Copy() => new( this );
 
+	/// <summary>
+	/// The same as <see cref="Copy"/>, into a copy made of it before that nothing looks at any more: its arrays are filled anew, not made again.
+	/// A new copy if there is none, or it is of another.
+	/// </summary>
+	public Structure CopyInto( Structure into )
+	{
+		if ( into is null || into.File != File || into._hold != _hold || into._ties != _ties ) return Copy();
+		Array.Copy( _left, into._left, _left.Length );
+		Array.Copy( _part, into._part, _part.Length );
+		Array.Copy( _anchored, into._anchored, _anchored.Length );
+		Array.Clear( into._push );
+		Array.Clear( into._hit );
+		(into._tipsWhole, into._parts, into._mending) = (_tipsWhole, _parts, null);
+		into._broken.Clear();
+		into._cracked.Clear();
+		into._awaited.Clear();
+		into.Lay.Clear();
+		(into.Touched, into._standingBroke) = (false, false);
+		return into;
+	}
+
 	/// <summary>The links that hold a part of it that hangs over too far; none if nothing does.</summary>
 	/// <param name="lies">What lies on each piece, in kilograms.</param>
 	public List<int> Tears( float[] lies = null )
@@ -46,14 +67,29 @@ public sealed partial class Structure
 		if ( TipTimes <= 0 ) return new();
 		_tipsWhole ??= TipsWhole();
 		float worst = 0;
-		List<Hold> tears = null;
+		// The holds of the worst so far are copied out: the list Tips gives is filled anew for the next
+		var tears = _worst ??= new();
+		tears.Clear();
 		foreach ( var (step, ratio, holds) in AllTips( lies ) )
 		{
 			float its = ratio / MathF.Max( 1 / TipTimes, _tipsWhole[step] * MoreThanWhole );
-			if ( its > worst ) (worst, tears) = (its, holds);
+			if ( its <= worst ) continue;
+			worst = its;
+			tears.Clear();
+			tears.AddRange( holds );
 		}
 		return worst < 1 ? new() : tears.Select( x => x.Link ).Distinct().ToList();
 	}
+
+	/// <summary>
+	/// Lists the tipping test fills anew each time, kept with the structure (with the copy the test runs on, which is kept too): made anew for
+	/// each group at each height they were most of what buildings that came down made of garbage, on the threads the tests run on.
+	/// </summary>
+	List<Hold> _worst, _holds;
+	List<int> _group, _standingNow;
+	List<Vector2> _points, _distinct, _hull;
+	HashSet<Vector2> _pointsSeen;
+	List<(Vector2 Point, int Order)> _sorting;
 
 	/// <summary>Takes over what a copy found out.</summary>
 	public void Learn( Structure copy ) => _tipsWhole = copy._tipsWhole;
@@ -78,7 +114,8 @@ public sealed partial class Structure
 
 	IEnumerable<(int Step, float Ratio, List<Hold> Holds)> AllTips( float[] lies )
 	{
-		var standing = new List<int>();
+		var standing = _standingNow ??= new();
+		standing.Clear();
 		for ( int n = 0; n < _part.Length; n++ )
 			if ( _part[n] == 0 ) standing.Add( n );
 		if ( standing.Count < 2 ) yield break;
@@ -97,8 +134,11 @@ public sealed partial class Structure
 		{
 			if ( seen[from] || File.Pieces[from].Centre.z < height ) continue;
 			seen[from] = true;
-			var group = new List<int> { from };
-			var holds = new List<Hold>();
+			var group = _group ??= new();
+			group.Clear();
+			group.Add( from );
+			var holds = _holds ??= new();
+			holds.Clear();
 			float mass = 0;
 			Vector2 centre = default;
 			bool held = false;
@@ -146,9 +186,10 @@ public sealed partial class Structure
 	}
 
 	/// <summary>How far out of what holds it a place is, and where that ends towards it.</summary>
-	static (float Over, Vector2 Edge) Over( Vector2 place, List<Hold> holds )
+	(float Over, Vector2 Edge) Over( Vector2 place, List<Hold> holds )
 	{
-		var points = new List<Vector2>();
+		var points = _points ??= new();
+		points.Clear();
 		foreach ( var hold in holds )
 		{
 			points.Add( hold.From );
@@ -244,14 +285,36 @@ public sealed partial class Structure
 			if ( _part[n] == 0 && !_anchored[n] && (File.Pieces[n].Flags & Unbreakable) == 0 && box.Contains( File.Pieces[n].Centre ) ) ComeOff( n );
 	}
 
+	/// <summary>By x, then y, then as given.</summary>
+	static int ByPlace( (Vector2 Point, int Order) a, (Vector2 Point, int Order) b )
+	{
+		int x = a.Point.x.CompareTo( b.Point.x );
+		if ( x != 0 ) return x;
+		int y = a.Point.y.CompareTo( b.Point.y );
+		return y != 0 ? y : a.Order.CompareTo( b.Order );
+	}
+
 	static float Turn( Vector2 a, Vector2 b, Vector2 c ) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 
-	/// <summary>The outermost of some places, in order to the left.</summary>
-	static List<Vector2> Around( List<Vector2> points )
+	/// <summary>
+	/// The outermost of some places, in order to the left: in a list of the structure's, filled anew the next time. As Distinct, OrderBy x and
+	/// ThenBy y did: each place once, as first given, sorted by x then y, those that sort alike in the order given.
+	/// </summary>
+	List<Vector2> Around( List<Vector2> points )
 	{
-		var sorted = points.Distinct().OrderBy( x => x.x ).ThenBy( x => x.y ).ToList();
+		var seen = _pointsSeen ??= new();
+		var sorting = _sorting ??= new();
+		seen.Clear();
+		sorting.Clear();
+		foreach ( var point in points )
+			if ( seen.Add( point ) ) sorting.Add( (point, sorting.Count) );
+		sorting.Sort( ByPlace );
+		var sorted = _distinct ??= new();
+		sorted.Clear();
+		foreach ( var (point, _) in sorting ) sorted.Add( point );
 		if ( sorted.Count < 3 ) return sorted;
-		var hull = new List<Vector2>();
+		var hull = _hull ??= new();
+		hull.Clear();
 		for ( int side = 0; side < 2; side++ )
 		{
 			int first = hull.Count;

@@ -26,6 +26,17 @@ public static class Slow
 		}
 	}
 
+	/// <summary>
+	/// Adds what was timed apart, in <see cref="Stopwatch"/> ticks, so many times: a loop over thousands of loose parts that times each step of
+	/// each with its own <see cref="Time"/> spent milliseconds a frame on the timings alone.
+	/// </summary>
+	public static void Add( string what, long ticks, int times )
+	{
+		if ( times == 0 ) return;
+		var (time, count) = s_spent.GetValueOrDefault( what );
+		s_spent[what] = (time + ticks * 1000.0 / Stopwatch.Frequency, count + times);
+	}
+
 	/// <summary>Once a frame.</summary>
 	public static void Tell()
 	{

@@ -51,7 +51,8 @@ public sealed partial class Structure
 	public List<Strain> Evaluate( float[] lies = null )
 	{
 		int count = _part.Length;
-		var layer = new int[count];
+		// Kept for the next test, cleared: made each time they were a building's size in garbage for each test
+		var layer = _layer ??= new int[count];
 		Array.Fill( layer, -1 );
 		var layers = new List<List<int>>();
 		var first = new List<int>();
@@ -78,8 +79,10 @@ public sealed partial class Structure
 			now = next;
 		}
 
-		var loads = new Load[count];
-		var breaks = new HashSet<int>();
+		var loads = _loads ??= new Load[count];
+		Array.Clear( loads );
+		var breaks = _breaks ??= new();
+		breaks.Clear();
 		var strains = new List<Strain>();
 		for ( int l = layers.Count - 1; l > 0; l-- )
 		{
@@ -94,6 +97,10 @@ public sealed partial class Structure
 		foreach ( int link in breaks ) Break( link );
 		return strains;
 	}
+
+	int[] _layer;
+	Load[] _loads;
+	HashSet<int> _breaks, _shared;
 
 	int Other( int link, int n ) => File.Links[link].A == n ? File.Links[link].B : File.Links[link].A;
 
@@ -165,7 +172,8 @@ public sealed partial class Structure
 	/// <summary>Those of a layer that hold on to each other carry together.</summary>
 	void Share( List<int> pieces, int l, int[] layer, Load[] loads, HashSet<int> breaks, List<Strain> strains )
 	{
-		var seen = new HashSet<int>();
+		var seen = _shared ??= new();
+		seen.Clear();
 		foreach ( int from in pieces )
 		{
 			if ( !seen.Add( from ) ) continue;

@@ -144,11 +144,18 @@ public sealed partial class WorldBuilding
 
 	Chunk ChunkOf( int part ) => _byPart.GetValueOrDefault( part );
 
+	/// <summary>Lists kept for the next time; made as they are first wanted, as an object hotloaded with old code has none.</summary>
+	List<(int Piece, PhysicsShape Other, Vector3 Place, Vector3 Normal, bool First)> _touched;
+	List<int> _standing, _overlapping;
+
 	/// <summary>What a part has hit since the last time.</summary>
 	void Hit( WorldStreamer world, Chunk chunk )
 	{
 		if ( chunk.Touches.Count == 0 ) return;
-		var touches = chunk.Touches.ToList();
+		// What it touched is gone through in a list kept for it, not one made a frame
+		var touches = _touched ??= new();
+		touches.Clear();
+		touches.AddRange( chunk.Touches );
 		chunk.Touches.Clear();
 		foreach ( var touch in touches )
 		{
@@ -354,7 +361,7 @@ public sealed partial class WorldBuilding
 		{
 			chunk.Leans.Remove();
 			chunk.Leans = null;
-			if ( Lean( chunk, chunk.Pieces.Where( n => Structure.PartOf( n ) == chunk.Part ).ToList() ) ) return;
+			if ( Lean( chunk, StillOf( chunk ) ) ) return;
 		}
 		chunk.Leans?.Remove();
 		chunk.Leans = null;
@@ -365,6 +372,18 @@ public sealed partial class WorldBuilding
 			var now = new BBox( box.Mins - File.Pieces[n].Centre, box.Maxs - File.Pieces[n].Centre ).Transform( Place.ToLocal( chunk.Body.Transform.ToWorld( new Transform( File.Pieces[n].Centre ) ) ) );
 			if ( now.Center.z < chunk.Pivot.Place.z + box.Size.Length ) Structure.Crumble( now );
 		}
+	}
+
+	/// <summary>
+	/// The pieces of a part that are still of it. Its own method, with no lambda: one in UpdateLean that took its chunk made a closure each time
+	/// UpdateLean was called, for each part each frame, leaning or not.
+	/// </summary>
+	List<int> StillOf( Chunk chunk )
+	{
+		var still = new List<int>();
+		foreach ( int n in chunk.Pieces )
+			if ( Structure.PartOf( n ) == chunk.Part ) still.Add( n );
+		return still;
 	}
 
 	/// <summary>A wide part that came off what stands tips over the way it was torn.</summary>
@@ -445,6 +464,7 @@ public sealed partial class WorldBuilding
 	}
 
 	bool _toppling, _toppleAgain;
+	Structure _toppled;
 
 	/// <summary>Has what hangs over too far come off, which is found out on the side.</summary>
 	async Task Topple( float[] lies )
@@ -458,7 +478,8 @@ public sealed partial class WorldBuilding
 		// Whatever goes wrong on the worker, it may topple again after
 		try
 		{
-			var copy = Structure.Copy();
+			// The copy is kept for the next time, its arrays filled anew: one made each time was hundreds of kilobytes a test
+			var copy = _toppled = Structure.CopyInto( _toppled );
 			var links = await GameTask.RunInThreadAsync( () => copy.Tears( lies ) );
 			await GameTask.MainThread();
 			_toppling = false;
@@ -479,15 +500,23 @@ public sealed partial class WorldBuilding
 	float[] LiesOnIt()
 	{
 		if ( Lying is null || Sturdy ) return null;
+		// Only what stands is looked at, found once: of a building that came down few of its thousands of pieces stand, and each of a
+		// hundred boxes went through all of them (2 ms a test of a retail tower)
+		var standing = _standing ??= new();
+		standing.Clear();
+		for ( int n = 0; n < File.Pieces.Count; n++ )
+			if ( Structure.PartOf( n ) == 0 ) standing.Add( n );
+		if ( standing.Count == 0 ) return null;
 		var around = Box;
 		around.Maxs.z += 0.25f * M;
 		float[] weighs = null;
+		var under = _overlapping ??= new();
 		foreach ( var (box, mass) in Lying( around ).Take( 100 ) )
 		{
 			var own = box.Transform( new Transform( Place.Rotation.Inverse * -Place.Position, Place.Rotation.Inverse ) );
-			var under = new List<int>();
-			for ( int n = 0; n < File.Pieces.Count; n++ )
-				if ( Structure.PartOf( n ) == 0 && File.Pieces[n].Box.Overlaps( own ) ) under.Add( n );
+			under.Clear();
+			foreach ( int n in standing )
+				if ( File.Pieces[n].Box.Overlaps( own ) ) under.Add( n );
 			foreach ( int n in under ) (weighs ??= new float[File.Pieces.Count])[n] += mass / under.Count;
 		}
 		return weighs;

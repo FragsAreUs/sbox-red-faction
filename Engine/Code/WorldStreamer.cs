@@ -998,12 +998,13 @@ public sealed partial class WorldStreamer : Component
 		{
 			building.Update( this, Time.Delta );
 			using var holding = Slow.Time( "holding" );
+			bool waits = Waits( building );
 			foreach ( var chunk in building.Chunks )
 			{
 				// Further away there is no ground it could lie on; what hangs on a joint needs none, and waits for what it hangs on (WorldStreamer.Joints)
 				if ( chunk.Going > 0 ) continue;
 				float off = chunk.Middle.Distance( at );
-				if ( off > hold || Waits( building ) ) chunk.Hold( true );
+				if ( off > hold || waits ) chunk.Hold( true );
 				else if ( off < free || Joined( chunk ) ) chunk.Hold( false );
 				loose++;
 			}
@@ -1026,9 +1027,11 @@ public sealed partial class WorldStreamer : Component
 	IEnumerable<(BBox Box, float Mass)> LooseIn( BBox box )
 	{
 		// Ours: what hangs on a joint (WorldStreamer.Joints) lies on nothing; Guerrilla's turbines' blades don't weigh on their towers
+		// Where it is first: of thousands of parts few are in the box
 		foreach ( var building in Buildings )
-			foreach ( var chunk in building.Chunks )
-				if ( chunk.Body.IsValid() && !Joined( chunk ) && !Waits( building ) && chunk.Body.GetBounds() is var its && its.Overlaps( box ) ) yield return (its, chunk.Mass);
+			if ( !Waits( building ) )
+				foreach ( var chunk in building.Chunks )
+					if ( chunk.Body.IsValid() && chunk.Body.GetBounds() is var its && its.Overlaps( box ) && !Joined( chunk ) ) yield return (its, chunk.Mass);
 	}
 
 	/// <summary>Has the oldest loose parts go.</summary>
