@@ -120,7 +120,6 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 		}
 	}
 
-
 	/// <summary>
 	/// Guerrilla's health (rfg_ui_hud_health.lua, health_change): dark red blood from the screen's four corners (ui_hud_blood_gradient,
 	/// its group at the screen's middle scaled 2.02) as much as health is missing; the meter at the top only while hurt, red (as red as
@@ -279,7 +278,8 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 	/// Guerrilla's use prompt (rfg_ui_messages' message_use, use_info) at an ammo crate he can open or a weapon lying about he can pick up, a propane
 	/// tank most of all: player_process_usable_items (RM 0xADDF30) gives both use icon 1, the default (0xADE3A3, 0xADE427), whose picture is
 	/// ui_hud_hand_icon; a safehouse's weapon locker gets it too (player_is_near_action_node, 0xAC2048; <see cref="LockerOpener"/>). The hand at 0.8 in
-	/// its orange, the use key's picture (E, key_24 on ui_bms_pc_buttons) and the dust behind them. A weapon that
+	/// its orange, the use key's picture (E, key_24 on ui_bms_pc_buttons) and the dust behind them. A vehicle he may get into gets icon 4, the car, and one
+	/// lying flipped the hand (<see cref="VehicleDriver.Prompt"/>). A weapon that
 	/// would need a slot when none is free gets icon 0 instead, the swap prompt; none such lies about: the campaign's are propane tanks, and singularity
 	/// caches, which touching gives. Nothing while he carries a tank: Guerrilla clears what he may use while the weapon in his hands is non-inventory
 	/// (player_process_object_interaction, 0xADE584); nor while the pickup message shows at alpha 0.1 or more (hud_ui_process_use_action_info,
@@ -291,11 +291,17 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 		if ( player.GetComponent<PlayerWeapons>() is { Carrying: true } || PickupAlpha >= 0.1f ) return;
 		bool crate = player.GetComponent<CrateOpener>() is { Uses: true } opener && opener.Usable() is not null;
 		bool locker = player.GetComponent<LockerOpener>() is { Prompted: true };
-		if ( !crate && !locker && player.GetComponent<WeaponPicker>() is not { Uses: true } ) return;
+		// At a vehicle the others aren't offered (their own Uses give way to VehicleDriver's)
+		var vehicle = player.GetComponent<VehicleDriver>()?.Prompt ?? VehicleDriver.Prompts.None;
+		if ( !crate && !locker && vehicle == VehicleDriver.Prompts.None && player.GetComponent<WeaponPicker>() is not { Uses: true } ) return;
 		var use = new Vector2( 658, 441.334f );
 		Bitmap( ref painter, "ui_hud_dust1", use + new Vector2( -92, -10.5f ), new( 195, 120 ), new( 0.8f ), -0.401425f, default, Color.White );
 		Bitmap( ref painter, "key_24", use + new Vector2( -38, 9.5f ), new( 32, 32 ), Vector2.One, 0, new( -16, -16 ), Color.White );
-		Bitmap( ref painter, "ui_hud_hand_icon", use + new Vector2( 2, -3.5f ), new( 40, 53 ), new( 0.8f ), 0, new( -20, -26.5f ), new Color( 0.96f, 0.65f, 0.20f ) );
+		// use_type 4, getting into a vehicle: ui_hud_convoy_car_icon untinted (use_info), at its picture's size, centred as the hand. Its scale is left as the
+		// last hand set it, 0.8; ours: always 1
+		if ( vehicle == VehicleDriver.Prompts.Enter && Picture( "ui_hud_convoy_car_icon" ) is { } car )
+			Bitmap( ref painter, "ui_hud_convoy_car_icon", use + new Vector2( 2, -3.5f ), car.Size, Vector2.One, 0, -car.Size / 2, Color.White );
+		else Bitmap( ref painter, "ui_hud_hand_icon", use + new Vector2( 2, -3.5f ), new( 40, 53 ), new( 0.8f ), 0, new( -20, -26.5f ), new Color( 0.96f, 0.65f, 0.20f ) );
 	}
 
 	// ---- Guerrilla's pickup message (rfg_ui_messages' message_ammo) ----

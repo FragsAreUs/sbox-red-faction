@@ -43,14 +43,24 @@ public sealed class VehicleDriver : Component
 	float _time, _length, _steer, _nose;
 	bool _switched;
 	Transform _from;
+	/// <summary>The clip of the step he is at, if it has one.</summary>
+	AnimationClip _clip;
 
 	public GuerrillaVehicle Vehicle { get; private set; }
 	/// <summary>The one he last got into (Guerrilla's player keeps its handle at +0x294C; read by 0xA3E590).</summary>
 	public GuerrillaVehicle Last { get; private set; }
 	/// <summary>Whether he sits at the wheel.</summary>
 	public bool Drives => _doing == Steps.Drive;
-	/// <summary>Whether the key for it is for a vehicle now: he is at one, or near enough to get into it.</summary>
-	public bool Uses => _doing != Steps.None || CanAsk && Nearest() is not null;
+	/// <summary>Whether the key for it is for a vehicle now: he is at one, or near enough to get into it or put it right.</summary>
+	public bool Uses => _doing != Steps.None || Prompt != Prompts.None;
+
+	/// <summary>
+	/// What the use key does at the vehicle nearest him, as Guerrilla's use prompt has it: player_is_near_vehicle (RM 0xAB2F70) gives one he may get into
+	/// use icon 4, the car (0xAB323F), and one that lies flipped icon 1, the hand (0xAB3195): rfg_ui_messages.lua's Use_image_names.
+	/// </summary>
+	public enum Prompts { None, Flip = 1, Enter = 4 }
+
+	public Prompts Prompt => _doing != Steps.None || !CanAsk ? Prompts.None : Nearest() is not null ? Prompts.Enter : ToFlip() is not null ? Prompts.Flip : Prompts.None;
 	bool CanAsk => _player.IsValid() && _player.Enabled && !_player.Flying && !_player.Waiting && _player.State == GuerrillaPlayer.States.Standard;
 
 	protected override void OnStart() => _player = GetComponent<GuerrillaPlayer>();
@@ -68,7 +78,8 @@ public sealed class VehicleDriver : Component
 		switch ( _doing )
 		{
 			case Steps.None:
-				if ( use && CanAsk ) Ask();
+				if ( use && CanAsk && ToFlip() is { } flipped ) Flip( flipped );
+				else if ( use && CanAsk ) Ask();
 				break;
 			case Steps.Walk: Walk( use, delta ); break;
 			case Steps.Drive:
@@ -90,14 +101,48 @@ public sealed class VehicleDriver : Component
 		if ( Vehicle.IsValid() && Vehicle.Driver == this ) Vehicle.Driver = null;
 	}
 
-	/// <summary>The nearest one he can drive: not one without wheels (walkers, flyers, the Tharsis gun), which nothing steers yet.</summary>
-	GuerrillaVehicle Nearest()
+	/// <summary>
+	/// The nearest one within reach, as Guerrilla takes only the nearest (vehicle_get_closest_vehicle within 2 m, from player_is_near_vehicle): ours, not
+	/// one without wheels (walkers, flyers, the Tharsis gun), which nothing steers yet.
+	/// </summary>
+	GuerrillaVehicle Closest()
 	{
 		GuerrillaVehicle nearest = null;
 		float least = Near;
 		foreach ( var vehicle in Scene.GetAllComponents<GuerrillaVehicle>() )
 			if ( vehicle.Dynamics is { CanDrive: true } && !vehicle.Driver.IsValid() && vehicle.GetComponent<VehicleHealth>() is not { Wrecked: true } && vehicle.Distance( WorldPosition ) is var away && away < least ) (nearest, least) = (vehicle, away);
 		return nearest;
+	}
+
+	/// <summary>The nearest, if he can get into it: not into one that lies flipped (vehicle_is_usable, RM 0xB8C22D, without its allow-flipped argument).</summary>
+	GuerrillaVehicle Nearest() => Closest() is { } vehicle && !Flipped( vehicle ) ? vehicle : null;
+
+	/// <summary>The nearest, if it lies flipped and he doesn't stand on it (player_is_near_vehicle, 0xAB30C6: the player's ground_obj_handle, +0x2B4).</summary>
+	GuerrillaVehicle ToFlip() => Closest() is { } vehicle && Flipped( vehicle ) && !StandsOn( vehicle ) ? vehicle : null;
+
+	/// <summary>
+	/// vehicle_is_flipped (RM 0xB8C120): at most 1 m a second (vehicle_get_speed), and its up less than 0.2 upwards. A car on its side or roof, or one
+	/// leaning past 78 degrees.
+	/// </summary>
+	static bool Flipped( GuerrillaVehicle vehicle ) => vehicle.Velocity.Length / M <= 1 && vehicle.WorldRotation.Up.z < 0.2f;
+
+	/// <summary>Ours for the player's ground object: what is under his feet, 0.3 m down.</summary>
+	bool StandsOn( GuerrillaVehicle vehicle )
+	{
+		var hit = Scene.Trace.Ray( WorldPosition + Vector3.Up * 0.1f * M, WorldPosition + Vector3.Down * 0.3f * M ).WithoutTags( "player" ).Run();
+		return hit.Hit && hit.GameObject.IsValid() && hit.GameObject.IsDescendant( vehicle.GameObject );
+	}
+
+	/// <summary>
+	/// Puts it right as Guerrilla's use key does (player_flip_vehicle, RM 0xA34080, the use function player_is_near_vehicle gives at 0xAB3187): one push up
+	/// at where he stands (the human's place, +4), of twice its chassis mass (vehicle_info +0x50) in kilogram metres a second (havok_body_apply_point_impulse,
+	/// 0xA341EA). Nothing else: he plays no animation, and it may take more than one.
+	/// </summary>
+	void Flip( GuerrillaVehicle vehicle )
+	{
+		var impulse = Vector3.Up * vehicle.Dynamics.Mass * 2;
+		var centre = vehicle.WorldTransform.PointToWorld( VehicleShape.FromGame( vehicle.Dynamics.CentreOfMass ) );
+		vehicle.Blast( impulse, Vector3.Cross( (WorldPosition - centre) / M, impulse ) );
 	}
 
 	/// <summary>Goes to the nearest vehicle's nearest way in.</summary>
@@ -189,7 +234,8 @@ public sealed class VehicleDriver : Component
 		_time = 0;
 		_from = WorldTransform;
 		_seated = _step.State;
-		_length = _mixed.Mixer?.Act( _step.Action ) ?? 0;
+		_clip = _mixed.Mixer?.Do( _step.Action )?.Clip;
+		_length = _clip?.Length ?? 0;
 		if ( _step.State is not null ) _mixed.Mixer?.Play( _step.State, 0.6f );
 		// Without its animation he is simply put there
 		if ( _length <= 0 ) _length = _step.Kind == "skip" ? 0.01f : 0.33f;
@@ -243,13 +289,32 @@ public sealed class VehicleDriver : Component
 			if ( _doing == Steps.In && first < 1 ) from = new Transform( Vector3.Lerp( _from.Position, from.Position, first ), Rotation.Slerp( _from.Rotation, from.Rotation, first ) );
 			var to = WorldOf( _step.To );
 			float part = (_time / _length).Clamp( 0, 1 );
-			place = new Transform( Vector3.Lerp( from.Position, to.Position, part ), Rotation.Slerp( from.Rotation, to.Rotation, part ) );
+			place = _clip is { HasRoot: true } ? Rooted( _clip, from, to, part )
+				: new Transform( Vector3.Lerp( from.Position, to.Position, part ), Rotation.Slerp( from.Rotation, to.Rotation, part ) );
 		}
 		WorldPosition = place.Position;
 		WorldRotation = place.Rotation;
 		_mixed.Mixer?.Update( delta );
 		if ( _switched || _doing == Steps.Drive ) _camera.Follow( Scene.Camera, delta );
 		else if ( _walking.IsValid() ) _walking.Follow( _player, delta );
+	}
+
+	/// <summary>
+	/// Where a clip's root track has him, from the place he starts at (human_controller_process_pre adds the track's movement, as on ladders), with what it
+	/// would miss of the place he ends at made up as it goes: vanim_set_action_dest_position (RM 0x7F9640) keeps the end place less where the start and the
+	/// clip's whole movement (animlib_get_total_translation, turned into the start's axes) take him (+0x80), made up over the clip's length (+0xB0). The track
+	/// starts turned as the place he starts at is ("vehicle enter primary 1" at -90 degrees for the rover's door), so it is read in that place's axes less its
+	/// first turn. Ours: made up evenly over the clip, his turn as well.
+	/// </summary>
+	static Transform Rooted( AnimationClip clip, Transform from, Transform to, float part )
+	{
+		clip.RootAt( 0, out _, out var first );
+		clip.RootAt( clip.Length, out var end, out var last );
+		clip.RootAt( part * clip.Length, out var at, out var turn );
+		var frame = from.Rotation * first.Inverse;
+		var missed = to.Position - (from.Position + frame * end);
+		var turnMissed = to.Rotation * (frame * last).Inverse;
+		return new Transform( from.Position + frame * at + missed * part, Rotation.Slerp( Rotation.Identity, turnMissed, part ) * (frame * turn) );
 	}
 
 	void CloseDoors( float delta )
