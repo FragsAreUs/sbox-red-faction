@@ -185,20 +185,20 @@ public sealed class EffectParticles : Component
 	}
 
 	/// <summary>
-	/// Its colour and alpha over its life, each with its own mid points. Each colour is clamped to <paramref name="most"/>: Guerrilla clamps the texture
+	/// Its colour and alpha over its life, each with its own mid points, its material's ambient added to the colour (the diffuse isn't, as by EffectDrawer). Each colour is clamped to <paramref name="most"/>: Guerrilla clamps the texture
 	/// times the colour to 1 (mul_sat, as rfg_particle.shader), so past 1 over the texture's brightness a colour is as white as it gets there.
 	/// </summary>
 	static Gradient GradientOf( EmitterSettings e, float most )
 	{
 		var gradient = new Gradient();
 		float a = e.UseColourMid ? Math.Clamp( e.ColourMidAOffset, 0, 1 ) : 0, b = e.UseColourMid ? Math.Clamp( e.ColourMidBOffset, a, 1 ) : 1;
-		gradient.AddColor( 0, Clamped( e.ColourStart, most ) );
+		gradient.AddColor( 0, Clamped( e.ColourStart, e.Ambient, most ) );
 		if ( e.UseColourMid )
 		{
-			gradient.AddColor( a, Clamped( e.ColourMidA, most ) );
-			gradient.AddColor( b, Clamped( e.ColourMidB, most ) );
+			gradient.AddColor( a, Clamped( e.ColourMidA, e.Ambient, most ) );
+			gradient.AddColor( b, Clamped( e.ColourMidB, e.Ambient, most ) );
 		}
-		gradient.AddColor( 1, Clamped( e.ColourEnd, most ) );
+		gradient.AddColor( 1, Clamped( e.ColourEnd, e.Ambient, most ) );
 		float alphaA = e.UseColourMid ? Math.Clamp( e.AlphaMidAOffset, 0, 1 ) : 0, alphaB = e.UseColourMid ? Math.Clamp( e.AlphaMidBOffset, alphaA, 1 ) : 1;
 		gradient.AddAlpha( 0, Math.Clamp( e.ColourStart.W, 0, 1 ) );
 		if ( e.UseColourMid )
@@ -210,7 +210,9 @@ public sealed class EffectParticles : Component
 		return gradient;
 	}
 
-	static Color Clamped( System.Numerics.Vector4 c, float most ) => new( Math.Clamp( c.X, 0, most ), Math.Clamp( c.Y, 0, most ), Math.Clamp( c.Z, 0, most ), 1 );
+	/// <summary>A key colour with its material's ambient added, as Guerrilla's particle shader adds it (<see cref="EmitterSettings.Ambient"/>), clamped.</summary>
+	static Color Clamped( System.Numerics.Vector4 c, Vec3 ambient, float most ) =>
+		new( Math.Clamp( c.X + ambient.X, 0, most ), Math.Clamp( c.Y + ambient.Y, 0, most ), Math.Clamp( c.Z + ambient.Z, 0, most ), 1 );
 
 	/// <summary>A value over its life (start, the two mid points, end), times <paramref name="times"/>.</summary>
 	static ParticleFloat Over( LifeCurve life, float times )
