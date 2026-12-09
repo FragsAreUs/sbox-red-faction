@@ -259,26 +259,20 @@ public class CharacterLoader : ResourceLoader<CharacterMount>, IMadeAhead
 	/// Guerrilla's detail levels as the model's LODs: each level of each file (a file with fewer keeps its last, as character_instance::update_render
 	/// clamps the level to the file's, RM 0x80BD34). s&amp;box never switches them by itself: the game picks the level (Guerrilla's rule is the
 	/// apparent distance, human::update_render RM 0xA9BFC0), so a model nothing picks for draws as it did with one level.
+	/// Each level has meshes of its own: s&amp;box draws a mesh added to more than one LOD unskinned, where it is at rest. A file of one level (157
+	/// of Re-Mars-tered's 158 .csmesh_pc, the hair, caps and masks people wear; 22 of its 255 .ccmesh_pc, Mason's body and coat among them) is in
+	/// all three.
 	/// </summary>
 	void AddLevels( ModelBuilder builder, List<Drawn> drawn, List<Worn> worn )
 	{
 		int lods = Host.IsGuerrilla ? Math.Min( MostLevels, drawn.Max( x => x.File.Levels.Count ) ) : 1;
-		var made = new Dictionary<(CharacterFile, int), List<Mesh>>();
 		for ( int lod = 0; lod < lods; lod++ )
 		{
 			foreach ( var each in drawn )
-			{
 				foreach ( int submesh in Shown( each, lod ) )
-				{
-					if ( !made.TryGetValue( (each.File, submesh), out var meshes ) )
-					{
-						made[(each.File, submesh)] = meshes = each.File.Submeshes[submesh]
-							.Select( part => MakePart( each.Textures, each.File, each.Body && _character.ClothesInBody ? WithoutClothes( each.File, part, worn ) : part, each.Worn ) )
-							.Where( x => x is not null ).ToList();
-					}
-					foreach ( var mesh in meshes ) builder.AddMesh( mesh, lod );
-				}
-			}
+					foreach ( var part in each.File.Submeshes[submesh] )
+						if ( MakePart( each.Textures, each.File, each.Body && _character.ClothesInBody ? WithoutClothes( each.File, part, worn ) : part, each.Worn ) is { } mesh )
+							builder.AddMesh( mesh, lod );
 			if ( lod > 0 ) builder.WithLodDistance( lod, NeverSwitches );
 		}
 	}
