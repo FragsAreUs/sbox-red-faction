@@ -164,12 +164,18 @@ public sealed class AmmoCrates : GameObjectSystem<AmmoCrates>
 		}
 	}
 
-	/// <summary>Whether something solid lies within so many metres under a crate's bottom.</summary>
+	/// <summary>
+	/// Whether something solid lies within so many metres under a crate: under any of it, as it lies. Ours: a ray from the middle of its
+	/// model's bottom missed what one tipped on its side in rubble lay on, and it was woken every frame, and all the rubble it touched with it.
+	/// </summary>
 	bool Under( Crate crate, float metres )
 	{
-		var bounds = crate.Made.GetComponent<ModelRenderer>( true )?.Model?.Bounds ?? new BBox( Vector3.Zero, Vector3.Zero );
-		var bottom = crate.Made.WorldTransform.PointToWorld( bounds.Center.WithZ( bounds.Mins.z ) );
-		return Scene.Trace.Ray( bottom + Vector3.Up * 2, bottom + Vector3.Down * metres * M ).IgnoreGameObjectHierarchy( crate.Made ).Run().Hit;
+		var box = crate.Made.GetComponent<Rigidbody>()?.PhysicsBody is { } body && body.IsValid() ? body.GetBounds()
+			: (crate.Made.GetComponent<ModelRenderer>( true )?.Model?.Bounds ?? new BBox( Vector3.Zero, Vector3.Zero )).Transform( crate.Made.WorldTransform );
+		// Its footprint, a little smaller, from just above its lowest point down
+		var foot = new BBox( new Vector3( -box.Size.x * 0.45f, -box.Size.y * 0.45f, 0 ), new Vector3( box.Size.x * 0.45f, box.Size.y * 0.45f, 1 ) );
+		var from = box.Center.WithZ( box.Mins.z + 2 );
+		return Scene.Trace.Box( foot, from, from + Vector3.Down * (metres * M + 2) ).IgnoreGameObjectHierarchy( crate.Made ).Run().Hit;
 	}
 
 	async Task Begin( string name, ZoneData data )
