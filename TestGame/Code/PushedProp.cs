@@ -41,6 +41,9 @@ public sealed class PushedProp : Component, Component.ICollisionListener, IWorld
 		if ( GetComponent<Rigidbody>() is { } body ) (_velocity, _spin) = (body.Velocity, body.AngularVelocity);
 	}
 
+	/// <summary>Its size, in metres: its model's, else its body's (ours: one whose model was gone threw as it hit something).</summary>
+	Vector3 Size => (GetComponent<ModelRenderer>()?.Model?.Bounds ?? GetComponent<Rigidbody>()?.PhysicsBody?.GetBounds() ?? default).Size / M;
+
 	Vector3 SpeedAt( Vector3 place ) => (_velocity + Vector3.Cross( _spin, place - WorldPosition )) / M;
 
 	/// <summary>It hits something, which is heard, and hurts it (<see cref="Crash"/>).</summary>
@@ -69,7 +72,7 @@ public sealed class PushedProp : Component, Component.ICollisionListener, IWorld
 			float a = (va - middle).Dot( normal ), b = (vb - middle).Dot( normal );
 			energy = (a * a * Prop.Mass + b * b * mb) / 2;
 		}
-		var size = GetComponent<ModelRenderer>().Model.Bounds.Size / M;
+		var size = Size;
 		if ( hits.Collide( own, world.SurfaceOf( other.Shape, thing, place ), place, Prop.Mass, MathF.Max( size.x, MathF.Max( size.y, size.z ) ), against, (va - vb).LengthSquared - against, _spin.LengthSquared, restA || restB, energy, _hasHit, 0, this, HitEffectLists.Now?.ThingOf( Kind ) ?? HitEffectLists.Now?.ThingOf( prop.IsValid() ? prop.Kind : null ) ) ) _hasHit = true;
 	}
 
@@ -116,7 +119,7 @@ public sealed class PushedProp : Component, Component.ICollisionListener, IWorld
 		// One that is already faster goes on as it is
 		if ( into <= 0 || own.Dot( side ) > into ) return;
 
-		var size = GetComponent<ModelRenderer>().Model.Bounds.Size / M;
+		var size = Size;
 		if ( Prop.Mass < Light && MathF.Max( size.x, MathF.Max( size.y, size.z ) ) < Small )
 		{
 			// Forward, and to the side it is on
