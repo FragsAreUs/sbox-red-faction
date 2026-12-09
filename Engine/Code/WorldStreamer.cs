@@ -1052,6 +1052,11 @@ public sealed partial class WorldStreamer : Component
 				// Further away there is no ground it could lie on, but round where a shot went off (Around); what flies goes on till it lands (Flies);
 				// what hangs on a joint needs none, and waits for what it hangs on (WorldStreamer.Joints)
 				if ( chunk.Going > 0 ) continue;
+				if ( Sunk( chunk ) )
+				{
+					building.LetGo( chunk );
+					continue;
+				}
 				float off = chunk.Middle.Distance( at );
 				bool shot = off > hold && Wanted( chunk.Middle );
 				bool flies = off > hold && !shot && !waits && Flies( chunk );
@@ -1101,6 +1106,17 @@ public sealed partial class WorldStreamer : Component
 	/// is solid all through (<see cref="Around"/>), where it would have been held still in the air. Over ground that isn't solid it is set on the
 	/// ground's height as it comes down to it, and held there; one that lies still is held where it is.
 	/// </summary>
+	/// <summary>How far below the ground, in metres, what falls faster than so many metres a second has gone through it.</summary>
+	const float SunkBelow = 10, SinksFaster = 10;
+
+	/// <summary>
+	/// Ours: whether a part went through the ground and falls on under it, where nothing will ever stop it. Of three towers that came down
+	/// 209 parts did, small pieces of their lower floors mostly, where the ground's mesh was there under them still (Box3D gives hulls
+	/// continuous collision against what is static: how they came through, pressed into it under the heap perhaps, wasn't found). It goes as
+	/// one tidied away does (<see cref="WorldBuilding.LetGo(WorldBuilding.Chunk)"/>), out of sight already.
+	/// </summary>
+	bool Sunk( WorldBuilding.Chunk chunk ) => chunk.Velocity.z < -SinksFaster * 39.37f && HeightAt( chunk.Middle ) is { } height && chunk.Middle.z < height - SunkBelow * 39.37f;
+
 	bool Flies( WorldBuilding.Chunk chunk )
 	{
 		if ( chunk.Held || !chunk.Body.IsValid() || chunk.Body.Sleeping ) return false;

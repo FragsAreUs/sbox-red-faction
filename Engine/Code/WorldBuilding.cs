@@ -46,6 +46,8 @@ public sealed partial class WorldBuilding
 		public float Resting;
 		public Vector3 RestingAt;
 		public Rotation RestingAs;
+		/// <summary>Whether it was put to sleep there, having rested (WorldBuilding.Rest).</summary>
+		internal bool Rested;
 		internal List<(int Piece, PhysicsShape Other, Vector3 Place, Vector3 Normal, bool First)> Touches = new();
 		/// <summary>Whether it goes on hitting what it touches still, and where it did last.</summary>
 		internal bool Ploughs;
@@ -939,6 +941,18 @@ public sealed partial class WorldBuilding
 		bool moved = body.MassCenter.Distance( chunk.RestingAt ) / M > RestWithin
 			|| Vector3.GetAngle( body.Rotation * Vector3.Forward, chunk.RestingAs * Vector3.Forward ) > RestTurnWithin
 			|| Vector3.GetAngle( body.Rotation * Vector3.Up, chunk.RestingAs * Vector3.Up ) > RestTurnWithin;
+		// One put to sleep that woke where it was and isn't going anywhere sleeps again at once (ours): each sleeps by its own clock, and among
+		// others one still awake wakes those it touches, so of a building that came down 3,100 parts were still awake a minute after, each
+		// asleep for a frame every 2 s. What hits or pushes it gives it a speed, and it stays awake.
+		if ( chunk.Rested )
+		{
+			if ( !moved && body.Velocity.Length / M + body.AngularVelocity.Length * chunk.Largest / 2 < StillUnder )
+			{
+				Sleep( chunk );
+				return;
+			}
+			chunk.Rested = false;
+		}
 		if ( chunk.Resting == 0 || moved )
 		{
 			(chunk.Resting, chunk.RestingAt, chunk.RestingAs) = (delta, body.MassCenter, body.Rotation);
@@ -946,6 +960,13 @@ public sealed partial class WorldBuilding
 		}
 		chunk.Resting += delta;
 		if ( chunk.Resting < RestFor ) return;
+		Sleep( chunk );
+		chunk.Rested = true;
+	}
+
+	static void Sleep( Chunk chunk )
+	{
+		var body = chunk.Body;
 		// It falls as it did when it wakes
 		(chunk.Resting, chunk.Still) = (0, 0);
 		(body.LinearDamping, body.AngularDamping) = (Drag, SpinDrag);
