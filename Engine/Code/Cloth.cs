@@ -128,6 +128,8 @@ public sealed class ClothSimulation
 			_from[i] = On( root, bones, _capsuleBones[i], _shape.Capsules[i].From, scale );
 			_to[i] = On( root, bones, _capsuleBones[i], _shape.Capsules[i].To, scale );
 		}
+		// A body nowhere this frame (a bone not a number) isn't taken in: the cloth stays as it was
+		if ( !Finite( _still ) || !Finite( _from ) || !Finite( _to ) || !float.IsFinite( root.Position.x + root.Position.y + root.Position.z ) ) return;
 
 		bool jumped = !_started || root.Position.Distance( _rootBefore ) > Jump * scale;
 		if ( jumped )
@@ -155,7 +157,26 @@ public sealed class ClothSimulation
 				Step( seconds / steps, (float)step / steps, (float)(step + 1) / steps, moved / steps, moved / seconds, gravity, wind, scale );
 		}
 		Remember( root );
+		// A step that went wrong left points nowhere, and the cloth was gone for good (Mason's coat, its bones not numbers): it starts again
+		// where it hangs, as after a jump (ours)
+		if ( !Finite( _at ) )
+		{
+			if ( !_warned ) Log.Warning( $"cloth went wrong after {seconds:0.000} s of steps: started again" );
+			_warned = true;
+			_still.CopyTo( _at, 0 );
+			Array.Clear( _speed );
+			Array.Clear( _direction );
+		}
 		for ( int i = 0; i < _at.Length; i++ ) (_shown[i], _offset[i]) = (_at[i], _at[i] - _still[i]);
+	}
+
+	bool _warned;
+
+	static bool Finite( Vector3[] points )
+	{
+		foreach ( var p in points )
+			if ( !float.IsFinite( p.x + p.y + p.z ) ) return false;
+		return true;
 	}
 
 	static Vector3 On( Transform root, ReadOnlySpan<Transform> bones, int bone, Vector3 place, float scale )
