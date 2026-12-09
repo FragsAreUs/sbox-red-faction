@@ -31,6 +31,12 @@ public sealed partial class WorldBuilding
 		public float Going;
 		/// <summary>How it moved and turned a frame ago, and where its middle was: that is how it hits.</summary>
 		public Vector3 Velocity, Spin, Middle;
+		/// <summary>
+		/// Where its pieces were last put, and how many pieces the building had drawn by then (<see cref="_drawings"/>): one that hasn't
+		/// moved since, of a building that drew none since, has its pieces where they are.
+		/// </summary>
+		internal Transform DrawnAt;
+		internal int DrawnWith = -1;
 		/// <summary>Whether it is so big that it comes down with a crash.</summary>
 		public bool Large;
 		/// <summary>In kilograms, and its longest side in metres.</summary>
@@ -533,9 +539,13 @@ public sealed partial class WorldBuilding
 		return true;
 	}
 
+	/// <summary>How many times a piece was drawn or drawn again: a part's pieces are put where it is again after any (<see cref="Chunk.DrawnAt"/>).</summary>
+	int _drawings;
+
 	SceneObject Draw( Model model, Transform place )
 	{
 		if ( model is null ) return null;
+		_drawings++;
 		// A new one costs far more than one that is there
 		if ( !_ahead.Remove( model, out var drawn ) ) return new SceneObject( Scene.SceneWorld, model, place );
 		drawn.Transform = place;
@@ -856,14 +866,21 @@ public sealed partial class WorldBuilding
 				continue;
 			}
 			bool asleep = chunk.Body.Sleeping;
+			var place = default( Transform );
 			if ( !asleep )
 			{
 				at = Stopwatch.GetTimestamp();
-				var place = chunk.Body.Transform;
-				foreach ( int n in chunk.Pieces )
-					if ( _pieces.TryGetValue( n, out var piece ) ) piece.Transform = place.ToWorld( new Transform( File.Pieces[n].Centre ) );
+				place = chunk.Body.Transform;
+				// One that hasn't moved has its pieces where they are (ours): of thousands awake as a building comes down, many lie nearly still
+				// a while before they sleep, and each piece put anew cost a microsecond, and its drawing was looked at again
+				if ( !Unmoved( chunk, place ) )
+				{
+					foreach ( int n in chunk.Pieces )
+						if ( _pieces.TryGetValue( n, out var piece ) ) piece.Transform = place.ToWorld( new Transform( File.Pieces[n].Centre ) );
+					(chunk.DrawnAt, chunk.DrawnWith) = (place, _drawings);
+					drawn++;
+				}
 				drawing += Stopwatch.GetTimestamp() - at;
-				drawn++;
 			}
 			// One asleep that nothing touches, not leaning over nor heavy, stays as it is: its physics isn't asked again until it wakes
 			if ( asleep && chunk.Touches.Count == 0 && chunk.Leans is null && chunk.Heavy == 0 )
@@ -885,14 +902,21 @@ public sealed partial class WorldBuilding
 			chunk.Dozes = false;
 			looked++;
 			at = Stopwatch.GetTimestamp();
-			CalmDown( chunk, delta );
-			Rest( chunk, delta );
+			// What its physics has, asked once: each ask goes to the physics, and they were asked a dozen times over
+			var moving = asleep ? default : new Moving( chunk.Body.Velocity, chunk.Body.AngularVelocity, place.Rotation, chunk.Body.MassCenter );
+			var middle = asleep ? chunk.Body.MassCenter : moving.Middle;
+			if ( !asleep )
+			{
+				CalmDown( chunk, delta, moving );
+				Rest( chunk, delta, moving );
+			}
+			else chunk.Resting = 0;
 			// By how far it went, not how fast it is: what jostles in a heap is fast one moment and slow the next, and goes nowhere
 			if ( (chunk.StirSampled += delta) >= StirSample )
 			{
-				bool went = chunk.Body.MassCenter.Distance( chunk.StirFrom ) / M / chunk.StirSampled >= StirsFrom;
+				bool went = middle.Distance( chunk.StirFrom ) / M / chunk.StirSampled >= StirsFrom;
 				chunk.Stirring = went ? chunk.Stirring + chunk.StirSampled : 0;
-				(chunk.StirFrom, chunk.StirSampled) = (chunk.Body.MassCenter, 0);
+				(chunk.StirFrom, chunk.StirSampled) = (middle, 0);
 			}
 			if ( chunk.Stirring > 0 && chunk.Stirring < StirsFor ) Stir( chunk.Middle );
 			now = Stopwatch.GetTimestamp();
@@ -1006,23 +1030,35 @@ public sealed partial class WorldBuilding
 	/// it, one caught in something keeps a speed without going anywhere, and an awake one costs its physics and its drawing every frame.
 	/// A hit wakes it again. Not one leaning over, nor a heavy one: it may only just have begun to go over.
 	/// </summary>
-	static void Rest( Chunk chunk, float delta )
+	/// <summary>How an awake part moves this frame, as its physics has it.</summary>
+	readonly record struct Moving( Vector3 Velocity, Vector3 Spin, Rotation Rotation, Vector3 Middle );
+
+	/// <summary>Whether a part is where its pieces were last put, nearer than can be seen, and its building drew nothing since.</summary>
+	bool Unmoved( Chunk chunk, Transform place ) => chunk.DrawnWith == _drawings
+		&& place.Position.DistanceSquared( chunk.DrawnAt.Position ) < DrawnWithin * DrawnWithin
+		&& (place.Rotation.Forward - chunk.DrawnAt.Rotation.Forward).LengthSquared < TurnedWithin
+		&& (place.Rotation.Up - chunk.DrawnAt.Rotation.Up).LengthSquared < TurnedWithin;
+
+	/// <summary>Nearer than these its pieces aren't put anew: a hundredth of an inch, and 0.006 degrees (squared, of a way's change).</summary>
+	const float DrawnWithin = 0.01f, TurnedWithin = 1e-8f;
+
+	/// <summary>Of one awake (<paramref name="now"/>, as its physics has it).</summary>
+	static void Rest( Chunk chunk, float delta, Moving now )
 	{
-		var body = chunk.Body;
-		if ( body.Sleeping || chunk.Held || chunk.Leans is not null || chunk.Mass >= PressesFrom )
+		if ( chunk.Held || chunk.Leans is not null || chunk.Mass >= PressesFrom )
 		{
 			chunk.Resting = 0;
 			return;
 		}
-		bool moved = body.MassCenter.Distance( chunk.RestingAt ) / M > RestWithin
-			|| Vector3.GetAngle( body.Rotation * Vector3.Forward, chunk.RestingAs * Vector3.Forward ) > RestTurnWithin
-			|| Vector3.GetAngle( body.Rotation * Vector3.Up, chunk.RestingAs * Vector3.Up ) > RestTurnWithin;
+		bool moved = now.Middle.Distance( chunk.RestingAt ) / M > RestWithin
+			|| Vector3.GetAngle( now.Rotation * Vector3.Forward, chunk.RestingAs * Vector3.Forward ) > RestTurnWithin
+			|| Vector3.GetAngle( now.Rotation * Vector3.Up, chunk.RestingAs * Vector3.Up ) > RestTurnWithin;
 		// One put to sleep that woke where it was and isn't going anywhere sleeps again at once (ours): each sleeps by its own clock, and among
 		// others one still awake wakes those it touches, so of a building that came down 3,100 parts were still awake a minute after, each
 		// asleep for a frame every 2 s. What hits or pushes it gives it a speed, and it stays awake; while others round it move it waits.
 		if ( chunk.Rested )
 		{
-			if ( !moved && body.Velocity.Length / M + body.AngularVelocity.Length * chunk.Largest / 2 < StillUnder )
+			if ( !moved && now.Velocity.Length / M + now.Spin.Length * chunk.Largest / 2 < StillUnder )
 			{
 				if ( CalmAt( chunk.Middle ) ) Sleep( chunk );
 				return;
@@ -1031,7 +1067,7 @@ public sealed partial class WorldBuilding
 		}
 		if ( chunk.Resting == 0 || moved )
 		{
-			(chunk.Resting, chunk.RestingAt, chunk.RestingAs) = (delta, body.MassCenter, body.Rotation);
+			(chunk.Resting, chunk.RestingAt, chunk.RestingAs) = (delta, now.Middle, now.Rotation);
 			return;
 		}
 		chunk.Resting += delta;
@@ -1050,12 +1086,12 @@ public sealed partial class WorldBuilding
 		body.Sleeping = true;
 	}
 
-	/// <summary>A heap of parts that keep nudging each other comes to rest.</summary>
-	static void CalmDown( Chunk chunk, float delta )
+	/// <summary>A heap of parts that keep nudging each other comes to rest. Of one awake.</summary>
+	static void CalmDown( Chunk chunk, float delta, Moving now )
 	{
 		// A heavy one may only just have begun to go over
-		if ( chunk.Body.Sleeping || chunk.Held || chunk.Mass >= PressesFrom ) return;
-		bool still = chunk.Body.Velocity.Length / M + chunk.Body.AngularVelocity.Length * chunk.Largest / 2 < StillUnder;
+		if ( chunk.Held || chunk.Mass >= PressesFrom ) return;
+		bool still = now.Velocity.Length / M + now.Spin.Length * chunk.Largest / 2 < StillUnder;
 		bool was = chunk.Still >= StillFor;
 		chunk.Still = still ? chunk.Still + delta : 0;
 		if ( was == chunk.Still >= StillFor ) return;

@@ -280,6 +280,8 @@ public sealed partial class WorldBuilding
 		if ( drawn is not null )
 		{
 			if ( drawn.IsValid() ) drawn.RenderingEnabled = true;
+			// Its part puts it where it is again
+			_drawings++;
 			return drawn;
 		}
 		if ( _pieces.TryGetValue( n, out var there ) ) return there;
