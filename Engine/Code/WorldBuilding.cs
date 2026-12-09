@@ -87,10 +87,16 @@ public sealed partial class WorldBuilding
 
 		internal void Lie( int turn ) => (Lies, LiesFrom) = (true, turn);
 
+		/// <summary>
+		/// Whether it slept when last looked at, nothing touching it, not heavy: whether it woke is asked only every so many frames
+		/// (WorldBuilding.DozeEvery). What touches, pushes or holds it wakes it (Wake).
+		/// </summary>
+		internal bool Dozes;
+
 		/// <summary>Has its building update it again.</summary>
 		internal void Wake()
 		{
-			Lies = false;
+			(Lies, Dozes) = (false, false);
 			if ( !Listed ) Of?.Relist( this );
 		}
 
@@ -130,6 +136,14 @@ public sealed partial class WorldBuilding
 	/// were held still far away, and only going through them each frame, asking nothing of them, cost over a millisecond.
 	/// </summary>
 	List<Chunk> _active;
+
+	/// <summary>
+	/// Every how many frames a part that slept when last looked at (Chunk.Dozes) is asked whether it woke (ours): of 10,000 parts lying asleep
+	/// round three towers that came down, asking each every frame cost 2.9 ms. One its heap wakes, nothing touching it, moves from rest, and is
+	/// drawn so many frames late at most; and the frame they are counted by.
+	/// </summary>
+	const int DozeEvery = 4;
+	int _frame;
 	bool _activeMade;
 
 	/// <summary>Made as it is first wanted, of all its chunks: an object hotloaded with old code has none, or chunks that don't know it.</summary>
@@ -822,8 +836,10 @@ public sealed partial class WorldBuilding
 		// loose parts cost milliseconds a frame
 		long removing = 0, going = 0, drawing = 0, calming = 0, hits = 0, through = 0, leaning = 0, pressing = 0, lying = 0;
 		int removed = 0, gone = 0, drawn = 0, looked = 0, lain = 0;
+		_frame++;
 		foreach ( var chunk in _updating )
 		{
+			if ( chunk.Dozes && (chunk.Number + _frame) % DozeEvery != 0 ) continue;
 			long at = Stopwatch.GetTimestamp(), now;
 			if ( !chunk.Body.IsValid() )
 			{
@@ -861,10 +877,12 @@ public sealed partial class WorldBuilding
 				// touched, turned or goes (ours: of 16,500 parts 16,000 were held far away, and asking each whether it slept and what held it
 				// cost 4 to 6 ms a frame)
 				if ( chunk.Held ) chunk.Lie( _heapTurn );
+				chunk.Dozes = chunk.Mass < PressesFrom;
 				lying += Stopwatch.GetTimestamp() - at;
 				lain++;
 				continue;
 			}
+			chunk.Dozes = false;
 			looked++;
 			at = Stopwatch.GetTimestamp();
 			CalmDown( chunk, delta );
@@ -1084,6 +1102,7 @@ public sealed partial class WorldBuilding
 			float mass = chunk.Body.Mass;
 			if ( push.Length < 0.01f || mass <= 0 ) continue;
 			Stir( chunk.Middle );
+			chunk.Dozes = false;
 			chunk.Body.Sleeping = false;
 			chunk.Body.ApplyImpulseAt( at, push.Normal * MathF.Min( push.Length / mass, PushedAtMost ) * mass * M );
 			chunk.Velocity = chunk.Body.Velocity;
@@ -1095,6 +1114,7 @@ public sealed partial class WorldBuilding
 	{
 		if ( ChunkOf( Structure.PartOf( piece ) ) is not { Held: false, Going: <= 0 } chunk || !chunk.Body.IsValid() ) return;
 		Stir( place );
+		chunk.Dozes = false;
 		chunk.Body.Sleeping = false;
 		chunk.Body.ApplyImpulseAt( place, impulse * M );
 	}

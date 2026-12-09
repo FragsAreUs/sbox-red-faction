@@ -35,7 +35,7 @@ public sealed partial class WorldBuilding
 			{
 				Weigh( chunk );
 				// What it lay on may have been that piece
-				if ( !chunk.Held && chunk.Body.IsValid() ) chunk.Body.Sleeping = false;
+				if ( !chunk.Held && chunk.Body.IsValid() ) (chunk.Body.Sleeping, chunk.Dozes) = (false, false);
 			}
 		}
 		if ( _shapes.Remove( n, out var shapes ) )
