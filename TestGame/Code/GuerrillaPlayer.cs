@@ -158,8 +158,8 @@ public sealed class GuerrillaPlayer : Component
 		foreach ( var player in Game.ActiveScene?.GetAllComponents<GuerrillaPlayer>() ?? Array.Empty<GuerrillaPlayer>() ) player.PutAt( player.Home );
 	}
 
-	/// <summary>Puts him at a place; he waits there until there is ground.</summary>
-	public void PutAt( Vector3 place )
+	/// <summary>Puts him at a place, upright, facing a heading (in degrees; his own if none); he waits there until there is ground.</summary>
+	public void PutAt( Vector3 place, float? heading = null )
 	{
 		// Knocked down or falling limp he is himself again there
 		if ( Thing.IsValid() && !Thing.Dead && GetComponent<BodyRagdoll>() is { Limp: true } ragdoll )
@@ -171,6 +171,8 @@ public sealed class GuerrillaPlayer : Component
 		_fallingFor = 0;
 		HeldBy = null;
 		WorldPosition = place;
+		// Upright, about his heading: a ragdoll left him rolled off his axis, and only turning put him right again
+		WorldRotation = Rotation.FromYaw( heading ?? WorldRotation.Yaw() );
 		Velocity = _moving = Vector3.Zero;
 		State = States.Standard;
 		Waiting = true;
@@ -186,7 +188,12 @@ public sealed class GuerrillaPlayer : Component
 		float delta = MathF.Min( Time.Delta, 0.05f );
 		if ( Thing.Dead || Down )
 		{
-			if ( Thing.Dead && _backAt >= 0 && Time.Now >= _backAt ) ComeBack();
+			if ( Choosing ) Choose();
+			else if ( Thing.Dead && _backAt >= 0 && Time.Now >= _backAt )
+			{
+				if ( _continued ) ComeBack();
+				else OpenDeathMenu();
+			}
 			else if ( _fallingLimp ) ComeDownLimp( delta );
 			_camera.Follow( this, delta );
 			return;
@@ -769,6 +776,33 @@ public sealed class GuerrillaPlayer : Component
 		_ = Safehouses.Read();
 	}
 
+	/// <summary>
+	/// Whether the death menu is open (player_death_options, RM 0x904370 makes it: MENU_YOU_DIED over MENU_CONTINUE, MENU_LOAD_GAME and MENU_QUIT_GAME;
+	/// entering it pauses the game, player_death_options_enter RM 0x90FD3E). Continue (player_death_options_continue_cb RM 0x892FF0) brings him back.
+	/// Ours: it opens when he has lain dead DeadFor; loading and quitting aren't there yet, so only Continue may be chosen.
+	/// </summary>
+	public bool Choosing { get; private set; }
+	bool _continued;
+	float _timeScaleWas = 1;
+
+	void OpenDeathMenu()
+	{
+		Choosing = true;
+		_backAt = -1;
+		_timeScaleWas = Scene.TimeScale;
+		Scene.TimeScale = 1e-6f;
+	}
+
+	/// <summary>Continue: Enter, the use key, jump or a click.</summary>
+	void Choose()
+	{
+		if ( !(Input.Keyboard.Pressed( "enter" ) || Input.Pressed( "use" ) || Input.Pressed( "jump" ) || Input.Pressed( "attack1" )) ) return;
+		Choosing = false;
+		Scene.TimeScale = _timeScaleWas;
+		_continued = true;
+		_backAt = Time.Now;
+	}
+
 	/// <summary>Back at the nearest safehouse, whole; where he started if there is none.</summary>
 	void ComeBack()
 	{
@@ -779,6 +813,7 @@ public sealed class GuerrillaPlayer : Component
 			return;
 		}
 		_backAt = -1;
+		_continued = false;
 		if ( GetComponent<BodyRagdoll>() is { } ragdoll )
 		{
 			ragdoll.Stop();
@@ -786,7 +821,9 @@ public sealed class GuerrillaPlayer : Component
 		}
 		Thing.Heal();
 		if ( _weapons.IsValid() ) _weapons.PutAway( this, false );
-		PutAt( Safehouses.SpotFor( WorldPosition )?.Position ?? Home );
+		var spot = Safehouses.SpotFor( WorldPosition );
+		PutAt( spot?.Position ?? Home, spot?.Rotation.Yaw() );
+		if ( spot is { } at && _camera.IsValid() ) _camera.Heading = at.Rotation.Yaw();
 	}
 
 	/// <summary>His voice, pain at most every 2 s (human_play_pain_sound).</summary>

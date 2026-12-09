@@ -73,6 +73,11 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 				map.DrawFullMap( ref painter, player );
 				return;
 			}
+			if ( player.Choosing )
+			{
+				DrawDeathMenu( ref painter );
+				return;
+			}
 			// Guerrilla hides its HUD while the weapon cabinet is open (hud_ui_unload_items)
 			if ( Scene.GetSystem<WeaponCabinet>() is { Open: true } cabinet )
 			{
@@ -267,6 +272,22 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 	}
 
 	/// <summary>A document's text at its anchor (<see cref="Fit"/>): its top left (auto_offset "nw"), or given an align, the middle of its height at its left, middle or right (-1, 0, 1).</summary>
+	/// <summary>
+	/// The death menu (player_death_options, in rfg_ui_ingame_options): MENU_YOU_DIED over its three items, Continue lit. Ours: a plain dark panel in the
+	/// middle with Guerrilla's words, not the options document's own pictures; Load Game and Quit Game greyed until saving and the menus are there.
+	/// </summary>
+	void DrawDeathMenu( ref Painter painter )
+	{
+		Fill( ref painter, new Rect( Vector2.Zero, Screen.Size ), Color.Black.WithAlpha( 0.55f ) );
+		var box = new Rect( Fit( new Vector2( 440, 250 ) ), new Vector2( 400, 220 ) * FitUnit );
+		Fill( ref painter, box, Color.Black.WithAlpha( 0.85f ) );
+		var orange = new Color( 0.89f, 0.55f, 0.13f );
+		Words( ref painter, "font_body", WeaponCabinet.GameWord( "MENU_YOU_DIED" ), new Vector2( 640, 268 ), new( 1.3f ), Color.White, 0.5f );
+		Words( ref painter, "font_body", WeaponCabinet.GameWord( "MENU_CONTINUE" ), new Vector2( 640, 330 ), new( 0.9f ), orange, 0.5f );
+		Words( ref painter, "font_body", WeaponCabinet.GameWord( "MENU_LOAD_GAME" ), new Vector2( 640, 370 ), new( 0.9f ), Color.Gray, 0.5f );
+		Words( ref painter, "font_body", WeaponCabinet.GameWord( "MENU_QUIT_GAME" ), new Vector2( 640, 410 ), new( 0.9f ), Color.Gray, 0.5f );
+	}
+
 	public static void Words( ref Painter painter, string font, string text, Vector2 anchor, Vector2 scale, Color tint, float? align = null )
 	{
 		if ( string.IsNullOrEmpty( text ) || GuerrillaFont.Get( font ) is not { } guerrilla ) return;
