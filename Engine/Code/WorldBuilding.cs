@@ -746,9 +746,10 @@ public sealed partial class WorldBuilding
 		Slow.Add( "going through", through, looked );
 		Slow.Add( "leaning", leaning, looked );
 		Slow.Add( "pressing", pressing, looked );
-		if ( Structure.Touched )
+		// Only one with something to test or settle: hundreds stand that nothing happens to
+		if ( Structure.StandingBroke || _testAt >= 0 || _under )
 			using ( Slow.Time( "carrying" ) ) Test();
-		Settle();
+		if ( Structure.Unsettled ) Settle();
 		UpdateHeaps( delta );
 	}
 

@@ -465,9 +465,11 @@ public sealed partial class WorldBuilding
 		}
 		if ( _testAt < 0 || Time.Now < _testAt ) return;
 		_testAt = -1;
+		var slow = Slow.Time( "weighing" );
 		var lies = LiesOnIt();
 		var strains = Structure.Evaluate( lies );
 		_ = Topple( lies );
+		slow.Dispose();
 		float lost = Structure.LostShare;
 		bool nearly = lost > FullyDestroyed - HeardFrom;
 		if ( lost > HeardFrom && HitEffectLists.Now is { } lists )

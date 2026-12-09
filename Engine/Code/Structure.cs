@@ -75,9 +75,16 @@ public sealed partial class Structure
 	public bool IsAnchored( int piece ) => _anchored[piece];
 	public bool IsGlass( int piece ) => (File.Pieces[piece].Flags & Glass) != 0;
 	public int AnchoredCount => _anchored.Count( x => x );
+	/// <summary>Whether it isn't as its zone has it any more: something of it broke, or was cut.</summary>
 	public bool Touched { get; private set; }
 
 	bool _standingBroke;
+
+	/// <summary>Whether something of what stands came off since the last time, not taken.</summary>
+	public bool StandingBroke => _standingBroke;
+
+	/// <summary>Whether something broke that <see cref="Settle"/> hasn't looked at yet.</summary>
+	public bool Unsettled => _broken.Count > 0 || _cracked.Count > 0;
 
 	/// <summary>Whether something of what stands came off since the last time.</summary>
 	public bool TakeStandingBroke()

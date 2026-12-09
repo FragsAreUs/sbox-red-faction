@@ -64,6 +64,7 @@ public sealed partial class Structure
 			foreach ( var tie in _ties )
 				if ( tie.Piece == n ) tie.Left = 0;
 			_broken.Add( 0 );
+			Touched = true;
 		}
 	}
 
@@ -72,12 +73,16 @@ public sealed partial class Structure
 
 	/// <summary>
 	/// Something that held it fell: what stands is looked at again if the other end of a whole tie has fallen, and what hangs on the
-	/// ties that are left is weighed again (HangOnTies), though nothing of its own was hit.
+	/// ties that are left is weighed again (HangOnTies), though nothing of its own was hit. Asked of each building as it becomes solid, so it is
+	/// <see cref="Touched"/> only if a tie's other end fell: each was tested every frame, and none let go of far away (WorldStreamer.MakeSolid).
 	/// </summary>
 	public void Recheck()
 	{
-		if ( _ties.Any( x => x.Left > 0 && x.Holds() is null ) ) _broken.Add( 0 );
-		Touched = true;
+		if ( _ties.Any( x => x.Left > 0 && x.Holds() is null ) )
+		{
+			_broken.Add( 0 );
+			Touched = true;
+		}
 		_standingBroke = true;
 	}
 
