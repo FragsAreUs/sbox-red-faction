@@ -48,8 +48,9 @@ public sealed partial class WorldBuilding
 		public Rotation RestingAs;
 		/// <summary>Whether it was put to sleep there, having rested (WorldBuilding.Rest).</summary>
 		internal bool Rested;
-		/// <summary>For how long it has moved fast enough to keep those round it awake, in seconds (WorldBuilding.StirsFrom).</summary>
-		internal float Stirring;
+		/// <summary>For how long it has moved fast enough to keep those round it awake, in seconds (WorldBuilding.StirsFrom), and where it was a moment ago.</summary>
+		internal float Stirring, StirSampled;
+		internal Vector3 StirFrom;
 		internal List<(int Piece, PhysicsShape Other, Vector3 Place, Vector3 Normal, bool First)> Touches = new();
 		/// <summary>Whether it goes on hitting what it touches still, and where it did last.</summary>
 		internal bool Ploughs;
@@ -621,12 +622,10 @@ public sealed partial class WorldBuilding
 				foreach ( int n in pieces ) middle += File.Pieces[n].Centre;
 				off( this, Place.PointToWorld( middle / pieces.Count ) );
 			}
+			// What is loose but not there yet stays solid till it is made (MakeChunk takes its shapes): taking each shape out of the
+			// collision of what stands went through all that touches it, thousands of parts as a building comes down (Box3D's
+			// b3ResetProxy), and the shapes went twice, as MakeChunk takes them anyway: 108 ms in the frame a bridge's foot was blown up (ours)
 			_waiting.Add( (part, was) );
-			// What is loose but not there yet isn't in the way
-			foreach ( int n in pieces )
-				if ( _shapes.TryGetValue( n, out var shapes ) )
-					foreach ( var shape in shapes )
-						if ( shape.IsValid() ) shape.EnableSolidCollisions = false;
 		}
 		if ( _waiting.Count > 0 && !_making ) _ = MakeLoose();
 		if ( fell ) Fell?.Invoke();
@@ -870,7 +869,13 @@ public sealed partial class WorldBuilding
 			at = Stopwatch.GetTimestamp();
 			CalmDown( chunk, delta );
 			Rest( chunk, delta );
-			chunk.Stirring = !chunk.Body.Sleeping && chunk.Body.Velocity.Length / M >= StirsFrom ? chunk.Stirring + delta : 0;
+			// By how far it went, not how fast it is: what jostles in a heap is fast one moment and slow the next, and goes nowhere
+			if ( (chunk.StirSampled += delta) >= StirSample )
+			{
+				bool went = chunk.Body.MassCenter.Distance( chunk.StirFrom ) / M / chunk.StirSampled >= StirsFrom;
+				chunk.Stirring = went ? chunk.Stirring + chunk.StirSampled : 0;
+				(chunk.StirFrom, chunk.StirSampled) = (chunk.Body.MassCenter, 0);
+			}
 			if ( chunk.Stirring > 0 && chunk.Stirring < StirsFor ) Stir( chunk.Middle );
 			now = Stopwatch.GetTimestamp();
 			calming += now - at;
@@ -939,11 +944,12 @@ public sealed partial class WorldBuilding
 	const float CalmFor = 0.5f, CalmReach = 50, StirCell = 25;
 
 	/// <summary>
-	/// From how fast, in metres a second, a part keeps those round it awake, and for how long at most, in seconds: faster than a heap's
-	/// parts jostle, and not one that never stops: of thousands a few always jostle (between 0.3 and 1 m/s), a long thin one spins where it
-	/// lies, one rolls on in a hollow, and they held all of it awake. What a blast throws comes down sooner. Its spin isn't counted.
+	/// From how fast, in metres a second, a part keeps those round it awake, and for how long at most, in seconds: by how far it went
+	/// in so long (seconds), faster than a heap's parts jostle, and not one that never stops. Of thousands a few always jostle, at up to
+	/// 2 m/s going a few centimetres; a long thin one spins where it lies, one rolls on in a hollow; and they held all of it awake. What a
+	/// blast throws comes down sooner.
 	/// </summary>
-	const float StirsFrom = 1, StirsFor = 3;
+	const float StirsFrom = 1, StirsFor = 3, StirSample = 0.25f;
 
 	/// <summary>When something last moved, was pushed or came loose in each cell, of all buildings.</summary>
 	static readonly Dictionary<(int, int, int), float> s_stirred = new();
