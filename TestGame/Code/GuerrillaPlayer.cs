@@ -680,7 +680,7 @@ public sealed class GuerrillaPlayer : Component
 		ragdoll.Rise = null;
 		// Its parts start from his bones as they were animated: he isn't a body, and his own speed is added
 		ragdoll.Throw( Velocity - ragdoll.HipsVelocity, Vector3.Zero );
-		// It falls on as he did, by his Gravity rather than the scene's (in this scene 850 inches a second each second, 21.6 m), until it comes down
+		// It falls on as he did, by his Gravity rather than the scene's should they differ (WorldStreamer.Gravity), until it comes down
 		ragdoll.PullTimes( Gravity * M / MathF.Max( 1, -Scene.PhysicsWorld.Gravity.z ) );
 		_fallingLimp = true;
 		_limpFor = 0;

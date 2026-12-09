@@ -27,6 +27,13 @@ public sealed partial class WorldStreamer : Component
 	[Property] public float GrowthWithin { get; set; } = 80f;
 	/// <summary>How much of each frame may go on making things, in milliseconds.</summary>
 	[Property] public float Budget { get; set; } = 3f;
+	/// <summary>
+	/// The world's gravity, in metres a second each second, set on the scene as it starts; 0 leaves the scene's. Guerrilla's 9.8, as its
+	/// player, vehicles and projectiles fall (GuerrillaPlayer.Gravity, VehicleDynamics.Gravity, weapons' gravity); its Havok world's own
+	/// value wasn't read. Ours: s&box's is 850 in/s² (21.6 m/s²), and what fell by it, a building's parts, props, crates, fell at twice
+	/// that and a blast threw them half as far.
+	/// </summary>
+	[Property] public float Gravity { get; set; } = 9.8f;
 	/// <summary>Whether buildings are only drawn whole and never break (Armageddon's have no pieces yet): they are then solid as rocks are, if their model is.</summary>
 	[Property] public bool WholeBuildings { get; set; }
 
@@ -131,7 +138,11 @@ public sealed partial class WorldStreamer : Component
 	const float RetryAfter = 5;
 	int _reading;
 
-	protected override void OnStart() => _ = Start();
+	protected override void OnStart()
+	{
+		if ( Gravity > 0 ) Scene.PhysicsWorld.Gravity = Vector3.Down * Gravity * 39.37f;
+		_ = Start();
+	}
 
 	async Task Start()
 	{
