@@ -30,6 +30,8 @@ public sealed class HitEffects : GameObjectSystem<HitEffects>, IHitEffects
 		public Vector3 Place;
 		public Rotation? Goes;
 		public float Volume, At, Until;
+		/// <summary>How big it is, in metres: its visual's (<see cref="EffectLook.RadiusOf"/>).</summary>
+		public float Radius = 1;
 		public bool Started, First;
 		public object Owner;
 		public GuerrillaEffect Runs;
@@ -76,7 +78,8 @@ public sealed class HitEffects : GameObjectSystem<HitEffects>, IHitEffects
 			First = first,
 			At = Time.Now + after,
 			Owner = owner,
-			Tint = what == "shatter" ? GlassTint( texture ) : Vector3.One
+			Tint = what == "shatter" ? GlassTint( texture ) : Vector3.One,
+			Radius = EffectLook.RadiusOf( Scene.GetSystem<EffectSystem>()?.VisualOf( effect ) )
 		} );
 	}
 
@@ -192,10 +195,12 @@ public sealed class HitEffects : GameObjectSystem<HitEffects>, IHitEffects
 		if ( !Scene.Camera.IsValid() ) return true;
 		var way = one.Place - Scene.Camera.WorldPosition;
 		float away = way.Length / M;
-		if ( away < Near ) return true;
+		// Any of it, by its radius (ours): a building's collapse is 10 m round, and seen beside the picture's middle
+		if ( away - one.Radius < Near ) return true;
 		if ( away > SmallWithin && one.Size < 1 ) return false;
-		// About what the picture shows
-		return way.Normal.Dot( Scene.Camera.WorldRotation.Forward ) > 0.5f;
+		// About what the picture shows: within 60 degrees of where the camera looks, less the angle it takes up
+		float off = MathF.Acos( way.Normal.Dot( Scene.Camera.WorldRotation.Forward ).Clamp( -1, 1 ) ), wide = MathF.Asin( MathF.Min( 1, one.Radius / away ) );
+		return off - wide < MathF.PI / 3;
 	}
 
 	/// <summary>Whether another is so near that this one isn't needed.</summary>
@@ -239,7 +244,8 @@ public sealed class HitEffects : GameObjectSystem<HitEffects>, IHitEffects
 				one.Started = true;
 				one.Runs = Scene.GetSystem<EffectSystem>()?.Run( one.Effect, new Transform( one.Place, one.Goes ?? Rotation.FromYaw( Game.Random.Float( 0, 360 ) ) * EffectSystem.Upward( Vector3.Up ) ), one.Volume, Loops( one.What ) );
 				if ( one.Runs is not null ) one.Runs.Tint = one.Tint;
-				one.Until = Time.Now + (Loops( one.What ) ? GoesOn : Covers * 0.5f);
+				// One played keeps its place for its radius × 0.5 s, as Guerrilla's candidate does (effect_candidate::do_frame, RM 0x72BDA8)
+				one.Until = Time.Now + (Loops( one.What ) ? GoesOn : one.Radius * 0.5f);
 				if ( one.Runs is null ) _all.Remove( one );
 			}
 		}

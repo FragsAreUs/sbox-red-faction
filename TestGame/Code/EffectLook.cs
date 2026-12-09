@@ -81,6 +81,8 @@ public sealed class EffectLook
 	static readonly Dictionary<string, Texture> s_textures = new();
 	static Task<Dictionary<string, string>> s_files;
 	static readonly Dictionary<string, Reach> s_reaches = new();
+	/// <summary>Each visual's radius in metres (vfx.xtbl's Radius): 1 for most, 10 for a building's collapse.</summary>
+	static readonly Dictionary<string, float> s_radii = new();
 	static string s_edition;
 
 	/// <summary>Reads them all again when next asked for: what was read is kept by the editor between plays, and through code reloads.</summary>
@@ -89,7 +91,18 @@ public sealed class EffectLook
 		s_looks.Clear();
 		s_textures.Clear();
 		s_reaches.Clear();
+		s_radii.Clear();
 		s_files = null;
+	}
+
+	/// <summary>
+	/// How big a visual is, in metres: vfx.xtbl's Radius, 1 where it gives none or isn't read yet. Guerrilla keeps an effect's candidate this
+	/// big (effect_candidate::update_pos_and_radius, RM 0x71B440) and for radius × 0.5 s once it is played (effect_candidate::do_frame 0x72BDA8).
+	/// </summary>
+	public static float RadiusOf( string visual )
+	{
+		s_files ??= Files();
+		return visual is not null && s_radii.TryGetValue( visual.ToLowerInvariant(), out float radius ) && radius > 0 ? radius : 1;
 	}
 
 	/// <summary>An effect's look, read once; null if it has none that can be read.</summary>
@@ -126,8 +139,9 @@ public sealed class EffectLook
 		{
 			if ( Inside( entry, "Name" ) is not { Length: > 0 } visual || Inside( entry, "Filename" ) is not { Length: > 0 } file ) continue;
 			files.TryAdd( visual, file.EndsWith( ".effectx" ) ? file[..^8] : file );
-			if ( Inside( entry, "LOD" ) is not { } lod ) continue;
 			static float Number( string text ) => float.TryParse( text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float value ) ? value : 0;
+			if ( Inside( entry, "Radius" ) is { } radius ) s_radii.TryAdd( visual, Number( radius ) );
+			if ( Inside( entry, "LOD" ) is not { } lod ) continue;
 			var spawning = Inside( lod, "Spawning" );
 			s_reaches.TryAdd( visual, new Reach( Number( Inside( lod, "Fading_start" ) ), Number( Inside( lod, "Fading_end" ) ), Inside( lod, "Restore" ) != "false",
 				spawning is null ? 0 : Number( Inside( spawning, "Distance" ) ) ) );

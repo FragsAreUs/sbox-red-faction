@@ -1053,6 +1053,8 @@ public sealed partial class WorldStreamer : Component
 		// The buildings as the frame began, in a list kept from frame to frame: updating one may add or remove others
 		_updating.Clear();
 		_updating.AddRange( Buildings );
+		// Which small falling parts cast shadows, picked now and then over all buildings
+		using ( Slow.Time( "shadows" ) ) WorldBuilding.BudgetShadows( _updating, Scene.Camera.IsValid() ? Scene.Camera.WorldPosition : at );
 		foreach ( var building in _updating )
 		{
 			using ( Slow.Time( "updating" ) ) building.Update( this, Time.Delta );

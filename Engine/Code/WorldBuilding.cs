@@ -37,6 +37,8 @@ public sealed partial class WorldBuilding
 		/// </summary>
 		internal Transform DrawnAt;
 		internal int DrawnWith = -1;
+		/// <summary>Whether its pieces cast no shadows while it falls (<see cref="BudgetShadows"/>).</summary>
+		internal bool Shadowless;
 		/// <summary>Whether it is so big that it comes down with a crash.</summary>
 		public bool Large;
 		/// <summary>In kilograms, and its longest side in metres.</summary>
@@ -964,6 +966,8 @@ public sealed partial class WorldBuilding
 				continue;
 			}
 			chunk.Listed = false;
+			// What lies still casts its shadow again
+			if ( chunk.Shadowless ) Shade( chunk, true );
 			LyingAround = LyingCount == 0 ? new BBox( chunk.Middle, chunk.Middle ) : new BBox( Vector3.Min( LyingAround.Mins, chunk.Middle ), Vector3.Max( LyingAround.Maxs, chunk.Middle ) );
 			LyingCount++;
 			if ( !chunk.Large ) LyingSmall++;
