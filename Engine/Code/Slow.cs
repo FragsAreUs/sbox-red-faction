@@ -1,8 +1,12 @@
 using System.Diagnostics;
+using Sandbox.Diagnostics;
 
 namespace RedFaction;
 
-/// <summary>For testing: tells in the log what slow frames went on, rfg_slow 1.</summary>
+/// <summary>
+/// For testing: tells in the log what slow frames went on, rfg_slow 1. Each timing is also a profiler scope ("rfg " and its name), so a
+/// capture of s&amp;box's profiler (F11, or the editor's profiler tools) shows our steps beside the engine's, with GPU time and allocations.
+/// </summary>
 public static class Slow
 {
 	/// <summary>From how many milliseconds a frame is slow; the time between two of them.</summary>
@@ -14,21 +18,40 @@ public static class Slow
 	static readonly Dictionary<string, (double Time, int Times)> s_spent = new();
 	static readonly Stopwatch s_frame = Stopwatch.StartNew(), s_clock = Stopwatch.StartNew();
 
-	/// <summary>Times one thing the frame goes on.</summary>
-	public static Timing Time( string what ) => new( what, s_clock.Elapsed.TotalMilliseconds );
+	/// <summary>A profiler scope for each timing's name, made once: one made each time is registered each time.</summary>
+	static readonly Dictionary<string, ProfileScope> s_scopes = new();
 
-	public readonly struct Timing( string what, double from ) : System.IDisposable
+	/// <summary>Times one thing the frame goes on. Dispose it before awaiting: its profiler scope may not outlive the thread's turn.</summary>
+	public static Timing Time( string what )
 	{
+		if ( !s_scopes.TryGetValue( what, out var scope ) ) s_scopes[what] = scope = new ProfileScope( "rfg " + what );
+		return new Timing( what, s_clock.Elapsed.TotalMilliseconds, scope.Start() );
+	}
+
+	public ref struct Timing
+	{
+		readonly string _what;
+		readonly double _from;
+		ProfileScope.Instance _scope;
+
+		internal Timing( string what, double from, ProfileScope.Instance scope )
+		{
+			_what = what;
+			_from = from;
+			_scope = scope;
+		}
+
 		public void Dispose()
 		{
-			var (time, times) = s_spent.GetValueOrDefault( what );
-			s_spent[what] = (time + s_clock.Elapsed.TotalMilliseconds - from, times + 1);
+			_scope.Dispose();
+			var (time, times) = s_spent.GetValueOrDefault( _what );
+			s_spent[_what] = (time + s_clock.Elapsed.TotalMilliseconds - _from, times + 1);
 		}
 	}
 
 	/// <summary>
 	/// Adds what was timed apart, in <see cref="Stopwatch"/> ticks, so many times: a loop over thousands of loose parts that times each step of
-	/// each with its own <see cref="Time"/> spent milliseconds a frame on the timings alone.
+	/// each with its own <see cref="Time"/> spent milliseconds a frame on the timings alone. Not a profiler scope: it covers no one stretch.
 	/// </summary>
 	public static void Add( string what, long ticks, int times )
 	{
