@@ -46,7 +46,8 @@ public sealed class GuerrillaCamera : Component
 		// How far forward it is goes with how far it looks down
 		float depth = -turned.Forward.z * _offset.z;
 		var aside = (heading.Right * _offset.x + heading.Forward * depth) * M;
-		var place = Place( player.WorldPosition, aside, Vector3.Up * _offset.y * M, turned.Forward * Distance * M, delta );
+		// In cover the pivot is 75 % of the way out to the side, else half (camera_third_person_adjust_for_obstruction RM 0x6DC720)
+		var place = Place( player.WorldPosition, aside, Vector3.Up * _offset.y * M, turned.Forward * Distance * M, player.InCover ? 0.75f : 0.5f, delta );
 
 		var camera = Scene.Camera;
 		if ( !camera.IsValid() ) return;
@@ -88,11 +89,13 @@ public sealed class GuerrillaCamera : Component
 	void ChangeOffset( GuerrillaPlayer player, float delta )
 	{
 		Vector3 wanted;
-		if ( player.Aiming ) wanted = new( 0.5f, player.Crouching ? 1.2f : 1.57f, 0.3f );
+		// In cover it is cover's, by its side (camera_third_person_offset RM 0x6CEAF0)
+		if ( player.Cover?.CameraOffset( player.Mixer?.InputNow ?? 0 ) is { } covered ) wanted = covered;
+		else if ( player.Aiming ) wanted = new( 0.5f, player.Crouching ? 1.2f : 1.57f, 0.3f );
 		else if ( player.Crouching ) wanted = new( 0.55f, 1.2f, 0.3f );
 		else if ( player.Sprinting ) wanted = new( 0.52f, 1.45f, 0.3f );
 		else wanted = new( 0.58f, 1.6f, 0.3f );
-		if ( LeftShoulder ) wanted.x = -wanted.x;
+		if ( LeftShoulder && !player.InCover ) wanted.x = -wanted.x;
 
 		if ( wanted != _wanted )
 		{
@@ -116,11 +119,11 @@ public sealed class GuerrillaCamera : Component
 		return hit.StartedSolid ? trace.IgnoreDynamic().Run() : hit;
 	}
 
-	/// <summary>Back from half way out to his shoulder, as far as nothing is in between or about to be.</summary>
-	Vector3 Place( Vector3 feet, Vector3 aside, Vector3 up, Vector3 back, float delta )
+	/// <summary>Back from part of the way out to his shoulder, as far as nothing is in between or about to be.</summary>
+	Vector3 Place( Vector3 feet, Vector3 aside, Vector3 up, Vector3 back, float share, float delta )
 	{
-		var pivot = feet + aside * 0.5f + up;
-		var toCamera = aside * 0.5f - back;
+		var pivot = feet + aside * share + up;
+		var toCamera = aside * (1 - share) - back;
 		float full = toCamera.Length;
 		if ( full < 0.01f ) return pivot;
 		var direction = toCamera / full;

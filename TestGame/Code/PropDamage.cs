@@ -49,6 +49,9 @@ public sealed class PropDamage : GameObjectSystem<PropDamage>
 	/// <summary>Reads them again: they are another edition's.</summary>
 	public static void Forget() => s_kinds = null;
 
+	/// <summary>Whether a prop goes off when it dies (level_objects.xtbl's Death_Explosion), as a barrel does: the player's cover rays don't count it.</summary>
+	public static bool Explodes( ZoneData.Thing thing ) => Kinds?.GetValueOrDefault( thing.Kind ?? "" ) is { Explosion.Length: > 0 };
+
 	static Dictionary<string, LevelObject> Kinds => (s_kinds ??= Read()) is { IsCompletedSuccessfully: true } read ? read.Result : null;
 
 	static async Task<Dictionary<string, LevelObject>> Read()

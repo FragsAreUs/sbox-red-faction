@@ -54,6 +54,8 @@ public sealed class WorldThing : Component
 		if ( Dead ) return 0;
 		var tables = PeopleTables.Now;
 		float amount = hurt.Amount;
+		// The player in cover takes less of a shot from beyond the wall (PlayerCover.ShotShare)
+		if ( Kind == ThingKind.Player && hurt.By == DamagedBy.Bullet && GetComponent<PlayerCover>() is { } cover ) amount *= cover.ShotShare( hurt );
 		if ( amount > 0 && hurt.By != DamagedBy.Radiation && tables is not null )
 		{
 			// The player takes the difficulty's share and less with armour; the player's enemies theirs

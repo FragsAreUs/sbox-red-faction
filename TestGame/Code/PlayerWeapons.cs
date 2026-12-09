@@ -261,7 +261,8 @@ public sealed partial class PlayerWeapons : Component
 		// An empty one is loaded again by itself
 		_empty = data.IsFirearm && !Current.Endless && Current.Magazine <= 0 && Current.Reserve > 0 ? _empty + delta : 0;
 		if ( _empty > data.ReloadDelay ) Reload();
-		Spread.Update( data, Stance, _player.Velocity.WithZ( 0 ).Length, _player.State != GuerrillaPlayer.States.Standard, false, delta );
+		var cover = _player.Cover;
+		Spread.Update( data, Stance, _player.Velocity.WithZ( 0 ).Length, _player.State != GuerrillaPlayer.States.Standard, false, delta, cover?.Blind ?? false, cover?.Leaning ?? false );
 	}
 
 	void Choose()
@@ -289,6 +290,8 @@ public sealed partial class PlayerWeapons : Component
 		if ( _pending && Current.Model.Ready )
 		{
 			var id = Moving && _set.Action( "move equip" ) is not null ? "move equip" : "equip";
+			// In cover by the side he is at (human_weapons_get_equip_animation RM 0xA0EFD0)
+			if ( _player.InCover && _set.Action( _player.Cover.Equip ) is not null ) id = _player.Cover.Equip;
 			if ( _set.Action( id ) is null )
 			{
 				Equipped();
@@ -340,6 +343,19 @@ public sealed partial class PlayerWeapons : Component
 		_wasAiming = aims;
 	}
 
+	/// <summary>Lets go of the trigger: a shot kept for later is dropped (human_weapons_firearm_release_trigger).</summary>
+	public void ReleaseTrigger()
+	{
+		_delayed = false;
+		StopLoop();
+	}
+
+	/// <summary>Ready to fire at least so long, in seconds, as he is leaving cover aiming.</summary>
+	public void ReadyFor( float seconds ) => _ready = MathF.Max( _ready, seconds );
+
+	/// <summary>It doesn't fire for so long, in seconds (the weapon's one_shot_delay_timestamp), as after diving out of cover.</summary>
+	public void HoldFire( float seconds ) => _refire = MathF.Max( _refire, seconds );
+
 	/// <summary>The state to be in, if there is one for how he holds it.</summary>
 	public bool State( AnimationMixer mixer, out string state, out float fade )
 	{
@@ -355,8 +371,8 @@ public sealed partial class PlayerWeapons : Component
 	public bool Turn( float delta )
 	{
 		_bodyTurned = 0;
-		// Put away, as at a locker or a crate, it turns him nowhere
-		if ( Current is null || Away ) return false;
+		// Put away, as at a locker or a crate, it turns him nowhere; in cover, cover turns him
+		if ( Current is null || Away || _player.InCover ) return false;
 		bool blocked = _blocked && !_blockedWay.IsNearZeroLength;
 		if ( !blocked && (_ready <= 0 || _player.State != GuerrillaPlayer.States.Standard) )
 		{
@@ -553,6 +569,8 @@ public sealed partial class PlayerWeapons : Component
 		if ( Current is not { Data.IsFirearm: true } slot || slot.Endless || slot.Reserve <= 0 || slot.Magazine >= slot.Data.Magazine ) return;
 		if ( Equipping || Reloading || Striking || Throwing || _player.SprintLeft > 0 || _set is null ) return;
 		var id = _set.Action( Stance.Reload ) is not null ? Stance.Reload : "reload";
+		// In cover by the side he is at (human_weapons_get_reload_animation RM 0xA0ECA0)
+		if ( _player.InCover && _set.Action( _player.Cover.Reload ) is not null ) id = _player.Cover.Reload;
 		_gave = false;
 		StopLoop();
 		_reload = _mixed.Mixer.Do( id, AnimationMixer.HighestLevel );

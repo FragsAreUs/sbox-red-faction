@@ -8,13 +8,15 @@ public sealed class WeaponSpread
 	float _least, _most;
 
 	/// <param name="speed">In metres a second.</param>
-	public void Update( WeaponData weapon, WeaponStance stance, float speed, bool inAir, bool scoped, float delta )
+	/// <param name="blind">Firing blind from cover: the weapon's own spread, crouched or not (human_weapons_get_spread RM 0xA83670).</param>
+	/// <param name="leaning">Leaning out of cover: halfway to the fine aim's, as crouched.</param>
+	public void Update( WeaponData weapon, WeaponStance stance, float speed, bool inAir, bool scoped, float delta, bool blind = false, bool leaning = false )
 	{
 		var values = weapon.Values;
 		float least = values.Number( "spread_min" ), most = values.Number( "spread_max" );
 		float fineLeast = values.Number( "spread_fine_aim_min", least ), fineMost = values.Number( "spread_fine_aim_max", most );
-		if ( stance.Fine ) (least, most) = (fineLeast, fineMost);
-		else if ( stance.Crouching ) (least, most) = ((least + fineLeast) / 2, (most + fineMost) / 2);
+		if ( !blind && stance.Fine ) (least, most) = (fineLeast, fineMost);
+		else if ( !blind && (stance.Crouching || leaning) ) (least, most) = ((least + fineLeast) / 2, (most + fineMost) / 2);
 		float times = values.Number( "spread_multiplier_run" );
 		if ( inAir ) times *= 2;
 		float low = MathF.Max( least, least * (stance.Crouching ? 0.8f : 1) + speed / 5.75f * times );

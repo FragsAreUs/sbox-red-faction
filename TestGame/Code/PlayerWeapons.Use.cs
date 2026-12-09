@@ -311,6 +311,18 @@ public sealed partial class PlayerWeapons
 			DryFired?.Invoke( data );
 			return;
 		}
+		if ( _player.Cover is { InCover: true } cover )
+		{
+			// In cover it fires as cover lets it, without turning first (player_firearm_attack_start RM 0xACDA1B)
+			if ( !cover.MayFire( out bool wait ) )
+			{
+				_delayed = wait;
+				return;
+			}
+			_delayed = _quickTurn = false;
+			if ( data.Trigger != "charge" || SpunUp( data ) ) Shoot();
+			return;
+		}
 		bool standard = _player.State == GuerrillaPlayer.States.Standard;
 		if ( !standard && _ready <= 0 )
 		{
@@ -389,7 +401,14 @@ public sealed partial class PlayerWeapons
 		CameraShakes.Start( Scene, data.Shake );
 		SetReady( 15 );
 		_aim = MathF.Max( _aim, 3 );
-		_mixed.Mixer.Do( _set?.Action( Stance.Fire ) is not null ? Stance.Fire : "stand fire", 0, true );
+		// In cover it is cover's own (custom_fire_animation, human_weapons_firearm_get_attack_animation RM 0xABDD00), none if it has none
+		var cover = _player.Cover is { InCover: true } inCover ? inCover : null;
+		if ( cover is not null )
+		{
+			cover.Fired();
+			if ( cover.Fire is { } fire && _set?.Action( fire ) is not null ) _mixed.Mixer.Do( fire, 0, true );
+		}
+		else _mixed.Mixer.Do( _set?.Action( Stance.Fire ) is not null ? Stance.Fire : "stand fire", 0, true );
 		Current.Model.Fire();
 		// One that goes on firing has a sound that goes on
 		if ( Loops( data ) )
@@ -629,6 +648,8 @@ public sealed partial class PlayerWeapons
 		_placing = _atWall || places && !data.ProjectileFlag( "tossable" );
 		var id = _placing ? "place item" : Stance.Throw;
 		if ( _set.Action( id ) is null ) id = "throw item";
+		// In cover it is cover's fire action (human_weapons_get_throw_animation RM 0xABDB60)
+		if ( _player.Cover is { InCover: true, Fire: { } fire } && _set.Action( fire ) is not null ) id = fire;
 		var action = _mixed.Mixer.Do( id, AnimationMixer.HighestLevel );
 		// Not loaded yet
 		if ( action is null && _set.Action( id ) is not null ) return;
@@ -707,6 +728,8 @@ public sealed partial class PlayerWeapons
 			return;
 		}
 		var data = Current.Data;
+		// A blow leaves cover, unless it is a melee weapon's that allows cover (human_melee_attack RM 0xAB1D23, Melee_cover_attack_enabled)
+		if ( _player.Cover is { InCover: true } cover && !(data.IsMelee && !data.Flag( "disable player cover" )) ) cover.Exit( false );
 		if ( data.Class == "thrown_charge" && !Current.Model.Loaded ) which = "secondary";
 		var blow = data.BlowFor( (_player.Crouching ? "crouching" : "standing") + which ) ?? data.BlowFor( "standing" + which );
 		if ( blow?.Action is not { } id ) return;

@@ -180,7 +180,9 @@ public sealed class WeaponHud : Component
 		// The heat is the player's, not each weapon's: only one that heats shows it
 		var (heat, overheated) = data.Values.Number( "overheat_percent_per_shot" ) > 0 ? Weapons.Hot : (0, false);
 		// can_fire: not while it is overheated (weapon::can_fire RM 0xBE26D0)
-		if ( !Weapons.Equipping ) DrawReticle( ref painter, Weapons.Stance.Fine ? data.FineReticle : data.Reticle, !empty && !overheated );
+		// In cover facing the wall it can't fire (pflags.no_reticule, ui_document_hud_weapons can_fire)
+		bool covered = Weapons.GetComponent<PlayerCover>() is { NoReticle: true };
+		if ( !Weapons.Equipping ) DrawReticle( ref painter, Weapons.Stance.Fine ? data.FineReticle : data.Reticle, !empty && !overheated && !covered );
 		// fire_change's overheat meter, the repair tool's 14 right and 5 up (rfg_ui_hud_reticles.lua)
 		VehicleHud.DrawOverheat( ref painter, heat, overheated, data.Reticle, data.Name == "repair_tool" ? new Vector2( 14, -5 ) : Vector2.Zero );
 		if ( ShowSpread && data.IsFirearm )

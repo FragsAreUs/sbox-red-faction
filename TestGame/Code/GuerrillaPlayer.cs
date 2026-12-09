@@ -44,6 +44,11 @@ public sealed class GuerrillaPlayer : Component
 	public float SprintLeft => (_sprintFor / 0.3f).Clamp( 0, 1 );
 	/// <summary>Whether he is about to jump or jumps.</summary>
 	public bool Jumping => _jumpIn >= 0 || State == States.Jump;
+	/// <summary>His cover (PlayerCover): whether he is in it, for those who look for him (perception halves its reach, aim drift adds Player_in_cover).</summary>
+	public PlayerCover Cover { get; private set; }
+	public bool InCover => Cover?.InCover ?? false;
+	/// <summary>His weapons, null until they are there.</summary>
+	public PlayerWeapons Weapons => _weapons;
 	/// <summary>His animations, null until they are there.</summary>
 	public AnimationMixer Mixer => _mixed?.Mixer;
 	/// <summary>How fast he last came down.</summary>
@@ -105,6 +110,8 @@ public sealed class GuerrillaPlayer : Component
 	{
 		Home = WorldPosition;
 		_camera = GetOrAddComponent<GuerrillaCamera>();
+		Cover = GetOrAddComponent<PlayerCover>();
+		Cover.Begin( this, _camera );
 		Thing = GetOrAddComponent<WorldThing>();
 		Thing.Kind = ThingKind.Player;
 		Thing.Team = "Guerilla";
@@ -186,6 +193,9 @@ public sealed class GuerrillaPlayer : Component
 		if ( Flying ) return;
 
 		float delta = MathF.Min( Time.Delta, 0.05f );
+		Cover.Tick( delta );
+		// Knocked down, dead, on a ladder: out of cover (human_ragdoll_start RM 0xAC9C77, human ladder RM 0xAB8BD6)
+		if ( Thing.Dead || Down || HeldBy.IsValid() ) Cover.Exit( false );
 		if ( Thing.Dead || Down )
 		{
 			if ( Choosing ) Choose();
@@ -208,12 +218,35 @@ public sealed class GuerrillaPlayer : Component
 		{
 			Controls( delta );
 			_weapons?.Control( delta );
-			Move( delta );
+			Cover.DoFrame();
+			if ( Cover.Diving ) Dive();
+			else Move( delta );
 			if ( WorldPosition.z < -300 * M ) PutAt( Home );
 		}
 		Turn( delta );
 		Animate( delta );
 		_camera.Follow( this, delta );
+	}
+
+	/// <summary>In a vehicle or at a turret he is out of cover (vehicle_interaction_request_enter_internal RM 0xBB8047).</summary>
+	protected override void OnDisabled() => Cover?.Exit( false );
+
+	/// <summary>Diving out of cover the clip moves him; then he goes on from where it left him.</summary>
+	void Dive()
+	{
+		Cover.Dived();
+		Velocity = _moving = Vector3.Zero;
+		if ( !Cover.Diving ) Supported = false;
+	}
+
+	/// <summary>Not looking along the weapon any more, as cover ends it.</summary>
+	public void StopAiming() => Aiming = false;
+
+	/// <summary>Behind low cover he crouches (cur_stance HST_CROUCH, RM 0xAA0D84), and stays down while in it.</summary>
+	public void CrouchForCover()
+	{
+		Crouching = true;
+		_standAgain = 0;
 	}
 
 	void Fly( bool on )
@@ -246,6 +279,10 @@ public sealed class GuerrillaPlayer : Component
 		if ( Stick is null && Input.Down( "walk" ) ) stick *= WalkStick;
 		if ( stick.LengthSquared < 0.0001f ) stick = Vector2.Zero;
 
+		// The cover key, Left Shift (CBA_OFC_COVER; ours, the user's): see PlayerCover.MaySprint
+		bool coverKey = Stick is null && Input.Pressed( "run" );
+		if ( coverKey ) Cover.Pressed();
+
 		if ( Input.Pressed( "duck" ) ) _wantCrouch = !_wantCrouch;
 		if ( State == States.Jump ) _wantCrouch = false;
 		if ( _wantCrouch && !Crouching && Supported )
@@ -253,10 +290,13 @@ public sealed class GuerrillaPlayer : Component
 			Crouching = true;
 			_standAgain = 0;
 		}
-		else if ( !_wantCrouch && Crouching ) StandUp();
+		// Behind low cover he stays down (human_move_stop_crouching RM 0xA809E0)
+		else if ( !_wantCrouch && Crouching && !(InCover && Cover.Low) ) StandUp();
 
-		Aiming = Input.Down( "attack2" ) && (_weapons?.MayAim ?? true);
-		Sprinting = (Input.Down( "run" ) || HoldSprint) && State == States.Standard;
+		Aiming = Input.Down( "attack2" ) && (_weapons?.MayAim ?? true) && (!InCover || Cover.MayZoom);
+		Sprinting = (Input.Down( "run" ) || HoldSprint) && State == States.Standard && Cover.MaySprint( Input.Down( "run" ), coverKey ) && !Cover.Diving;
+		// Sprinting in cover leaves it diving (RM 0x701860)
+		if ( Sprinting ) Cover.Dive();
 		if ( Sprinting && Crouching )
 		{
 			_wantCrouch = false;
@@ -278,12 +318,15 @@ public sealed class GuerrillaPlayer : Component
 
 		bool jump = Input.Pressed( "jump" ) || _askedJump;
 		_askedJump = false;
+		// Jumping in cover vaults low cover or rolls out at an edge instead (RM 0x701624)
+		if ( jump && Cover.Dive() ) jump = false;
 		if ( jump && _jumpAgain <= 0 && State == States.Standard && Supported && _jumpIn < 0 )
 		{
 			_jumpAgain = 1.1f;
 			_jumpIn = 0.1f;
 			_wantCrouch = false;
 		}
+		Cover.Movement( _stick );
 	}
 
 	/// <summary>Up again, unless something is over him.</summary>
@@ -311,6 +354,8 @@ public sealed class GuerrillaPlayer : Component
 		// Where the keys want him to go, and as near to it as he can speed up in this time
 		float speed = _sprintFor > 0 ? 1 : _stick.LengthSquared.Clamp( 0, 1 );
 		var wanted = _stick == Vector2.Zero ? Vector3.Zero : Rotation.FromYaw( _camera.Heading ) * new Vector3( _stick.x, _stick.y, 0 ).Normal * speed * TopSpeed();
+		// In cover he goes along the wall as cover has him
+		if ( InCover ) wanted = _moving = Cover.Wanted;
 		Wanted = wanted;
 		if ( _weapons?.Carry is { } carried ) wanted = _moving = carried;
 		float change = (wanted - _moving).Length;
@@ -839,9 +884,11 @@ public sealed class GuerrillaPlayer : Component
 
 	void Turn( float delta )
 	{
+		if ( Cover.Diving ) return;
 		if ( !Waiting && (_weapons?.Turn( delta ) ?? false) ) return;
 		float? yaw = null;
-		if ( Aiming ) yaw = _camera.Heading;
+		if ( InCover ) yaw = Cover.Facing();
+		else if ( Aiming ) yaw = _camera.Heading;
 		else if ( !Waiting && _moving.WithZ( 0 ).Length > 0.3f && _stick != Vector2.Zero && State == States.Standard ) yaw = _moving.EulerAngles.yaw;
 		if ( yaw is not { } to ) return;
 		float now = WorldRotation.Yaw(), by = MathX.DeltaDegrees( now, to );
@@ -862,6 +909,7 @@ public sealed class GuerrillaPlayer : Component
 	{
 		if ( _mixed?.Mixer is not { } mixer ) return;
 		if ( !_loaded ) _loaded = mixer.Load( s_states, s_landings ) & mixer.Load( Array.Empty<string>(), s_getUps );
+		if ( InCover ) PlayerCover.Preload( mixer );
 		float speed = Velocity.WithZ( 0 ).Length;
 
 		bool jumping = _jumpIn >= 0 || State == States.Jump, falling = State == States.Fall;
@@ -881,6 +929,11 @@ public sealed class GuerrillaPlayer : Component
 		var (state, fade) = ("stand", 0.4f);
 		if ( jumping ) (state, fade) = (_runningJump ? "run jump start" : "stand jump start", 0.035f);
 		else if ( falling ) state = _runningJump ? "calm fall run state" : "calm fall state";
+		else if ( InCover && Cover.State( mixer, out var covered, out float coverFade ) )
+		{
+			(state, fade) = (covered, coverFade);
+			input = mixer.Input = Cover.Blend;
+		}
 		else if ( _weapons is not null && _weapons.State( mixer, out var held, out float into ) ) (state, fade) = (held, into);
 		else if ( Crouching ) (state, fade) = (_moving.LengthSquared > 0.04f ? "crouch walk" : "crouch", mixer.State == "stand" ? 0.2f : 0.3f);
 		// The run's slowest is standing: it goes there before he stands
