@@ -107,13 +107,17 @@ public sealed partial class Navigation : GameObjectSystem<Navigation>
 	public Navigation( Scene scene ) : base( scene )
 	{
 		Listen( Stage.FinishUpdate, 5, Update, "Guerrilla's navigation" );
-		WorldBuilding.PiecesOff += PiecesOff;
+		// Once, by a static method: a system listening itself would keep its scene alive after it ends
+		if ( !s_listening ) WorldBuilding.PiecesOff += Broke;
+		s_listening = true;
 	}
 
-	public override void Dispose()
+	static bool s_listening;
+
+	/// <summary>Pieces came off a building: the scene it is in hears of it.</summary>
+	static void Broke( WorldBuilding building, List<int> pieces )
 	{
-		WorldBuilding.PiecesOff -= PiecesOff;
-		base.Dispose();
+		if ( Game.ActiveScene?.GetSystem<Navigation>() is { } navigation ) navigation.PiecesOff( building, pieces );
 	}
 
 	float _since;
@@ -144,6 +148,8 @@ public sealed partial class Navigation : GameObjectSystem<Navigation>
 			if ( await Sandbox.Mounting.Directory.Mount( Edition.Ident ) is not GuerrillaMount mount ) return;
 			var things = await ZoneSpawns.Read( name );
 			var zone = await GameTask.RunInThreadAsync( () => Read( mount, name, things ) );
+			// Joined in on the main thread: its update walks the same lists
+			await GameTask.MainThread();
 			if ( zone is null || _zones.ContainsKey( name ) ) return;
 			int slot = Array.IndexOf( _slots, null );
 			if ( slot < 0 ) return;

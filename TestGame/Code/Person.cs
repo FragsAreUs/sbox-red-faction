@@ -124,12 +124,12 @@ public sealed partial class Person : Component
 		return _tags.Find( left ? "l-hand" : "r-hand", out bone, out place ) && _tags.Find( left ? "r-hand" : "l-hand", out otherBone, out otherPlace );
 	}
 
-	static readonly string[] s_states = { "stand", "walk", "run" };
+	static readonly string[] s_states = { "stand", "walk", "run", "stand ready", "walk ready", "run ready" };
 	static readonly string[] s_actions =
 	{
 		"back getup", "fwd getup", "explosion flinch backwards", "explosion flinch forwards", "explosion flinch left", "explosion flinch right",
 		"flinch head backward", "flinch head forward", "flinch head left", "flinch head right", "flinch pelvis backward", "flinch pelvis forward",
-		"flinch pelvis left", "flinch pelvis right",
+		"flinch pelvis left", "flinch pelvis right", "stand fire", "walk fire", "run fire", "reload", "walk reload", "melee",
 	};
 
 	protected override void OnUpdate()
@@ -143,10 +143,13 @@ public sealed partial class Person : Component
 		}
 		if ( _mixed?.Mixer is not { } mixer || !_mixed.Enabled ) return;
 		if ( !_loaded ) _loaded = mixer.Load( s_states, s_actions );
+		Fight( Time.Delta );
 		Walk( Time.Delta );
-		// Walking or running as its pathfinding asks, played as fast as the clips are (move_speed -1); standing once it stops
+		// Walking or running as its pathfinding asks, played as fast as the clips are (move_speed -1); standing once it stops. Fighting, its
+		// weapon up (the ready states, human_set_combat_ready)
 		mixer.Speed = -1;
-		mixer.Play( _speed > 0.05f ? _running ? "run" : "walk" : "stand", 0.4f );
+		string ready = Doing is Intent.None or Intent.Return || _held is null ? "" : " ready";
+		mixer.Play( (_speed > 0.05f ? _running ? "run" : "walk" : "stand") + ready, 0.4f );
 		mixer.Update( Time.Delta );
 	}
 
@@ -161,6 +164,9 @@ public sealed partial class Person : Component
 	void Hurt( Hurt hurt )
 	{
 		Cry( "voc_pain" );
+		Struck( hurt );
+		// Its pain is heard within 15 m (PAIN_SOUND_MAX_DIST), with who hurt it
+		Scene.GetSystem<Combat>()?.Heard( Combat.Sound.Pain, WorldPosition, Thing, 15, WorldThing.Of( hurt.From ) );
 		var ragdoll = GetComponent<BodyRagdoll>();
 		if ( ragdoll?.Limp ?? false )
 		{
@@ -207,7 +213,11 @@ public sealed partial class Person : Component
 	void Die( Hurt hurt )
 	{
 		Cry( hurt.By == DamagedBy.Melee ? "voc_death_scream" : "voc_death" );
+		// A death is heard within 20 m, as pain is
+		Scene.GetSystem<Combat>()?.Heard( Combat.Sound.Pain, WorldPosition, Thing, 20, WorldThing.Of( hurt.From ) );
+		EndBurst();
 		if ( _collider.IsValid() ) _collider.Destroy();
+		DropWeapon();
 		_held?.Destroy();
 		_held = null;
 		var ragdoll = BodyRagdoll.Start( _body, true, 0 );
@@ -220,6 +230,23 @@ public sealed partial class Person : Component
 		if ( hurt.Push > 0 ) ragdoll.Push( hurt.Place, hurt.Way * hurt.Push );
 		// A weapon's Ragdoll_Force_Shoot moves the part it struck, taken as metres a second
 		else if ( hurt.Weapon?.Values.Number( "ragdoll_force_shoot" ) is > 0 and var shove ) ragdoll.Nudge( hurt.Place, hurt.Way * shove );
+	}
+
+	/// <summary>
+	/// Its weapon falls as it dies (human_weapons_drop_equipped_weapon RM 0xABD9B0, human_weapons_drop_weapon RM 0xABD280), 0.95 m above it, unless it
+	/// is the Guerrillas' (they drop nothing) or dont_drop_on_death; with (magazine + reserve, the reserve two magazines) × Dropped_ammo_scale rounds, the
+	/// magazine a random 0.5-1.5 of a full one times the scale (weapon::adjust_dropped_ammo RM 0xBE15F0). Ours: at Medium's ammo pickup, 1.
+	/// </summary>
+	void DropWeapon()
+	{
+		if ( _held?.Data is not { } data || Team == "guerrilla" || data.Flag( "dont_drop_on_death" ) || data.IsMelee ) return;
+		if ( Scene.GetSystem<LooseWeapons>() is not { } loose || !LooseWeapons.Has( data ) ) return;
+		float scale = data.Values.Number( "dropped_ammo_scale", 1 );
+		int size = Math.Max( 1, data.Magazine ), magazine = Math.Max( 0, _magazine );
+		int total = (int)((magazine + 2 * size) * scale);
+		int inMagazine = Math.Clamp( (int)(size * Game.Random.Float( 0.5f, 1.5f ) * scale ), 1, size );
+		int reserve = Math.Clamp( total - inMagazine, 0, Math.Max( 0, (int)data.Values.Number( "max_rounds", total ) - size ) );
+		loose.ThrowAway( data, inMagazine, reserve, new Transform( WorldPosition + Vector3.Up * 0.95f * M, WorldRotation ), Vector3.Zero );
 	}
 
 	/// <summary>Its voice, at most every 2 s for pain (human_play_pain_sound, 0xAB1260).</summary>

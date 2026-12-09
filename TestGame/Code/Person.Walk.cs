@@ -222,7 +222,7 @@ public sealed partial class Person
 		_speed = Towards( _speed, wanted, 40 * delta );
 		_velocity = forward * _speed * M;
 		float turn = TurnLeft();
-		if ( _speed > 0 || MathF.Abs( turn ) > 0.0005f && Path is not null )
+		if ( _speed > 0 || MathF.Abs( turn ) > 0.0005f && (Path is not null || Doing != Intent.None) )
 		{
 			float rate = MathX.DegreeToRadian( 540 ) * (_running || _speed <= 0 ? 1 : 0.35f) * delta;
 			float yaw = WorldRotation.Yaw() + MathX.RadianToDegree( Math.Clamp( turn, -rate, rate ) );
