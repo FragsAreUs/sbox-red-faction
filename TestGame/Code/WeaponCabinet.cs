@@ -32,9 +32,6 @@ public sealed class WeaponCabinet : GameObjectSystem<WeaponCabinet>
 	/// <summary>difficulty.xtbl's item MENU_PLAYER_AMMO_CRATES (Guerrilla's difficulty item 11).</summary>
 	const int CratesDifficulty = 11;
 
-	/// <summary>A zone's size, as the maps have it (<see cref="GuerrillaMap"/>).</summary>
-	const float ZoneMetres = 511;
-
 	/// <summary>
 	/// The weapon list's groups list_group0 to 5 (offsets -3 to 2 from the one picked, in the fourth) as animate_down slides them a place down: where they
 	/// rest (its tweens' start values: the script resets the animation each time it sets the icons, sh_ws_set_list_icons, so the first group rests
@@ -113,7 +110,7 @@ public sealed class WeaponCabinet : GameObjectSystem<WeaponCabinet>
 	/// </summary>
 	static readonly string[] TextFiles = { "menu_us", "weapons_us", "hud_us", "scripts_us", "locatexts_en_us" };
 
-	/// <summary>What it reads of Guerrilla's files: the texts, each inventory item's name as shown, and each zone's district's morale at the start.</summary>
+	/// <summary>What it reads of Guerrilla's files: the texts and each inventory item's name as shown.</summary>
 	sealed class Readings
 	{
 		/// <summary>The texts by their tags' hashes, both ways of hashing (GameText.HashOf): Re-Mars-tered's (version 3) and the Steam Edition's (version 2).</summary>
@@ -123,7 +120,6 @@ public sealed class WeaponCabinet : GameObjectSystem<WeaponCabinet>
 		public string Said( string tag ) => Zip.TryGetValue( GameText.HashOf( tag, 3 ), out var text ) || Old.TryGetValue( GameText.HashOf( tag, 2 ), out text ) ? text : null;
 
 		public readonly Dictionary<string, string> Shown = new( StringComparer.OrdinalIgnoreCase );
-		public readonly Dictionary<(int Column, int Row), float> Morale = new();
 		/// <summary>items_3d.xtbl's Touch_Sound_2 by item: item_info's pickup_snd_2, what the cabinet plays as it gives the rounds.</summary>
 		public readonly Dictionary<string, string> Restocked = new( StringComparer.OrdinalIgnoreCase );
 	}
@@ -252,19 +248,6 @@ public sealed class WeaponCabinet : GameObjectSystem<WeaponCabinet>
 		// items_3d.xtbl: each item's Touch_Sound_2 (mostly SYS_WEP_AMMO_PICKUP)
 		foreach ( var row in Table.Elements( Table.Rows( await File( "tables/items_3d.xtbl" ) ), "Item" ) )
 			read.Restocked.TryAdd( Table.First( row, "Name" ).Trim(), Table.First( row, "Touch_Sound_2" ).Trim() );
-
-		// territories.xtbl: terr01's districts, their zones ("CCRR", as the zones' names) and their morale at the start (0 to 100)
-		var territory = Table.Elements( Table.Rows( await File( "tables/territories.xtbl" ) ), "Territory" )
-			.FirstOrDefault( x => Table.First( x, "Name" ).Trim().Equals( "terr01", StringComparison.OrdinalIgnoreCase ) );
-		foreach ( var district in Table.Elements( Table.First( territory ?? "", "Districts" ), "District" ) )
-		{
-			float morale = float.TryParse( Table.First( district, "Morale" ), NumberStyles.Float, CultureInfo.InvariantCulture, out float m ) ? m : 0;
-			foreach ( var item in Table.Elements( Table.First( district, "Grid_index" ), "Grid_item" ) )
-			{
-				var index = Table.First( item, "Index" ).Trim();
-				if ( index.Length == 4 && int.TryParse( index[..2], out int column ) && int.TryParse( index[2..], out int row ) ) read.Morale[(column, row)] = morale;
-			}
-		}
 		return read;
 	}
 
@@ -423,16 +406,13 @@ public sealed class WeaponCabinet : GameObjectSystem<WeaponCabinet>
 	}
 
 	/// <summary>
-	/// The morale's step of the district he is in: a tenth of its morale (0 to 100), cut to a whole number. It is the district's morale at the
-	/// start (territories.xtbl), as TestGame has no morale yet; 0 outside every district.
+	/// The morale's step of the district he is in: its own morale's share (gfm_get_district_morale_percent(null), from
+	/// weapon_cabinet_get_ammo_box_ammo RM 0x85A1F7, not the effective morale) times 10, cut to a whole number (<see cref="Districts"/>).
 	/// </summary>
 	int MoraleStep()
 	{
-		var place = _player.WorldPosition;
-		float east = -place.y / M, north = place.x / M;
-		int column = (int)MathF.Floor( east / ZoneMetres + 6 ) + 2, row = (int)MathF.Floor( 6 - north / ZoneMetres ) + 2;
-		float morale = Now?.Morale.GetValueOrDefault( (column, row) ) ?? 0;
-		return Math.Clamp( (int)(morale / 10), 0, 10 );
+		float share = Districts.At( _player.WorldPosition )?.MoraleShare ?? 0;
+		return Math.Clamp( (int)(share * 10), 0, 10 );
 	}
 
 	/// <summary>The list's place that many on from another (get_weapon(offset, true), 0x85A0F0): round its ends, passing over the singularity bomb's.</summary>

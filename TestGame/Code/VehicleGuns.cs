@@ -207,7 +207,7 @@ public sealed class VehicleGuns : GameObjectSystem<VehicleGuns>
 		var hit = Scene.Trace.Ray( from, from + way * reach * M ).IgnoreGameObjectHierarchy( owner ).UseHitboxes().Run();
 		if ( hit.Hit )
 		{
-			var shot = new WeaponHit( data, null, hit.HitPosition, hit.Normal, way, hit.GameObject, hit.Shape, From: from );
+			var shot = new WeaponHit( data, null, hit.HitPosition, hit.Normal, way, hit.GameObject, hit.Shape, From: from, By: owner );
 			Scene.GetSystem<HitEffects>()?.Shot( shot, On( hit ) );
 			if ( World is { } world ) WorldDamage.Shot( world, shot );
 			if ( data.Explosion is { Length: > 0 } explosion )
@@ -244,7 +244,7 @@ public sealed class VehicleGuns : GameObjectSystem<VehicleGuns>
 	/// <summary>What only bounces or sticks makes no hit effect.</summary>
 	void Touched( WeaponProjectile one, SceneTraceResult hit )
 	{
-		var shot = new WeaponHit( one.Weapon, null, hit.HitPosition, hit.Normal, one.Velocity.Normal, hit.GameObject, hit.Shape );
+		var shot = new WeaponHit( one.Weapon, null, hit.HitPosition, hit.Normal, one.Velocity.Normal, hit.GameObject, hit.Shape, By: one.Owner );
 		if ( one.Weapon.Values.Text( "bullet_group" ) is not null ) Scene.GetSystem<HitEffects>()?.Shot( shot, On( hit ) );
 		if ( World is { } world ) WorldDamage.Shot( world, shot );
 	}

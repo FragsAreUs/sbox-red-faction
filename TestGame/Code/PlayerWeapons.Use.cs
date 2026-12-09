@@ -482,7 +482,7 @@ public sealed partial class PlayerWeapons
 			bool built = World?.PieceOf( hit.Shape ) is not null;
 			object thing = built ? hit.Shape : hit.GameObject.IsValid() ? hit.GameObject : hit.Body;
 			if ( thing is not null && !struck.Add( thing ) ) continue;
-			var shot = new WeaponHit( data, null, hit.HitPosition, hit.Normal, way, hit.GameObject, hit.Shape, From: muzzle );
+			var shot = new WeaponHit( data, null, hit.HitPosition, hit.Normal, way, hit.GameObject, hit.Shape, From: muzzle, By: GameObject );
 			Scene.GetSystem<HitEffects>()?.Shot( shot, OnTo( hit ) );
 			// What it hit is read before the shot breaks it: a piece that breaks loses its shape
 			string material = data.Explosion is { Length: > 0 } ? World?.SurfaceOf( hit ).Material : null;
@@ -598,7 +598,7 @@ public sealed partial class PlayerWeapons
 
 	void ProjectileHit( WeaponProjectile one, SceneTraceResult hit )
 	{
-		var shot = new WeaponHit( one.Weapon, null, hit.HitPosition, hit.Normal, one.Velocity.Normal, hit.GameObject, hit.Shape );
+		var shot = new WeaponHit( one.Weapon, null, hit.HitPosition, hit.Normal, one.Velocity.Normal, hit.GameObject, hit.Shape, By: GameObject );
 		// What only bounces or sticks makes none
 		if ( one.Weapon.Values.Text( "bullet_group" ) is not null ) Scene.GetSystem<HitEffects>()?.Shot( shot, OnTo( hit ) );
 		ShotHit?.Invoke( shot );
@@ -822,7 +822,7 @@ public sealed partial class PlayerWeapons
 		if ( _hits == 0 ) CameraShakes.Start( Scene, _blow.Shake, 1, hit.HitPosition );
 		// The more it has hit the less it does, down to a fifth
 		float times = MathX.Lerp( 1, 0.2f, (_hits++ / 100f).Clamp( 0, 1 ) );
-		var blow = new WeaponHit( Current.Data, _blow, hit.HitPosition, hit.Normal, way, hit.GameObject, hit.Shape, second, times );
+		var blow = new WeaponHit( Current.Data, _blow, hit.HitPosition, hit.Normal, way, hit.GameObject, hit.Shape, second, times, By: GameObject );
 		var on = OnTo( hit );
 		bool through = held ? WorldDamage.Blow( World, blow ) : GoesThrough( hit );
 		BodyDamage.Blow( blow );

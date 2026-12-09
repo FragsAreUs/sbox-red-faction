@@ -35,6 +35,8 @@ public sealed class WorldThing : Component
 	/// <summary>It was hurt and lives; it died.</summary>
 	public Action<WorldThing, Hurt> Hurted { get; set; }
 	public Action<WorldThing, Hurt> Died { get; set; }
+	/// <summary>Anything died, with what killed it (Hurt.From: the killer, or what it was in): Guerrilla's human_died, for the rules of the world round it.</summary>
+	public static event Action<WorldThing, Hurt> Killed;
 
 	/// <summary>When it begins to heal (Time.Now), or null when it isn't waiting to.</summary>
 	float? _healAt;
@@ -71,7 +73,11 @@ public sealed class WorldThing : Component
 		Health = MathF.Max( 0, Health );
 		// Healing waits: the player 5.5 s by the difficulty, others 2.5 s (human_health_damage_register 0xA2DEE0)
 		_healAt = Time.Now + (Kind == ThingKind.Player ? 5.5f * (tables?.Hard( PeopleTables.RegenDelay ) ?? 1) : 2.5f);
-		if ( Dead ) Died?.Invoke( this, hurt );
+		if ( Dead )
+		{
+			Died?.Invoke( this, hurt );
+			Killed?.Invoke( this, hurt );
+		}
 		else Hurted?.Invoke( this, hurt );
 		return amount;
 	}

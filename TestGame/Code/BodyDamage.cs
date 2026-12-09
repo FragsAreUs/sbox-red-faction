@@ -22,7 +22,7 @@ public static class BodyDamage
 		if ( thing.GetComponentInChildren<BodyRagdoll>() is { Limp: true } ragdoll && hit.Weapon.Values.Number( "ragdoll_force_shoot" ) is > 0 and var shove )
 			ragdoll.Nudge( hit.Place, hit.Way * shove );
 		bool wasDead = thing.Dead;
-		thing.Take( new Hurt( ShotDamage( hit, thing.Kind == ThingKind.Player ), DamagedBy.Bullet, null, hit.Place, hit.Way, hit.Weapon ) );
+		thing.Take( new Hurt( ShotDamage( hit, thing.Kind == ThingKind.Player ), DamagedBy.Bullet, hit.By, hit.Place, hit.Way, hit.Weapon ) );
 		if ( hit.Weapon.Class == "nano_rifle" ) Nano( thing, hit.Place, wasDead );
 		return true;
 	}
@@ -62,7 +62,7 @@ public static class BodyDamage
 		var row = hit.Blow.Row;
 		float amount = row.Number( "set/damage/npcdamage", row.Number( "set/damage/defaultdamage", row.Number( "defaultdamage/npcdamage" ) ) ) * hit.Times;
 		float push = row.Number( "set/ragdollimpulse", row.Number( "ragdollimpulse" ) );
-		thing.Take( new Hurt( amount, DamagedBy.Melee, null, hit.Place, hit.Way, hit.Weapon, push ) );
+		thing.Take( new Hurt( amount, DamagedBy.Melee, hit.By, hit.Place, hit.Way, hit.Weapon, push ) );
 		return true;
 	}
 
