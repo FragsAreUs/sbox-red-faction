@@ -77,6 +77,8 @@ public sealed class HeldWeapon
 		var tags = await ModelTags.Load( Path( thing ) );
 		if ( _gone || !_parent.IsValid() ) return null;
 		var made = new Shown { Thing = thing, Type = type, Tags = tags, Object = new GameObject( _parent, false, thing ) };
+		// A material effect on the one holding it isn't on it (player_start_material_effect RM 0xA34C86): it has its own (weapon_start_material_effect)
+		made.Object.Tags.Add( MaterialEffects.Apart );
 		made.Renderer = made.Object.AddComponent<SkinnedModelRenderer>();
 		made.Renderer.Model = model;
 		made.Renderer.UseAnimGraph = false;
@@ -91,6 +93,9 @@ public sealed class HeldWeapon
 		made.Renderer.Enabled = false;
 		return _made[thing] = made;
 	}
+
+	/// <summary>Its models made so far: the weapon and what hangs on it.</summary>
+	public IEnumerable<GameObject> Objects => _made.Values.Select( x => x.Object ).Where( x => x.IsValid() );
 
 	public void Destroy()
 	{

@@ -53,7 +53,16 @@ public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 		public List<ModelRenderer> Bases = new();
 		public List<ModelRenderer> Overs = new();
 		public SceneObject Alone, AloneOver;
+		/// <summary>How stealthy it is, 0 to 1, when game code says so (human +0xAC0); and the box its line is in.</summary>
+		public float? Stealth;
+		public BBox StealthBox;
 	}
+
+	/// <summary>
+	/// A tag: a GameObject under a model with it is a thing of its own, not part of the model, as Guerrilla's player_start_material_effect (RM 0xA34C86) passes
+	/// over the weapons, multiplayer objects and object type 10 a person carries: an effect on him isn't on them.
+	/// </summary>
+	public const string Apart = "matfx_apart";
 
 	Task<Sandbox.Mounting.BaseGameMount> _mount;
 	Task<object> _text;
@@ -76,11 +85,14 @@ public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 	/// <param name="lifetime">In milliseconds; -1 until it is removed.</param>
 	/// <param name="countDown">Guerrilla's flag 1: its time runs from 1 to 0.</param>
 	/// <param name="at">Where it began in the world (its world_pos), if that matters to it.</param>
-	public static void Apply( GameObject root, string name, int lifetime = -1, bool countDown = false, Vector3? at = null )
+	/// <returns>Its handle, to take it off with; null if it couldn't be put on.</returns>
+	public static object Apply( GameObject root, string name, int lifetime = -1, bool countDown = false, Vector3? at = null )
 	{
-		if ( !root.IsValid() || root.Scene?.GetSystem<MaterialEffects>() is not { } system ) return;
+		if ( !root.IsValid() || root.Scene?.GetSystem<MaterialEffects>() is not { } system ) return null;
 		if ( !system._held.TryGetValue( root, out var held ) ) system._held[root] = held = new Held();
-		held.Effects.Add( new Running { Name = name, Born = Time.Now, Lifetime = lifetime < 0 ? -1 : lifetime / 1000f, CountDown = countDown, At = at } );
+		var running = new Running { Name = name, Born = Time.Now, Lifetime = lifetime < 0 ? -1 : lifetime / 1000f, CountDown = countDown, At = at };
+		held.Effects.Add( running );
+		return running;
 	}
 
 	/// <summary>
@@ -107,6 +119,24 @@ public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 		if ( !root.IsValid() || root.Scene?.GetSystem<MaterialEffects>() is not { } system || !system._held.TryGetValue( root, out var held ) ) return;
 		for ( int k = held.Effects.Count - 1; k >= 0; k-- )
 			if ( name is null || held.Effects[k].Name.Equals( name, StringComparison.OrdinalIgnoreCase ) ) held.Effects.RemoveAt( k );
+	}
+
+	/// <summary>Takes off the one put on with this handle, as material_effects_remove (RM 0x6F1F50) does.</summary>
+	public static void Remove( GameObject root, object handle )
+	{
+		if ( handle is not Running running || !root.IsValid() || root.Scene?.GetSystem<MaterialEffects>() is not { } system || !system._held.TryGetValue( root, out var held ) ) return;
+		held.Effects.Remove( running );
+	}
+
+	/// <summary>
+	/// How stealthy a model is, 0 to 1, for a stealth mask on it: what human::update_render (RM 0xA9BEDB) writes for it each frame from set_stealth_plus_child_items
+	/// (0xA54760); null to go back to the effect's own time. The line is in this box, as Guerrilla's is in the person's.
+	/// </summary>
+	public static void Stealth( GameObject root, float? stealth, BBox box )
+	{
+		if ( !root.IsValid() || root.Scene?.GetSystem<MaterialEffects>() is not { } system || !system._held.TryGetValue( root, out var held ) ) return;
+		held.Stealth = stealth;
+		held.StealthBox = box;
 	}
 
 	/// <summary>Whether a model has one.</summary>
@@ -245,8 +275,9 @@ public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 	void Show( GameObject root, Held held )
 	{
 		if ( _effects.GetValueOrDefault( held.Shown.Name ) is not { } effect ) return;
-		foreach ( var renderer in root.GetComponentsInChildren<ModelRenderer>() )
-			if ( renderer.GameObject.Name != Copy && renderer.Model is not null ) held.Bases.Add( renderer );
+		// Those not drawn yet too, a weapon still in its holster: their copies are drawn only while they are (Draw)
+		foreach ( var renderer in root.GetComponentsInChildren<ModelRenderer>( true ) )
+			if ( renderer.GameObject.Name != Copy && renderer.Model is not null && !IsApart( renderer.GameObject, root ) ) held.Bases.Add( renderer );
 		if ( AddedOf( effect ) is null ) return;
 		foreach ( var renderer in held.Bases )
 		{
@@ -280,6 +311,14 @@ public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 		over.SetMaterialOverride( _material );
 		over.Flags.CastShadows = false;
 		held.AloneOver = over;
+	}
+
+	/// <summary>Whether something under a model is a thing of its own (<see cref="Apart"/>).</summary>
+	static bool IsApart( GameObject under, GameObject root )
+	{
+		for ( var at = under; at.IsValid() && at != root; at = at.Parent )
+			if ( at.Tags.Has( Apart ) ) return true;
+		return false;
 	}
 
 	/// <summary>An effect's added layer that rfg_matfx draws; null if none.</summary>
@@ -321,6 +360,10 @@ public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 		}
 		var at = running.At ?? where;
 		if ( held.AloneOver is { } copy && copy.IsValid() && held.Alone.IsValid() ) copy.Transform = held.Alone.Transform;
+		// A copy is drawn only while what it is over is
+		for ( int n = 0; n < held.Overs.Count && n < held.Bases.Count; n++ )
+			if ( held.Overs[n].IsValid() ) held.Overs[n].Enabled = held.Bases[n].IsValid() && held.Bases[n].Enabled;
+		if ( held.Stealth is not null ) box = held.StealthBox;
 		foreach ( var layer in effect.Layers )
 		{
 			if ( layer.Mask ) Mask( box, held, layer, w );
@@ -340,9 +383,10 @@ public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 		bool stealth = layer.Shader == "rfg-vfx-stealth-mask";
 		var map = TextureOf( layer, stealth ? "Diffuse_Map" : "Alpha_Map" );
 		var tiling = new Vector2( layer.Value( "Alpha_Map_TileU", Vector4.One ).x, layer.Value( "Alpha_Map_TileV", Vector4.One ).x );
-		// The stealth line: human::update_render (RM 0xA9BEDB) puts it 0.3 m in from the top and bottom of the body's box by how stealthy he is. Ours:
-		// by the effect's time, from the top down as it counts down
-		float height = MathX.Lerp( box.Mins.z + 0.3f * M, box.Maxs.z - 0.3f * M, w );
+		// The stealth line: human::update_render (RM 0xA9BEDB-0xA9BF45) puts it at lerp(top + 0.3 m, bottom - 0.3 m, how stealthy he is), from his box
+		// (human::get_bbox 0xA07F90, its minimum first): over his head, wholly drawn, to under his feet, only the glitch. Ours, without a stealth set: by the
+		// effect's time, coming down as it counts down
+		float height = MathX.Lerp( box.Maxs.z + 0.3f * M, box.Mins.z - 0.3f * M, held.Stealth ?? 1 - w );
 		var mask = new Vector4( stealth ? 2 : 1, w, tiling.x, tiling.y );
 		foreach ( var renderer in held.Bases )
 			if ( renderer.IsValid() && renderer.SceneObject is { } scene ) Masked( scene.Attributes, mask, height, map );
