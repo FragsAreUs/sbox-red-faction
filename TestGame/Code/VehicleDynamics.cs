@@ -648,8 +648,19 @@ public sealed class VehicleDynamics
 		if ( Wheels.All( x => x.Ground is not null ) ) Velocity += Vec3.UnitY * (_v.Number( "aerodynamics/extra_gravity" ) * time);
 
 		bool hit = Spin.Length() > _v.Number( "angular_damping/collision_spin_threshold", 1000 ) * Degrees;
-		Spin *= MathF.Max( 0, 1 - _v.Number( hit ? "angular_damping/collision_spin_damping" : "angular_damping/normal_spin_damping" ) * time );
+		float damping = _v.Number( hit ? "angular_damping/collision_spin_damping" : "angular_damping/normal_spin_damping" );
+		if ( IsTank && GuerrillaVehicle.TankTurning && damping > TankYawDamping )
+		{
+			// Ours (rfg_tank_turning): its turning about its up damped less, its pitch and roll as Guerrilla's
+			var yaw = Up * Vec3.Dot( Spin, Up );
+			Spin = (Spin - yaw) * MathF.Max( 0, 1 - damping * time ) + yaw * MathF.Max( 0, 1 - TankYawDamping * time );
+			return;
+		}
+		Spin *= MathF.Max( 0, 1 - damping * time );
 	}
+
+	/// <summary>How hard a tank's turning is damped with rfg_tank_turning, ours: 1, a pivot of about 40 degrees a second on flat ground (Guerrilla's 5: 12).</summary>
+	internal static float TankYawDamping = 1;
 
 	void ProcessFriction( float time )
 	{

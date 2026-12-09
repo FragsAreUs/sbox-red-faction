@@ -61,6 +61,14 @@ public sealed class GuerrillaVehicle : Component, Component.ICollisionListener, 
 	/// <summary>A prop's crash damage is calculate_damage's times this, and taken from this much (havok_collide_mover_damage RM 0x819D20: 0x2642F80, 0x2622720).</summary>
 	const float PropTimes = 10, PropDamageFrom = 20;
 
+	/// <summary>
+	/// Ours, off unless rfg_tank_turning is 1: tanks turn more readily. Guerrilla damps a tank's spin by its angular_damping/normal_spin_damping, 5
+	/// against a rover's 0.25 (hkpVehicleDefaultVelocityDamper, RM 0xF80350), and at full lock a tank goes forward only as it turns, so it pivots at
+	/// 10 to 15 degrees a second; with this its turning about its up is damped less (<see cref="VehicleDynamics.TankYawDamping"/>), its pitch and roll as Guerrilla's.
+	/// </summary>
+	[ConVar( "rfg_tank_turning", ConVarFlags.Saved )]
+	public static bool TankTurning { get; set; }
+
 	/// <summary>Whether he who drives aims its other turrets as well, for testing.</summary>
 	[ConVar( "rfg_vehicle_gunner" )]
 	public static bool Gunner { get; set; }
