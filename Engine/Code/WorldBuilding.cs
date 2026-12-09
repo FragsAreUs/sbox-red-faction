@@ -117,6 +117,11 @@ public sealed partial class WorldBuilding
 	public string Use { get; init; }
 	/// <summary>Called for each part that comes off what of a building stands, with where its middle is: Guerrilla's salvage may come of it.</summary>
 	public static Action<WorldBuilding, Vector3> CameOff { get; set; }
+	/// <summary>
+	/// Called for each piece a nano swarm took as it fades, with what draws it, where it was hit in the world and for how long it fades, in
+	/// seconds: the game draws its effect on it. It is deleted after.
+	/// </summary>
+	public static Action<SceneObject, Vector3, float> Dissolves { get; set; }
 	/// <summary>Called when it no longer is drawn whole.</summary>
 	public Action Breaks { get; init; }
 	/// <summary>What its groups and pieces are drawn with by their names ("piece_0_3"), for one that isn't the mount's: a rock cut up by game code.</summary>
@@ -148,6 +153,15 @@ public sealed partial class WorldBuilding
 	readonly List<(int Part, int Was)> _waiting = new();
 	/// <summary>Pieces a swarm took: once loose they are gone, they don't fall.</summary>
 	readonly HashSet<int> _dissolving = new();
+	/// <summary>
+	/// What drew pieces and draws nothing now, kept a little while (ours): what draws them now is made from models nothing drew for a while,
+	/// whose meshes are made again a frame or more after they are drawn, and till then the building showed holes, flickering as a nano
+	/// swarm broke it frame after frame. Those a swarm took, fading till then.
+	/// </summary>
+	readonly List<(SceneObject Drawn, float Until, int Frames)> _handing = new(), _fading = new();
+	/// <summary>How long and for how many frames at least what drew pieces is kept, in seconds.</summary>
+	const float HandOverFor = 0.1f;
+	const int HandOverFrames = 2;
 	bool _making, _removed;
 	public bool Prepared { get; private set; }
 
@@ -428,6 +442,45 @@ public sealed partial class WorldBuilding
 		return drawn;
 	}
 
+	/// <summary>Keeps what drew pieces a little while before it is deleted (<see cref="_handing"/>).</summary>
+	void HandOver( SceneObject drawn )
+	{
+		if ( drawn is not null && drawn.IsValid() ) _handing.Add( (drawn, Time.Now + HandOverFor, HandOverFrames) );
+	}
+
+	/// <summary>Deletes what was kept once its time is up.</summary>
+	static void Retire( List<(SceneObject Drawn, float Until, int Frames)> kept )
+	{
+		for ( int k = kept.Count - 1; k >= 0; k-- )
+		{
+			var (drawn, until, frames) = kept[k];
+			if ( --frames > 0 || Time.Now < until )
+			{
+				kept[k] = (drawn, until, frames);
+				continue;
+			}
+			if ( drawn.IsValid() ) drawn.Delete();
+			kept.RemoveAt( k );
+		}
+	}
+
+	/// <summary>
+	/// A piece a swarm took fades and is gone: rfg_mover::delete_subpieces (Re-Mars-tered 0x72F300) fades each subpiece it deletes over
+	/// rand(0.3, 0.6) s (0x1650404, 0x1650408), with the nano rifle's material effect on one it hit (flag 0x8000; weapons_get_nano_material_effect
+	/// 0x72F37A, reconstructor_shards). One in a heap, drawn by none of its own, is drawn again for it.
+	/// </summary>
+	/// <param name="place">Where its part is.</param>
+	void Fade( int n, Transform place )
+	{
+		var at = place.ToWorld( new Transform( File.Pieces[n].Centre ) );
+		if ( !_pieces.Remove( n, out var drawn ) ) drawn = _heapOf.ContainsKey( n ) ? Draw( _pieceModels.GetValueOrDefault( n ), at ) : null;
+		if ( drawn is null || !drawn.IsValid() ) return;
+		float fades = Game.Random.Float( 0.3f, 0.6f );
+		drawn.Flags.CastShadows = false;
+		_fading.Add( (drawn, Time.Now + fades, 1) );
+		Dissolves?.Invoke( drawn, place.PointToWorld( Structure.HitAt( n ) ), fades );
+	}
+
 	/// <summary>Switches off what is out of sight once its meshes are made, unless it has been used since.</summary>
 	void SwitchOffAhead()
 	{
@@ -545,7 +598,7 @@ public sealed partial class WorldBuilding
 				}
 			int group = File.Pieces[n].Group;
 			if ( !_groups.Remove( group, out var whole ) ) continue;
-			whole.Delete();
+			HandOver( whole );
 			DrawPieces( group );
 		}
 		if ( moves is not null )
@@ -567,7 +620,7 @@ public sealed partial class WorldBuilding
 			{
 				_dissolving.Remove( n );
 				Structure.TakePush( new[] { n } );
-				if ( _pieces.Remove( n, out var drawn ) ) drawn.Delete();
+				Fade( n, place );
 			}
 			Structure.Remove( part );
 			return;
@@ -674,6 +727,8 @@ public sealed partial class WorldBuilding
 	public void Update( WorldStreamer world, float delta )
 	{
 		using ( Slow.Time( "switching off" ) ) SwitchOffAhead();
+		Retire( _handing );
+		Retire( _fading );
 		using ( Slow.Time( "growing" ) ) Grow( delta );
 		_updating.Clear();
 		_updating.AddRange( Chunks );
@@ -902,6 +957,12 @@ public sealed partial class WorldBuilding
 		foreach ( var drawn in _groups.Values ) drawn.Delete();
 		RemoveHeaps();
 		foreach ( var drawn in _pieces.Values ) drawn.Delete();
+		foreach ( var kept in new[] { _handing, _fading } )
+		{
+			foreach ( var (drawn, _, _) in kept )
+				if ( drawn.IsValid() ) drawn.Delete();
+			kept.Clear();
+		}
 		if ( _body.IsValid() ) _body.Remove();
 	}
 }

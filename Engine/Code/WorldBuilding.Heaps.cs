@@ -11,8 +11,8 @@ namespace RedFaction;
 /// at once, and the heap is made again without it. What has lain still since the last look, a second before, joins. Heaps are
 /// made a few a frame, those a piece left first: until then a heap still shows where that piece was. A model made in code isn't
 /// drawn until its mesh has been made, some frames later, so a heap's new model is drawn out of sight for a while first: until it
-/// takes over, what joins is still drawn alone beside the old model, and once a piece has left, the old model is gone and the
-/// rest are drawn alone, not to show the piece that left where it was.
+/// takes over, what joins is still drawn alone beside the old model, and once a piece has left, the old model is gone (a moment
+/// after, <see cref="HandOver"/>) and the rest are drawn alone, not to show the piece that left where it was.
 /// Heaps that have lain still a while are drawn together a block of them at a time (ours): a heap costs a draw for each of its
 /// materials, and a building's rubble lay in tens of heaps of much the same materials. Their own models are kept, not drawn: once
 /// one of them changes, the block is gone and they are drawn again at once. A model's mesh can't be changed once it is made.
@@ -221,7 +221,7 @@ public sealed partial class WorldBuilding
 	void Scatter( Heap heap )
 	{
 		Unblock( heap );
-		heap.Drawn?.Delete();
+		HandOver( heap.Drawn );
 		heap.Next?.Delete();
 		(heap.Drawn, heap.Next) = (null, null);
 		heap.Made++;
@@ -339,7 +339,7 @@ public sealed partial class WorldBuilding
 		// Made again because a piece left: the old model would still show it, so the rest are drawn alone till the new one takes over
 		if ( joining is null || heap.Pieces.Count == 0 )
 		{
-			heap.Drawn?.Delete();
+			HandOver( heap.Drawn );
 			heap.Drawn = null;
 			ShowAll( heap );
 		}
@@ -407,7 +407,7 @@ public sealed partial class WorldBuilding
 	void Unblock( Heap heap )
 	{
 		if ( heap.In is not { } block ) return;
-		block.Drawn?.Delete();
+		HandOver( block.Drawn );
 		block.Next?.Delete();
 		(block.Drawn, block.Next) = (null, null);
 		block.Made++;

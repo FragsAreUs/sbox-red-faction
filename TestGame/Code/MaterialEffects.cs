@@ -6,9 +6,9 @@ namespace RfgMountTest;
 /// Guerrilla's material effects (matfx.xtbl, mount://rfg/matfx.txt): layers drawn with a model, as material_effects_apply (Re-Mars-tered 0x6F1DA0) and
 /// material_effects_update_render_all (0x6F16C0) do. A model shows the newest of its effects; one ends when its lifetime is over or it is removed, and the
 /// one before it shows again. Its time (instanceData's w) is how far through its lifetime it is, 1 to 0 when it counts down (flag 1), 1 without a
-/// lifetime. Its added layer is drawn on a copy of each of the model's renderers over it (rfg_matfx.shader); its stencil mask by the model's own
-/// rfg_surface clipping what isn't left (RfgMask). Ours: no bullet holes are taken away when it counts down (remove_all_decals); the base model's
-/// materials are its own, not Guerrilla's layered copies of them.
+/// lifetime. Its added layer is drawn on a copy of each of the model's renderers over it, or of what is drawn alone (a building's piece), with
+/// rfg_matfx.shader; its stencil mask by the model's own rfg_surface clipping what isn't left (RfgMask). Ours: no bullet holes are taken away
+/// when it counts down (remove_all_decals); the base model's materials are its own, not Guerrilla's layered copies of them.
 /// </summary>
 public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 {
@@ -45,13 +45,14 @@ public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 		public Vector3? At;
 	}
 
-	/// <summary>A model with effects: its renderers and the copies drawn over them.</summary>
+	/// <summary>A model with effects: its renderers and the copies drawn over them; or one drawn alone, and its copy.</summary>
 	sealed class Held
 	{
 		public List<Running> Effects = new();
 		public Running Shown;
 		public List<ModelRenderer> Bases = new();
 		public List<ModelRenderer> Overs = new();
+		public SceneObject Alone, AloneOver;
 	}
 
 	Task<Sandbox.Mounting.BaseGameMount> _mount;
@@ -59,6 +60,8 @@ public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 	Dictionary<string, Effect> _effects;
 	readonly Dictionary<GameObject, Held> _held = new();
 	readonly List<GameObject> _roots = new();
+	readonly Dictionary<SceneObject, Held> _alone = new();
+	readonly List<SceneObject> _drawnAlone = new();
 	readonly Dictionary<string, Texture> _textures = new( StringComparer.OrdinalIgnoreCase );
 	/// <summary>When a texture not found is looked for again: the mount may list it later than the effect first wants it.</summary>
 	Dictionary<string, float> _missing;
@@ -79,6 +82,24 @@ public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 		if ( !system._held.TryGetValue( root, out var held ) ) system._held[root] = held = new Held();
 		held.Effects.Add( new Running { Name = name, Born = Time.Now, Lifetime = lifetime < 0 ? -1 : lifetime / 1000f, CountDown = countDown, At = at } );
 	}
+
+	/// <summary>
+	/// Puts one on what is drawn alone, not by a GameObject: a building's piece, its mask set on it and its added layer drawn on a copy of it.
+	/// It is taken off once that is deleted.
+	/// </summary>
+	public static void Apply( Scene scene, SceneObject drawn, string name, int lifetime = -1, bool countDown = false, Vector3? at = null )
+	{
+		if ( drawn is null || !drawn.IsValid() || scene?.GetSystem<MaterialEffects>() is not { } system ) return;
+		if ( !system._alone.TryGetValue( drawn, out var held ) ) system._alone[drawn] = held = new Held { Alone = drawn };
+		held.Effects.Add( new Running { Name = name, Born = Time.Now, Lifetime = lifetime < 0 ? -1 : lifetime / 1000f, CountDown = countDown, At = at } );
+	}
+
+	/// <summary>
+	/// A building's piece a nano swarm took fades with the nano rifle's material effect, reconstructor_shards, counting down (rfg_mover::delete_subpieces
+	/// RM 0x72F37A, weapons_get_nano_material_effect 0xBDA160: mat_fx flag 1).
+	/// </summary>
+	public static void Dissolves( SceneObject drawn, Vector3 at, float seconds ) =>
+		Apply( Game.ActiveScene, drawn, "reconstructor_shards", (int)(seconds * 1000), true, at );
 
 	/// <summary>Takes one off a model, every one if no name is given (material_effects_remove).</summary>
 	public static void Remove( GameObject root, string name = null )
@@ -101,34 +122,49 @@ public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 	{
 		if ( Scene.IsEditor ) return;
 		Sheen();
-		if ( _held.Count == 0 || !Read() ) return;
+		if ( _held.Count + _alone.Count == 0 || !Read() ) return;
 		_roots.Clear();
 		_roots.AddRange( _held.Keys );
 		foreach ( var root in _roots )
 		{
 			var held = _held[root];
-			if ( !root.IsValid() )
+			var (has, anew) = root.IsValid() ? Step( held ) : (false, false);
+			if ( !has )
 			{
 				Clear( held );
 				_held.Remove( root );
 				continue;
 			}
-			for ( int k = held.Effects.Count - 1; k >= 0; k-- )
-				if ( held.Effects[k].Lifetime >= 0 && Time.Now - held.Effects[k].Born > held.Effects[k].Lifetime ) held.Effects.RemoveAt( k );
-			var newest = held.Effects.Count > 0 ? held.Effects[^1] : null;
-			if ( newest != held.Shown )
-			{
-				Clear( held );
-				held.Shown = newest;
-				if ( newest is not null ) Show( root, held );
-			}
-			if ( newest is null )
-			{
-				_held.Remove( root );
-				continue;
-			}
-			Draw( root, held );
+			if ( anew ) Show( root, held );
+			Draw( root.WorldPosition, root.GetBounds(), held );
 		}
+		_drawnAlone.Clear();
+		_drawnAlone.AddRange( _alone.Keys );
+		foreach ( var drawn in _drawnAlone )
+		{
+			var held = _alone[drawn];
+			var (has, anew) = drawn.IsValid() ? Step( held ) : (false, false);
+			if ( !has )
+			{
+				Clear( held );
+				_alone.Remove( drawn );
+				continue;
+			}
+			if ( anew ) ShowAlone( held );
+			Draw( drawn.Position, drawn.Bounds, held );
+		}
+	}
+
+	/// <summary>Takes off its effects that are over. Whether it has one still, and whether that is another than was shown, its copies gone.</summary>
+	(bool Has, bool Anew) Step( Held held )
+	{
+		for ( int k = held.Effects.Count - 1; k >= 0; k-- )
+			if ( held.Effects[k].Lifetime >= 0 && Time.Now - held.Effects[k].Born > held.Effects[k].Lifetime ) held.Effects.RemoveAt( k );
+		var newest = held.Effects.Count > 0 ? held.Effects[^1] : null;
+		if ( newest == held.Shown ) return (newest is not null, false);
+		Clear( held );
+		held.Shown = newest;
+		return (newest is not null, true);
 	}
 
 	/// <summary>The effects, once the mount has read them.</summary>
@@ -211,10 +247,7 @@ public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 		if ( _effects.GetValueOrDefault( held.Shown.Name ) is not { } effect ) return;
 		foreach ( var renderer in root.GetComponentsInChildren<ModelRenderer>() )
 			if ( renderer.GameObject.Name != Copy && renderer.Model is not null ) held.Bases.Add( renderer );
-		Layer added = null;
-		foreach ( var layer in effect.Layers )
-			if ( layer.Added && KindOf( layer.Shader ) >= 0 ) added = layer;
-		if ( added is null ) return;
+		if ( AddedOf( effect ) is null ) return;
 		foreach ( var renderer in held.Bases )
 		{
 			var copy = new GameObject( renderer.GameObject, true, Copy );
@@ -239,6 +272,25 @@ public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 		}
 	}
 
+	/// <summary>What one drawn alone has drawn over it for its added layer: a copy of it.</summary>
+	void ShowAlone( Held held )
+	{
+		if ( _effects.GetValueOrDefault( held.Shown.Name ) is not { } effect || AddedOf( effect ) is null || held.Alone.Model is not { } model ) return;
+		var over = new SceneObject( held.Alone.World, model, held.Alone.Transform );
+		over.SetMaterialOverride( _material );
+		over.Flags.CastShadows = false;
+		held.AloneOver = over;
+	}
+
+	/// <summary>An effect's added layer that rfg_matfx draws; null if none.</summary>
+	static Layer AddedOf( Effect effect )
+	{
+		Layer added = null;
+		foreach ( var layer in effect.Layers )
+			if ( layer.Added && KindOf( layer.Shader ) >= 0 ) added = layer;
+		return added;
+	}
+
 	/// <summary>What a copy drawn over a renderer is called.</summary>
 	const string Copy = "matfx";
 
@@ -250,9 +302,14 @@ public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 			if ( renderer.IsValid() && renderer.SceneObject is { } scene ) scene.Attributes.Set( "RfgMask", Vector4.Zero );
 		held.Overs.Clear();
 		held.Bases.Clear();
+		if ( held.AloneOver is { } copy && copy.IsValid() ) copy.Delete();
+		held.AloneOver = null;
+		if ( held.Alone is { } alone && alone.IsValid() ) alone.Attributes.Set( "RfgMask", Vector4.Zero );
 	}
 
-	void Draw( GameObject root, Held held )
+	/// <param name="where">Where it is: where its effect began, if that wasn't given.</param>
+	/// <param name="box">Its bounds in the world.</param>
+	void Draw( Vector3 where, BBox box, Held held )
 	{
 		if ( _effects.GetValueOrDefault( held.Shown.Name ) is not { } effect ) return;
 		var running = held.Shown;
@@ -262,33 +319,41 @@ public sealed class MaterialEffects : GameObjectSystem<MaterialEffects>
 			w = ((Time.Now - running.Born) / running.Lifetime).Clamp( 0, 1 );
 			if ( running.CountDown ) w = 1 - w;
 		}
-		var at = running.At ?? root.WorldPosition;
+		var at = running.At ?? where;
+		if ( held.AloneOver is { } copy && copy.IsValid() && held.Alone.IsValid() ) copy.Transform = held.Alone.Transform;
 		foreach ( var layer in effect.Layers )
 		{
-			if ( layer.Mask ) Mask( root, held, layer, w );
+			if ( layer.Mask ) Mask( box, held, layer, w );
 			else if ( layer.Added && KindOf( layer.Shader ) is int kind and >= 0 )
+			{
 				foreach ( var over in held.Overs )
 					if ( over.IsValid() && over.SceneObject is { } scene ) Set( scene.Attributes, layer, kind, at, w );
+				if ( held.AloneOver is { } alone && alone.IsValid() ) Set( alone.Attributes, layer, kind, at, w );
+			}
 		}
 	}
 
 	/// <summary>A stencil mask: what of the model is drawn.</summary>
-	void Mask( GameObject root, Held held, Layer layer, float w )
+	/// <param name="box">Its bounds in the world.</param>
+	void Mask( BBox box, Held held, Layer layer, float w )
 	{
 		bool stealth = layer.Shader == "rfg-vfx-stealth-mask";
 		var map = TextureOf( layer, stealth ? "Diffuse_Map" : "Alpha_Map" );
 		var tiling = new Vector2( layer.Value( "Alpha_Map_TileU", Vector4.One ).x, layer.Value( "Alpha_Map_TileV", Vector4.One ).x );
 		// The stealth line: human::update_render (RM 0xA9BEDB) puts it 0.3 m in from the top and bottom of the body's box by how stealthy he is. Ours:
 		// by the effect's time, from the top down as it counts down
-		var box = root.GetBounds();
 		float height = MathX.Lerp( box.Mins.z + 0.3f * M, box.Maxs.z - 0.3f * M, w );
+		var mask = new Vector4( stealth ? 2 : 1, w, tiling.x, tiling.y );
 		foreach ( var renderer in held.Bases )
-		{
-			if ( !renderer.IsValid() || renderer.SceneObject is not { } scene ) continue;
-			scene.Attributes.Set( "RfgMask", new Vector4( stealth ? 2 : 1, w, tiling.x, tiling.y ) );
-			scene.Attributes.Set( "RfgMaskHeight", height );
-			if ( map is not null ) scene.Attributes.Set( "RfgMaskMap", map );
-		}
+			if ( renderer.IsValid() && renderer.SceneObject is { } scene ) Masked( scene.Attributes, mask, height, map );
+		if ( held.Alone is { } alone && alone.IsValid() ) Masked( alone.Attributes, mask, height, map );
+	}
+
+	static void Masked( RenderAttributes attributes, Vector4 mask, float height, Texture map )
+	{
+		attributes.Set( "RfgMask", mask );
+		attributes.Set( "RfgMaskHeight", height );
+		if ( map is not null ) attributes.Set( "RfgMaskMap", map );
 	}
 
 	/// <summary>An added layer's values for rfg_matfx.</summary>
