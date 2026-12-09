@@ -194,6 +194,11 @@ public sealed class EmitterSettings
 	public int Tails { get; init; }
 	/// <summary>How many times a second it is worked out (+0x04): its tails are kept that often.</summary>
 	public float PerSecond { get; init; }
+	/// <summary>
+	/// Whether its particles go with the effect as it moves (+0x16; local_space_emission, vfx_particle_system_emitter +0x1E in Guerrilla's PDB,
+	/// whose flags the file keeps in the same order): a muzzle flash's core, a kiosk screen's pictures. Else they stay where they were sent.
+	/// </summary>
+	public bool LocalSpace { get; init; }
 
 	public KeyCurve PositionKeys => Curves[Position];
 	public KeyCurve RotationKeys => Curves[RotationCurve];
@@ -311,6 +316,7 @@ public sealed class EmitterSettings
 			MeshName = U( bytes, head + 0x04 ) is var meshAt && meshAt != None ? Text( bytes, meshAt ) : null,
 			Tails = bytes[b + 0x10],
 			PerSecond = F( 0x04 ),
+			LocalSpace = Flag( 0x16 ),
 		};
 	}
 

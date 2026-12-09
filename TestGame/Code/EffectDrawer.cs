@@ -231,7 +231,10 @@ public sealed partial class EffectDrawer : GameObjectSystem<EffectDrawer>
 		DrawCoronas();
 	}
 
-	/// <summary>Keeps what it sent where it was in the world, as it moves.</summary>
+	/// <summary>
+	/// Keeps what it sent where it was in the world, as it moves; what an emitter flagged local space sent goes with it (local_space_emission,
+	/// <see cref="GeoMod.Effects.EmitterSettings.LocalSpace"/>), as a muzzle flash's core goes with the gun.
+	/// </summary>
 	static void Follow( EffectVisual visual )
 	{
 		var (was, now) = (visual.Was, visual.Place);
@@ -239,7 +242,8 @@ public sealed partial class EffectDrawer : GameObjectSystem<EffectDrawer>
 		if ( was.Position.AlmostEqual( now.Position, 0.01f ) && was.Rotation == now.Rotation ) return;
 		foreach ( var p in visual.Simulation.Particles )
 		{
-			if ( visual.Simulation.Emitters[p.Emitter].Tails > 0 ) continue;
+			var emitter = visual.Simulation.Emitters[p.Emitter];
+			if ( emitter.Tails > 0 || emitter.LocalSpace ) continue;
 			p.Position = FromWorld( now.Rotation.Inverse * (was.Position + was.Rotation * Units.Point( p.Position ) - now.Position) ) / M;
 			p.Velocity = FromWorld( now.Rotation.Inverse * (was.Rotation * Units.Direction( p.Velocity )) );
 		}
