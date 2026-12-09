@@ -119,7 +119,7 @@ public sealed partial class Navigation
 	}
 
 	/// <summary>The middle of a cell's edge (nav_cell_get_edge_midpoint RM 0x5DCBE0).</summary>
-	Vec3 EdgeMiddle( int cell, int edge ) => (Corner( cell, edge ) + Corner( cell, (edge + 1) % 3 )) * 0.5f;
+	public Vec3 EdgeMiddle( int cell, int edge ) => (Corner( cell, edge ) + Corner( cell, (edge + 1) % 3 )) * 0.5f;
 
 	/// <summary>
 	/// The cell under a place (bb_pf_get_nav_cell RM 0xB0DFD0): of the cells in a box 3 m across each way (0.5 m with no ground there) and 5 m up and

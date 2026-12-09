@@ -80,6 +80,7 @@ public sealed class Combat : GameObjectSystem<Combat>
 	public static Vector3 EyeOf( WorldThing thing )
 	{
 		if ( thing.GetComponent<GuerrillaPlayer>() is { } player ) return player.WorldPosition + Vector3.Up * (player.Crouching ? 1.1f : 1.6f) * M;
+		if ( thing.GetComponent<Person>()?.CoverEye( 1.6f, 1.1f ) is { } inCover ) return inCover;
 		return thing.WorldPosition + Vector3.Up * 1.6f * M;
 	}
 
@@ -87,6 +88,7 @@ public sealed class Combat : GameObjectSystem<Combat>
 	public static Vector3 HeadOf( WorldThing thing )
 	{
 		if ( thing.GetComponent<GuerrillaPlayer>() is { } player ) return player.WorldPosition + Vector3.Up * (player.Crouching ? 1.05f : 1.5f) * M;
+		if ( thing.GetComponent<Person>()?.CoverEye( 1.5f, 1.05f ) is { } inCover ) return inCover;
 		return thing.WorldPosition + Vector3.Up * 1.5f * M;
 	}
 
@@ -276,7 +278,7 @@ public sealed class Combat : GameObjectSystem<Combat>
 		{
 			if ( person.Thing is not { Dead: false } || person.Beliefs.Count == 0 && person.Doing == Person.Intent.None ) continue;
 			var target = person.Target is { } t ? $"{(t.Kind == ThingKind.Player ? "player" : t.GetComponent<Person>()?.Character)} {person.WorldPosition.Distance( t.WorldPosition ) / M:0} m" : "none";
-			Log.Info( $"{person.Character} ({person.Team}): {person.Doing}, target {target}; {string.Join( ", ", person.Beliefs.Values.Select( b => $"{(b.Who.Kind == ThingKind.Player ? "player" : b.Who.GetComponent<Person>()?.Character)}{(b.Exists ? " exists" : "")}{(b.HasPosition ? " at" : "")}{(b.InSight ? " seen" : "")}{(b.Unfriendly ? " stranger" : "")}" ) )}" );
+			Log.Info( $"{person.Character} ({person.Team}): {person.Doing}{(person.InCover != Person.CoverStep.None ? $" ({person.InCover} cover)" : "")}, target {target}; {string.Join( ", ", person.Beliefs.Values.Select( b => $"{(b.Who.Kind == ThingKind.Player ? "player" : b.Who.GetComponent<Person>()?.Character)}{(b.Exists ? " exists" : "")}{(b.HasPosition ? " at" : "")}{(b.InSight ? " seen" : "")}{(b.Unfriendly ? " stranger" : "")}" ) )}" );
 		}
 	}
 

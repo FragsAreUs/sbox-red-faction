@@ -12,7 +12,7 @@ namespace RfgMountTest;
 /// </summary>
 public sealed partial class Person
 {
-	public enum Intent { None, Reload, Melee, Advance, Kill, Acquire, Support, Search, Return }
+	public enum Intent { None, Reload, Melee, Advance, Kill, Acquire, Support, Search, Return, Dodge }
 
 	public Intent Doing { get; private set; }
 	float _replanAt, _maneuverUntil, _noPathUntil, _checkAt, _adjustAt, _meleeAt, _acquiredAt;
@@ -95,6 +95,8 @@ public sealed partial class Person
 				int range = RangeOf( dist );
 				if ( engage == Engage.Allowed && (range == 3 || range == 2 && Time.Now >= _maneuverUntil) && Time.Now >= _noPathUntil ) Offer( Intent.Advance, 2600 );
 				if ( engage == Engage.Allowed ) Offer( Intent.Kill, 2500 );
+				// Dodge (dodge_goal 3400: shot at in the last second; ours, struck by it): stepped in at a node that still shields
+				if ( Time.Now - belief.DamageAt < 1 && CoverNode is not null && InCover is CoverStep.In or CoverStep.Out ) Offer( Intent.Dodge, 3400 );
 			}
 			else if ( belief.HasPosition && engage == Engage.Allowed ) Offer( Intent.Acquire, 1700 );
 			if ( belief.HasPosition && engage == Engage.TooMany ) Offer( Intent.Support, 1300 );
@@ -102,7 +104,34 @@ public sealed partial class Person
 		}
 		if ( combatant && Target is null && _beliefs.Values.Any( x => x.Exists && x.Who.IsValid() && !x.Who.Dead && Regard( x.Who ) == Disposition.Hostile ) ) Offer( Intent.Search, 1100 );
 		if ( _homeSet && goal == Intent.None && WorldPosition.Distance( _home ) > 10 * M && Time.Now - _lastFought < 60 ) Offer( Intent.Return, 40 );
+		CoverPlan( goal );
 		return goal;
+	}
+
+	/// <summary>
+	/// Whether the goal is fought from cover, as the planner's cheapest plan is: killing the enemy from a node (go to 100 + slide in 20 + step out 20 +
+	/// attack 100) before standing to shoot (500); acquiring from a node against the believed place; reloading and dodging stepped in at the node it
+	/// holds (15 m defensive search for dodging); sides switched when the enemy crosses over (adjust_cover_stance_goal 2800). Any other goal leaves
+	/// the node.
+	/// </summary>
+	void CoverPlan( Intent goal )
+	{
+		var target = Target;
+		Cover.Node node = null;
+		if ( target is { Dead: false } && goal is Intent.Kill ) node = CoverFor( target, false );
+		// Acquire: from cover against where it was last believed (cover_last_location 500) before going there (go_to_believed_location 1600, RM 0x616CF5)
+		else if ( target is { Dead: false } && goal is Intent.Acquire && _beliefs.TryGetValue( target, out var belief ) && belief.HasPosition )
+			node = CoverFor( target, false, belief.Position );
+		else if ( target is { Dead: false } && goal is Intent.Dodge ) node = CoverFor( target, true );
+		else if ( goal is Intent.Reload or Intent.Support && CoverNode is not null && InCover is CoverStep.In or CoverStep.Out ) node = CoverNode;
+		if ( node is null )
+		{
+			if ( CoverNode is not null ) AbandonCover();
+			return;
+		}
+		if ( node != CoverNode || goal != Doing ) _lastLocationUntil = -1;
+		if ( node != CoverNode ) Reserve( node );
+		else if ( target is not null ) SwitchSides( Navigation.FromWorld( Combat.HeadOf( target ) ) );
 	}
 
 	float _lastFought = -999;
@@ -110,11 +139,18 @@ public sealed partial class Person
 	/// <summary>A new goal: what the last one left is stopped.</summary>
 	void Begin( Intent was )
 	{
-		if ( Doing is Intent.Kill or Intent.Support or Intent.Melee or Intent.Reload or Intent.None ) Stop();
+		if ( CoverNode is null && Doing is Intent.Kill or Intent.Support or Intent.Melee or Intent.Reload or Intent.None ) Stop();
 		if ( Doing != Intent.Kill && Doing != Intent.Advance ) EndBurst();
 		_checkAt = 0;
-		if ( Doing == Intent.Reload ) StartReload();
+		if ( Doing == Intent.Reload && CoverNode is null ) StartReload();
+		if ( Doing == Intent.Dodge ) _dodgeUntil = Time.Now + Game.Random.Float( 1, 2 );
 	}
+
+	/// <summary>When covering the last location ends (-1 until it has stepped out there).</summary>
+	float _lastLocationUntil = -1;
+
+	/// <summary>How long a dodge stays stepped in. Ours: 1-2 s (dodge_cover ends with a timer whose length wasn't read).</summary>
+	float _dodgeUntil;
 
 	/// <summary>The goal's action, each frame.</summary>
 	void Do( float delta )
@@ -123,16 +159,44 @@ public sealed partial class Person
 		_beliefs.TryGetValue( target ?? Thing, out var belief );
 		switch ( Doing )
 		{
+			case Intent.Kill when target is not null && CoverNode is not null:
+				_lastFought = Time.Now;
+				InCoverDo( target, true, false );
+				break;
 			case Intent.Kill when target is not null:
 				_lastFought = Time.Now;
 				Face( target.WorldPosition );
 				Attack( target );
+				break;
+			case Intent.Dodge when target is not null && CoverNode is not null:
+				InCoverDo( target, false, false );
+				if ( Time.Now >= _dodgeUntil ) _replan = true;
+				break;
+			case Intent.Reload when CoverNode is not null:
+				InCoverDo( target ?? Thing, false, true );
+				break;
+			case Intent.Support when target is not null && CoverNode is not null:
+				_lastFought = Time.Now;
+				InCoverDo( target, false, false );
 				break;
 			case Intent.Advance when target is not null:
 				_lastFought = Time.Now;
 				Advance( target );
 				if ( belief is { InSight: true } ) FireAt( target, true );
 				break;
+			case Intent.Acquire when target is not null && belief is { HasPosition: true } && CoverNode is { } node:
+				{
+					// cover_last_location (RM 0x6756E0, 0x675750): stepped out it aims at the place, combat ready; 3-5 s on, it leaves and the node is off 12 s
+					InCoverDo( target, true, false, belief.Position );
+					if ( InCover == CoverStep.Out && _lastLocationUntil < 0 ) _lastLocationUntil = Time.Now + Game.Random.Float( 3, 5 );
+					if ( _lastLocationUntil >= 0 && Time.Now >= _lastLocationUntil )
+					{
+						Cover.Disable( node, Cover.Off.Temporary, 12 );
+						AbandonCover();
+						_replan = true;
+					}
+					break;
+				}
 			case Intent.Acquire when belief is { HasPosition: true }:
 				_lastFought = Time.Now;
 				if ( !Going || Navigation.World( Goal ).Distance( belief.Position ) > 3 * M ) GoTo( belief.Position, true );
@@ -344,7 +408,8 @@ public sealed partial class Person
 		var facing = Facing();
 		var flat = Vec2.Normalize( new Vec2( -to.y, to.x ) + new Vec2( 1e-6f, 0 ) );
 		float off = MathF.Acos( Math.Clamp( Vec2.Dot( facing, flat ), -1, 1 ) );
-		if ( off > MathX.DegreeToRadian( _running && _speed > 0.5f ? 18 : 12 ) )
+		// Stepped out the lean or pop up aims the gun round its cover (ours: no facing test then)
+		if ( InCover != CoverStep.Out && off > MathX.DegreeToRadian( _running && _speed > 0.5f ? 18 : 12 ) )
 		{
 			if ( _bursting ) EndBurst();
 			return;
@@ -429,7 +494,7 @@ public sealed partial class Person
 			_spreadNow = Math.Clamp( _spreadNow * (PeopleTables.Now?.Hard( WeaponSpread ) ?? 1), least, most );
 
 		var mixer = _mixed?.Mixer;
-		mixer?.Do( moving ? (_running ? "run fire" : "walk fire") : "stand fire", 0, true );
+		mixer?.Do( InCover == CoverStep.Out ? CoverShot() : moving ? (_running ? "run fire" : "walk fire") : "stand fire", 0, true );
 		_held?.Fire();
 		var effects = Scene.GetSystem<EffectSystem>();
 		if ( data.Values.Text( "visuals/muzzle_flash" ) is { Length: > 0 } flash ) effects?.Run( flash, new Transform( from, Rotation.LookAt( shot ) ) );

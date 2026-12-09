@@ -13,9 +13,10 @@ public sealed class ZoneSpawns : GameObjectSystem<ZoneSpawns>
 
 	/// <summary>
 	/// An object of a zone's: its kind, place and properties (texts as they are, the rest as hexadecimal); its handle and its parent's (0xFFFFFFFF for
-	/// none), as the listing's line has them.
+	/// none), as the listing's line has them; and its box, in Guerrilla's metres and axes, as the zone file has it.
 	/// </summary>
-	public sealed record Thing( string Kind, Transform Place, Dictionary<string, string> Properties, uint Handle = uint.MaxValue, uint Parent = uint.MaxValue )
+	public sealed record Thing( string Kind, Transform Place, Dictionary<string, string> Properties, uint Handle = uint.MaxValue, uint Parent = uint.MaxValue,
+		System.Numerics.Vector3 Low = default, System.Numerics.Vector3 High = default )
 	{
 		public string Text( string name ) => Properties.GetValueOrDefault( name );
 		/// <summary>A property of four bytes as a number; a byte as 0 or 1.</summary>
@@ -93,12 +94,14 @@ public sealed class ZoneSpawns : GameObjectSystem<ZoneSpawns>
 		if ( text is null ) return things;
 		string kind = null;
 		uint handle = uint.MaxValue, parent = uint.MaxValue;
+		System.Numerics.Vector3 low = default, high = default;
 		Dictionary<string, string> properties = null;
 		void Done()
 		{
 			if ( kind is null ) return;
-			things.Add( new Thing( kind, PlaceOf( properties.GetValueOrDefault( "op" ) ), properties, handle, parent ) );
+			things.Add( new Thing( kind, PlaceOf( properties.GetValueOrDefault( "op" ) ), properties, handle, parent, low, high ) );
 		}
+		static float F( string[] words, int n ) => words.Length > n && float.TryParse( words[n], NumberStyles.Float, CultureInfo.InvariantCulture, out float value ) ? value : 0;
 		static uint Hex( string[] words, int n ) => words.Length > n && uint.TryParse( words[n], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint value ) ? value : uint.MaxValue;
 		foreach ( var line in text.Split( '\n' ) )
 		{
@@ -114,6 +117,9 @@ public sealed class ZoneSpawns : GameObjectSystem<ZoneSpawns>
 			kind = words[0];
 			handle = Hex( words, 1 );
 			parent = Hex( words, 2 );
+			// ... number, flags, then the box
+			low = new System.Numerics.Vector3( F( words, 7 ), F( words, 8 ), F( words, 9 ) );
+			high = new System.Numerics.Vector3( F( words, 10 ), F( words, 11 ), F( words, 12 ) );
 			properties = new();
 		}
 		Done();

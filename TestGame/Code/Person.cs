@@ -124,12 +124,22 @@ public sealed partial class Person : Component
 		return _tags.Find( left ? "l-hand" : "r-hand", out bone, out place ) && _tags.Find( left ? "r-hand" : "l-hand", out otherBone, out otherPlace );
 	}
 
-	static readonly string[] s_states = { "stand", "walk", "run", "stand ready", "walk ready", "run ready" };
+	static readonly string[] s_states =
+	{
+		"stand", "walk", "run", "stand ready", "walk ready", "run ready",
+		"cover stand left", "cover stand right", "cover crouch left", "cover crouch right", "cover stand left leaning idle", "cover stand right leaning idle",
+		"cover crouch left leaning idle", "cover crouch right leaning idle", "cover crouch left leanup idle", "cover crouch right leanup idle",
+	};
 	static readonly string[] s_actions =
 	{
 		"back getup", "fwd getup", "explosion flinch backwards", "explosion flinch forwards", "explosion flinch left", "explosion flinch right",
 		"flinch head backward", "flinch head forward", "flinch head left", "flinch head right", "flinch pelvis backward", "flinch pelvis forward",
 		"flinch pelvis left", "flinch pelvis right", "stand fire", "walk fire", "run fire", "reload", "walk reload", "melee",
+		"cover stand left into", "cover stand right into", "cover crouch left into", "cover crouch right into", "cover stand left into side",
+		"cover stand right into side", "cover crouch left into side", "cover crouch right into side", "cover stand left stepout", "cover stand right stepout",
+		"cover stand left lean shoot", "cover stand right lean shoot", "cover crouch left lean shoot", "cover crouch right lean shoot",
+		"cover crouch left leanup shoot", "cover crouch right leanup shoot", "cover stand reload left", "cover stand reload right",
+		"cover crouch reload left", "cover crouch reload right", "cover stand transition left right", "cover stand transition right left",
 	};
 
 	protected override void OnUpdate()
@@ -149,7 +159,8 @@ public sealed partial class Person : Component
 		// weapon up (the ready states, human_set_combat_ready)
 		mixer.Speed = -1;
 		string ready = Doing is Intent.None or Intent.Return || _held is null ? "" : " ready";
-		mixer.Play( (_speed > 0.05f ? _running ? "run" : "walk" : "stand") + ready, 0.4f );
+		// In cover, its cover state (human HS_COVER with its submode and stance)
+		mixer.Play( CoverState() ?? (_speed > 0.05f ? _running ? "run" : "walk" : "stand") + ready, CoverState() is null ? 0.4f : 0.2f );
 		mixer.Update( Time.Delta );
 	}
 
@@ -165,6 +176,7 @@ public sealed partial class Person : Component
 	{
 		Cry( "voc_pain" );
 		Struck( hurt );
+		CoverHit();
 		// Its pain is heard within 15 m (PAIN_SOUND_MAX_DIST), with who hurt it
 		Scene.GetSystem<Combat>()?.Heard( Combat.Sound.Pain, WorldPosition, Thing, 15, WorldThing.Of( hurt.From ) );
 		var ragdoll = GetComponent<BodyRagdoll>();
@@ -216,6 +228,9 @@ public sealed partial class Person : Component
 		// A death is heard within 20 m, as pain is
 		Scene.GetSystem<Combat>()?.Heard( Combat.Sound.Pain, WorldPosition, Thing, 20, WorldThing.Of( hurt.From ) );
 		EndBurst();
+		// A death at a node it held counts against it (human_switch_to_dead_state, RM 0xA16DD0)
+		if ( CoverNode is { } node ) Cover.Died( node );
+		AbandonCover();
 		if ( _collider.IsValid() ) _collider.Destroy();
 		DropWeapon();
 		_held?.Destroy();
@@ -262,6 +277,7 @@ public sealed partial class Person : Component
 
 	protected override void OnDestroy()
 	{
+		AbandonCover();
 		_held?.Destroy();
 		_held = null;
 	}

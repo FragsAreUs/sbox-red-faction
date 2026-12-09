@@ -261,7 +261,7 @@ public sealed partial class Navigation : GameObjectSystem<Navigation>
 				if ( other.Across[k] >= 0 && other.Across[k] >> 16 == zone.Slot ) other.Across[k] = -1;
 		foreach ( var point in zone.Points )
 		{
-			foreach ( var link in point.Links ) Unlink( link, point );
+			foreach ( var link in point.Links.ToList() ) Unlink( link, point );
 			_points.Remove( point.Handle );
 		}
 		_zones.Remove( zone.Name );
@@ -327,6 +327,10 @@ public sealed partial class Navigation : GameObjectSystem<Navigation>
 					if ( link.Set == 0 ) { link.Set = set; stack.Push( link ); }
 		}
 	}
+
+	/// <summary>The navpoints on a cell (nav_cell +0x0C's chain).</summary>
+	public IReadOnlyList<NavPoint> PointsOn( int cell ) =>
+		cell >= 0 && _slots[cell >> 16] is { } zone && zone.Attached.TryGetValue( Index( cell ), out var list ) ? list : Array.Empty<NavPoint>();
 
 	/// <summary>The navpoints in, for the debug view.</summary>
 	public IEnumerable<NavPoint> Points => _points.Values;
