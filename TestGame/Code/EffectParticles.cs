@@ -11,8 +11,8 @@ namespace RfgMountTest;
 /// <see cref="EffectDrawer"/>, a trial of whether they look and run better. Each is made from Guerrilla's emitter as the effect file has it
 /// (<see cref="EmitterSettings"/>): its texture and its saturation, colours and alpha over its life, size over its life, lifetime, rate, most particles,
 /// speed and spread, place and turn, its spin, whether it is added and whether its particles go with the effect (local space) or stay where they were sent.
-/// Its turn sends particles the way Guerrilla's effects do, the other way from <see cref="EffectSimulation"/>'s (the conjugate quaternion): the muzzle
-/// flashes' rings, sparks and smoke, turned by (-0.707, 0, 0, 0.707), fly out along the shot, where EffectSimulation sends them back at the shooter.
+/// Its turn is its rotation key's as Guerrilla applies it (<see cref="KeyCurve.Rotation"/>): the muzzle flashes' rings, sparks and smoke, turned by
+/// (-0.707, 0, 0, 0.707), fly out along the shot.
 /// Not as Guerrilla's: a cloud is fitted to a sphere (the swarm to Repair_radius: wep_reconstructor_swarm_a sends its flakes from a sphere of 4 m and
 /// draws its dust 6 and 8 m across, both scaled down by as much, to 1.6 m and 2.4 and 3.2 m); its colours, up to 9.4 in the files, go no higher than
 /// makes its texture white, as Guerrilla clamps texture times colour to 1 (<see cref="GradientOf"/>); one added for part of its life (Additive) is added
@@ -104,7 +104,7 @@ public sealed class EffectParticles : Component
 	void Add( EmitterSettings e, bool soft, Tiles tiles, int group, int groups, float fit, float radius )
 	{
 		// Placed by its position key and turned by its rotation key at the start; it sends its particles up its turned y, s&box's forward here
-		var turn = Quat.Conjugate( e.RotationKeys.Rotation( 0 ) );
+		var turn = e.RotationKeys.Rotation( 0 );
 		// Made off and turned on once set: an emitter reads its burst (100 unless told) as it is turned on
 		var made = new GameObject( GameObject, false, e.Name );
 		made.LocalPosition = GeoMod.Units.Point( e.PositionKeys.Vector( 0 ) );

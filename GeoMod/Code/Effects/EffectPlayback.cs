@@ -99,12 +99,22 @@ public sealed class KeyCurve
 	public Vec4 Vector4( float time ) => At( time ) is var v && v.Length >= 4 ? new Vec4( v[0], v[1], v[2], v[3] ) : Vec4.One;
 	public Vec3 Vector( float time ) => At( time ) is var v && v.Length >= 3 ? new Vec3( v[0], v[1], v[2] ) : Vec3.Zero;
 
+	/// <summary>
+	/// A rotation key's turn as Guerrilla applies it: the conjugate of System.Numerics' turn by the key's (x, y, z, w).
+	/// quaternion::extract_matrix (RM 0x57ECF0) writes the usual matrix of a quaternion, row by row, and Guerrilla's matrix
+	/// rows are its axes (rvec, uvec, fvec) turning a vector as x·rvec + y·uvec + z·fvec, which is that matrix transposed.
+	/// So an emitter's (update_internal_transforms RM 0xC9FCB0) sends its particles up its rows
+	/// (vfx_particle_system_emitter::initiate_velocity RM 0xC9F0C0) and places them in its shape by them (the box's
+	/// spawn_particle RM 0xC9F350), and an orientor's (update_instance RM 0xCA0830) is the view its billboards are laid
+	/// against (process_emitter RM 0xCA07B0). Over Guerrilla's 86 muzzle-flash emitters that move, this sends 58 forward
+	/// and 14 back (the thermobaric launcher's backblast, from 0.87 m behind); System.Numerics' turn sent 41 back.
+	/// </summary>
 	public Quat Rotation( float time )
 	{
 		float[] v = At( time );
 		if ( v.Length < 4 ) return Quat.Identity;
 		var q = new Quat( v[0], v[1], v[2], v[3] );
-		return q.LengthSquared() < 1e-6f ? Quat.Identity : Quat.Normalize( q );
+		return q.LengthSquared() < 1e-6f ? Quat.Identity : Quat.Conjugate( Quat.Normalize( q ) );
 	}
 }
 
