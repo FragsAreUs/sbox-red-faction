@@ -222,6 +222,10 @@ public sealed class EffectSystem : GameObjectSystem<EffectSystem>
 		return effect;
 	}
 
+	/// <summary>An effect's visual (its name in vfx.xtbl), by the effect's name in effects.xtbl; null while they aren't read or for one that has none.</summary>
+	public string VisualOf( string name ) =>
+		_lists is not null && _lists.Kinds.TryGetValue( name.ToLowerInvariant(), out var kind ) && kind.Visual != "" ? kind.Visual : null;
+
 	/// <summary>A turn whose up is a way: an effect's up (Guerrilla's y) along a surface's normal, or along a shot.</summary>
 	public static Rotation Upward( Vector3 up )
 	{

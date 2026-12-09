@@ -49,7 +49,7 @@ public sealed partial class PlayerWeapons
 		else if ( _spin is not null ) _spin.Place = Muzzle;
 		// What goes on while it fires goes with him and where he aims
 		if ( _flash is not null ) _flash.Place = Muzzle;
-		if ( _swarm is not null && data.Class == "repair" )
+		if ( (_swarm is not null || _swarmParticles.IsValid()) && data.Class == "repair" )
 		{
 			var ahead = Ahead.Forward;
 			var from = ShotStart( ahead );
@@ -197,8 +197,29 @@ public sealed partial class PlayerWeapons
 	/// </summary>
 	GuerrillaEffect _swarm;
 
+	/// <summary>
+	/// Ours, experimental: the repair tool's swarm drawn by s&amp;box's own particles (<see cref="SwarmParticles"/>), kept and moved and stopped as
+	/// Guerrilla's is, instead of its effect drawn as Guerrilla's. "rfg_repair_particles 1" turns it on.
+	/// </summary>
+	[ConVar( "rfg_repair_particles", ConVarFlags.Saved )]
+	public static bool SwarmAsParticles { get; set; }
+
+	SwarmParticles _swarmParticles;
+
 	void Swarm( WeaponData data, Vector3 at, Vector3 ahead, bool start )
 	{
+		// Switched while it fires, the other one stops
+		if ( SwarmAsParticles )
+		{
+			_swarm?.Stop();
+			_swarm = null;
+			if ( _swarmParticles.IsValid() ) _swarmParticles.WorldPosition = at;
+			else if ( start && data.Values.Text( "visuals/special_effect" ) is { Length: > 0 } effect && Scene.GetSystem<EffectSystem>()?.VisualOf( effect ) is { } visual )
+				_swarmParticles = SwarmParticles.Start( Scene, visual, at, Tuned( ref s_repairRadius, "Repair_radius", 1 ) );
+			return;
+		}
+		if ( _swarmParticles.IsValid() ) _swarmParticles.Stop();
+		_swarmParticles = null;
 		var place = new Transform( at, Rotation.LookAt( ahead ) );
 		if ( _swarm is { Over: false } ) _swarm.Place = place;
 		else if ( start && data.Values.Text( "visuals/special_effect" ) is { Length: > 0 } name )
@@ -250,6 +271,8 @@ public sealed partial class PlayerWeapons
 		_flash = null;
 		_swarm?.Stop();
 		_swarm = null;
+		if ( _swarmParticles.IsValid() ) _swarmParticles.Stop();
+		_swarmParticles = null;
 	}
 
 	static async Task Stop( Task<GuerrillaLoop> loop )
