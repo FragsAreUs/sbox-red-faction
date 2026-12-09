@@ -212,8 +212,11 @@ public sealed partial class WorldBuilding
 			}
 			if ( most > 0 ) Strike( chunk, touch.Piece, touch.Place, normal, energy, most: most );
 			if ( mostStruck > 0 ) struck.Building.Strike( loose, struck.Piece, touch.Place, -normal, energy, against < 0 ? -normal : normal, mostStruck );
-			// What stands sees it come down
-			if ( loose is null && energy >= SlicesFrom && chunk.Large && !chunk.Collapsed && chunk.Velocity.Length > M )
+			// What stands sees it come down: rfg_mover::play_collapse (RM 0x72ECA0), from rfg_dyn_apply_object_complex (0x73A4A1-0x73A537) for two
+			// movers that struck each other with 1,000,000 or more, either faster than 1 m/s; the standing one plays it once for the falling one
+			// (its flag 4 at +0x10C), Concrete's collapse (the material rfg_mover_system_init sets, 0x741C6A: des_building_collapse_*), sized by
+			// its footprint, at its middle and the standing one's height. Not only for large parts: nothing there asks how big it is
+			if ( loose is null && energy >= SlicesFrom && !chunk.Collapsed && chunk.Velocity.Length > M )
 			{
 				chunk.Collapsed = true;
 				var box = chunk.Body.GetBounds();

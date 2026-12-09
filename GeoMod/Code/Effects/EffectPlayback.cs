@@ -237,15 +237,25 @@ public sealed class EmitterSettings
 	float Varied( int curve, int variance, float time, float random, bool use ) =>
 		Math.Max( 0, Curves[curve].Number( time ) + (use ? Curves[variance].Number( time ) * random : 0) );
 
-	/// <summary>The colour (red, green, blue) and alpha over a particle's life: alpha keeps its own mid offsets.</summary>
+	/// <summary>
+	/// The material's ambient and diffuse colours (its tail's +0x44 and +0x50, Guerrilla's emitter +0x1C8 and +0x1D4). Guerrilla's
+	/// particle shader (rl_particle_standard_billboard.fxo_d3d10 in misc.vpp_pc: Ambient_color, cb0[62]) adds the ambient to each
+	/// particle's key colour in the vertex shader, and its pixel shader adds saturate(normal · Light_vec) times the diffuse before the
+	/// texture. Smoke and dust are keyed nearly black (0.02 to 0.06) with ambients of 0.2 to 0.5: without it they drew dark and faint.
+	/// The diffuse isn't drawn yet (it needs each corner's normal against the light).
+	/// </summary>
+	public Vec3 Ambient { get; init; }
+	public Vec3 Diffuse { get; init; }
+
+	/// <summary>The colour (red, green, blue) and alpha over a particle's life, its material's ambient added: alpha keeps its own mid offsets.</summary>
 	public Vec4 ColourAt( float life )
 	{
 		static float Channel( float s, float a, float aOff, float b, float bOff, float e, bool mid, float life ) =>
 			new LifeCurve( s, a, aOff, b, bOff, e, mid ).At( life );
 		return new Vec4(
-			Channel( ColourStart.X, ColourMidA.X, ColourMidAOffset, ColourMidB.X, ColourMidBOffset, ColourEnd.X, UseColourMid, life ),
-			Channel( ColourStart.Y, ColourMidA.Y, ColourMidAOffset, ColourMidB.Y, ColourMidBOffset, ColourEnd.Y, UseColourMid, life ),
-			Channel( ColourStart.Z, ColourMidA.Z, ColourMidAOffset, ColourMidB.Z, ColourMidBOffset, ColourEnd.Z, UseColourMid, life ),
+			Channel( ColourStart.X, ColourMidA.X, ColourMidAOffset, ColourMidB.X, ColourMidBOffset, ColourEnd.X, UseColourMid, life ) + Ambient.X,
+			Channel( ColourStart.Y, ColourMidA.Y, ColourMidAOffset, ColourMidB.Y, ColourMidBOffset, ColourEnd.Y, UseColourMid, life ) + Ambient.Y,
+			Channel( ColourStart.Z, ColourMidA.Z, ColourMidAOffset, ColourMidB.Z, ColourMidBOffset, ColourEnd.Z, UseColourMid, life ) + Ambient.Z,
 			Channel( ColourStart.W, ColourMidA.W, AlphaMidAOffset, ColourMidB.W, AlphaMidBOffset, ColourEnd.W, UseColourMid, life ) );
 	}
 
@@ -277,8 +287,15 @@ public sealed class EmitterSettings
 		for ( int i = 0; shapeAt != None && i + 4 <= shapeSize && shapeAt + i + 4 <= bytes.Length; i += 4 )
 			shape.Add( BitConverter.ToSingle( bytes, (int)shapeAt + i ) );
 
+		// The material's lighting colours, in the tail after its 0x30 bytes (GuerrillaEffects.MaterialTail)
+		int material = (int)U( bytes, head + 0x1C );
+		bool lit = material > 0 && (uint)material != None && material + 0x5C <= bytes.Length;
+		Vec3 Colour3( int at ) => lit ? new( BitConverter.ToSingle( bytes, material + at ), BitConverter.ToSingle( bytes, material + at + 4 ), BitConverter.ToSingle( bytes, material + at + 8 ) ) : default;
+
 		return new EmitterSettings
 		{
+			Ambient = Colour3( 0x44 ),
+			Diffuse = Colour3( 0x50 ),
 			Name = Text( bytes, U( bytes, head ) ),
 			ParticleType = bytes[b + 0x02],
 			Shape = EffectSummary.ShapeOf( U( bytes, head + 0x08 ) ),
