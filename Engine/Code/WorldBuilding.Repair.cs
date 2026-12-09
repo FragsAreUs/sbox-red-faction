@@ -34,8 +34,13 @@ public sealed partial class WorldBuilding
 			else
 			{
 				Weigh( chunk );
-				// What it lay on may have been that piece
-				if ( !chunk.Held && chunk.Body.IsValid() ) (chunk.Body.Sleeping, chunk.Dozes) = (false, false);
+				// What it lay on may have been that piece: the part is updated again, and what lies round it isn't put to sleep as it falls
+				chunk.Wake();
+				if ( !chunk.Held && chunk.Body.IsValid() )
+				{
+					Stir( Place.PointToWorld( File.Pieces[n].Centre ) );
+					chunk.Body.Sleeping = false;
+				}
 			}
 		}
 		if ( _shapes.Remove( n, out var shapes ) )
