@@ -70,6 +70,8 @@ public sealed partial class WorldBuilding
 		internal int CellsOf;
 		/// <summary>Whether it is held still and was looked at since, not leaning nor heavy: nothing of it is asked until it is let go or touched.</summary>
 		internal bool Lies;
+		/// <summary>For how many frames it has lain so, nothing asked of it.</summary>
+		internal int LiesFor;
 
 		/// <summary>Holds it still or lets it go again.</summary>
 		public void Hold( bool held )
@@ -743,6 +745,7 @@ public sealed partial class WorldBuilding
 			if ( chunk.Lies && chunk.Going <= 0 )
 			{
 				chunk.Age += delta;
+				chunk.LiesFor++;
 				continue;
 			}
 			long at = Stopwatch.GetTimestamp(), now;
@@ -779,7 +782,7 @@ public sealed partial class WorldBuilding
 				(chunk.WasVelocity, chunk.WasSpin, chunk.WasMiddle) = (chunk.Velocity, chunk.Spin, chunk.Middle);
 				(chunk.Velocity, chunk.Spin) = (Vector3.Zero, Vector3.Zero);
 				Plough( chunk );
-				chunk.Lies = chunk.Held;
+				(chunk.Lies, chunk.LiesFor) = (chunk.Held, 0);
 				lying += Stopwatch.GetTimestamp() - at;
 				lain++;
 				continue;
@@ -805,7 +808,7 @@ public sealed partial class WorldBuilding
 			(chunk.WasVelocity, chunk.WasSpin, chunk.WasMiddle) = (chunk.Velocity, chunk.Spin, chunk.Middle);
 			(chunk.Velocity, chunk.Spin, chunk.Middle) = (chunk.Body.Velocity, chunk.Body.AngularVelocity, chunk.Body.MassCenter);
 			Plough( chunk );
-			chunk.Lies = chunk.Held && chunk.Leans is null && chunk.Heavy == 0;
+			(chunk.Lies, chunk.LiesFor) = (chunk.Held && chunk.Leans is null && chunk.Heavy == 0, 0);
 		}
 		Slow.Add( "removing", removing, removed );
 		Slow.Add( "going", going, gone );

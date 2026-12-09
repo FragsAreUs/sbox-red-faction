@@ -75,6 +75,8 @@ public sealed partial class WorldBuilding
 		place = place.WithPosition( pivot + turn * (place.Position - pivot) ).WithRotation( (turn * place.Rotation).Normal );
 		chunk.Body.Transform = place;
 		chunk.Middle = chunk.Body.MassCenter;
+		// It moved: what lies is looked at again
+		chunk.Lies = false;
 		foreach ( int n in chunk.Pieces )
 			if ( _pieces.TryGetValue( n, out var drawn ) ) drawn.Transform = place.ToWorld( new Transform( File.Pieces[n].Centre ) );
 		return true;

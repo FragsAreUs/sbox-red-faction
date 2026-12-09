@@ -129,7 +129,7 @@ public sealed partial class WorldBuilding
 			if ( (k++ + turn) % HeapLook != 0 ) continue;
 			List<int> leaving = null;
 			foreach ( var (n, (drawn, at)) in heap.Pieces )
-				if ( !Kept( n, drawn, at ) ) (leaving ??= new()).Add( n );
+				if ( !Unmoved( n, drawn ) && !Kept( n, drawn, at ) ) (leaving ??= new()).Add( n );
 			if ( leaving is null ) continue;
 			foreach ( int n in leaving )
 			{
@@ -302,6 +302,21 @@ public sealed partial class WorldBuilding
 	bool Kept( int piece, SceneObject drawn, Transform at ) => drawn is null
 		? !_pieces.ContainsKey( piece ) && WhereNow( piece ) is { } where && Same( where, at )
 		: _pieces.TryGetValue( piece, out var now ) && now == drawn && drawn.IsValid() && Same( drawn.Transform, at );
+
+	/// <summary>A look at a heap comes round to it in so many frames (HeapLook), more if heaps come and go: what has lain longer was looked at since.</summary>
+	const int LookedSince = HeapLook * 8;
+
+	/// <summary>
+	/// Whether a piece of a heap whose object was let go of can't have moved, its body not asked (ours: of 28,000 pieces in heaps in a town's
+	/// rubble 27,000 stood or lay in parts held still, and asking each part's body where it was cost 3.5 to 5 ms a frame): one that stands,
+	/// where the building is, or lies in a part held still that has lain since a look found it where it was (Chunk.Lies).
+	/// </summary>
+	bool Unmoved( int piece, SceneObject drawn )
+	{
+		if ( drawn is not null || _pieces.ContainsKey( piece ) ) return false;
+		int part = Structure.PartOf( piece );
+		return part == 0 || part != Structure.Gone && ChunkOf( part ) is { Lies: true, Going: <= 0, LiesFor: > LookedSince };
+	}
 
 	/// <summary>Within about 5 cm and 2 degrees: what a piece at rest creeps when something nudges it awake for a moment; in rubble the
 	/// eye doesn't tell it, and each heap made again costs.</summary>
