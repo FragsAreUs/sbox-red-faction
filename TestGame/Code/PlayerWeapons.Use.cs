@@ -29,6 +29,8 @@ public sealed partial class PlayerWeapons
 	Task<GuerrillaLoop> _loop;
 	/// <summary>The muzzle flash of one whose effects go on while it fires (<see cref="Flash"/>).</summary>
 	GuerrillaEffect _flash;
+	/// <summary>The repair tool's looping muzzle flash as s&amp;box particles, with <see cref="SwarmAsParticles"/>.</summary>
+	EffectParticles _flashParticles;
 	float _refire;
 	bool _delayed, _quickTurn, _released, _blocked, _airBlow, _stopped, _secondDone, _askedBlow, _placing, _atWall, _marked;
 
@@ -49,6 +51,7 @@ public sealed partial class PlayerWeapons
 		else if ( _spin is not null ) _spin.Place = Muzzle;
 		// What goes on while it fires goes with him and where he aims
 		if ( _flash is not null ) _flash.Place = Muzzle;
+		if ( _flashParticles.IsValid() ) _flashParticles.WorldTransform = Muzzle;
 		if ( (_swarm is not null || _swarmParticles.IsValid()) && data.Class == "repair" )
 		{
 			var ahead = Ahead.Forward;
@@ -198,29 +201,29 @@ public sealed partial class PlayerWeapons
 	GuerrillaEffect _swarm;
 
 	/// <summary>
-	/// Ours, experimental: the repair tool's swarm drawn by s&amp;box's own particles (<see cref="SwarmParticles"/>), kept and moved and stopped as
-	/// Guerrilla's is, instead of its effect drawn as Guerrilla's. "rfg_repair_particles 1" turns it on.
+	/// Ours, experimental: the repair tool's swarm and its looping muzzle flash drawn by s&amp;box's own particles (<see cref="EffectParticles"/>), kept
+	/// and moved and stopped as Guerrilla's are, instead of its effects drawn as Guerrilla's. "rfg_repair_particles 1" turns it on.
 	/// </summary>
 	[ConVar( "rfg_repair_particles", ConVarFlags.Saved )]
 	public static bool SwarmAsParticles { get; set; }
 
-	SwarmParticles _swarmParticles;
+	EffectParticles _swarmParticles;
 
 	void Swarm( WeaponData data, Vector3 at, Vector3 ahead, bool start )
 	{
+		var place = new Transform( at, Rotation.LookAt( ahead ) );
 		// Switched while it fires, the other one stops
 		if ( SwarmAsParticles )
 		{
 			_swarm?.Stop();
 			_swarm = null;
-			if ( _swarmParticles.IsValid() ) _swarmParticles.WorldPosition = at;
+			if ( _swarmParticles.IsValid() ) _swarmParticles.WorldTransform = place;
 			else if ( start && data.Values.Text( "visuals/special_effect" ) is { Length: > 0 } effect && Scene.GetSystem<EffectSystem>()?.VisualOf( effect ) is { } visual )
-				_swarmParticles = SwarmParticles.Start( Scene, visual, at, Tuned( ref s_repairRadius, "Repair_radius", 1 ) );
+				_swarmParticles = EffectParticles.Start( Scene, visual, place, Tuned( ref s_repairRadius, "Repair_radius", 1 ) );
 			return;
 		}
 		if ( _swarmParticles.IsValid() ) _swarmParticles.Stop();
 		_swarmParticles = null;
-		var place = new Transform( at, Rotation.LookAt( ahead ) );
 		if ( _swarm is { Over: false } ) _swarm.Place = place;
 		else if ( start && data.Values.Text( "visuals/special_effect" ) is { Length: > 0 } name )
 			_swarm = Scene.GetSystem<EffectSystem>()?.Run( name, place, goes: true, lasts: float.MaxValue );
@@ -269,6 +272,8 @@ public sealed partial class PlayerWeapons
 		_loop = null;
 		_flash?.Stop();
 		_flash = null;
+		if ( _flashParticles.IsValid() ) _flashParticles.Stop();
+		_flashParticles = null;
 		_swarm?.Stop();
 		_swarm = null;
 		if ( _swarmParticles.IsValid() ) _swarmParticles.Stop();
@@ -550,6 +555,14 @@ public sealed partial class PlayerWeapons
 		if ( data.Values.Text( "visuals/muzzle_flash" ) is { Length: > 0 } flash )
 		{
 			if ( !Loops( data ) ) effects?.Run( flash, place );
+			else if ( SwarmAsParticles && data.Class == "repair" )
+			{
+				// Ours: as s&box particles (EffectParticles)
+				_flash?.Stop();
+				_flash = null;
+				if ( _flashParticles.IsValid() ) _flashParticles.WorldTransform = place;
+				else if ( effects?.VisualOf( flash ) is { } visual ) _flashParticles = EffectParticles.Start( Scene, visual, place );
+			}
 			else if ( _flash is { Over: false } ) _flash.Place = place;
 			else _flash = effects?.Run( flash, place, goes: true, lasts: float.MaxValue );
 		}
