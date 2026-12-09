@@ -6,7 +6,7 @@ namespace RfgMountTest;
 ///   out of ammunition; its reticles don't widen with the spread on foot, so that is only shown for testing;
 /// - its ammunition just right of the reticle (ammo_main): what is in the magazine, and the rest in a box (ui_hud_reti_ammobox1 to 3 by
 ///   its digits), in Guerrilla's font_numbers with black shadows, red and pulsing when the magazine is low; Guerrilla's "8" turned for
-///   no limit; for what is thrown only how many are left;
+///   no limit; for what is thrown only how many are left; none for melee weapons or the repair tool, which has its overheat meter there instead;
 /// - Guerrilla's weapon select at the bottom right (rfg_ui_hud_weapon_sel, see DrawSelect): four plates in a cross, one for each place of his
 ///   inventory (PlayerWeapons.InPlace: 0 left, key 1; 1 up, 2; 2 right, 3; 3 down, the hammer's, 4), each with its weapon's icon and rounds, the
 ///   keys in the middle, the chosen weapon's name beside it; shown for 3 s after the weapon changes (Guerrilla's 1 s; "rfg_weapon_wheel_time" sets
@@ -194,7 +194,8 @@ public sealed class WeaponHud : Component
 				painter.Circle( middle, ring );
 			}
 		}
-		if ( data.IsMelee ) return;
+		// show_ammo_counter is false for melee weapons, the hammers, the gutter and the repair tool (hud_ui_weapons_process_weapon_fire_info RM 0x8B3289)
+		if ( data.IsMelee || data.Class == "repair" ) return;
 		DrawAmmo( ref painter, slot, middle );
 	}
 
