@@ -354,9 +354,14 @@ public sealed class GuerrillaVehicle : Component, Component.ICollisionListener, 
 	VehicleDynamics.Ground? Cast( Vec3 from, Vec3 along, float length, float radius, int wheel )
 	{
 		var start = VehicleShape.FromGame( from );
-		SceneTraceResult? nearest = null;
-		foreach ( var hit in Scene.Trace.Ray( start, start + VehicleShape.FromGame( along ) * length ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "player" ).RunAll() )
-			if ( hit.Hit && !hit.StartedSolid && Vec3.Dot( VehicleShape.ToGame( hit.Normal ) * M, along ) <= -0.5f && (nearest is null || hit.Fraction < nearest.Value.Fraction) ) nearest = hit;
+		var ray = Scene.Trace.Ray( start, start + VehicleShape.FromGame( along ) * length ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "player" );
+		bool Faces( SceneTraceResult hit ) => hit.Hit && !hit.StartedSolid && Vec3.Dot( VehicleShape.ToGame( hit.Normal ) * M, along ) <= -0.5f;
+		// The nearest hit mostly is the ground: all of them (an array for each wheel each step) only when it isn't
+		var first = ray.Run();
+		SceneTraceResult? nearest = Faces( first ) ? first : null;
+		if ( nearest is null && first.Hit )
+			foreach ( var hit in ray.RunAll() )
+				if ( Faces( hit ) && (nearest is null || hit.Fraction < nearest.Value.Fraction) ) nearest = hit;
 		if ( nearest is not { } ground ) return null;
 		return new VehicleDynamics.Ground( ground.Fraction, VehicleShape.ToGame( ground.HitPosition ), VehicleShape.ToGame( ground.Normal ) * M, 1 );
 	}

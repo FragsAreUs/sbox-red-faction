@@ -21,7 +21,14 @@ public sealed class VehicleData
 
 		public string Text( string path ) => _values.TryGetValue( path, out var list ) ? list[0] : null;
 		public List<string> All( string path ) => _values.TryGetValue( path, out var list ) ? list : new();
-		public bool Has( string path, string value ) => All( path ).Any( x => string.Equals( x, value, StringComparison.OrdinalIgnoreCase ) );
+		/// <summary>Whether a path has a value. A loop, no lambda and no list: vehicles ask theirs each frame.</summary>
+		public bool Has( string path, string value )
+		{
+			if ( !_values.TryGetValue( path, out var list ) ) return false;
+			foreach ( var each in list )
+				if ( string.Equals( each, value, StringComparison.OrdinalIgnoreCase ) ) return true;
+			return false;
+		}
 		public bool Yes( string path ) => Has( path, "true" );
 
 		public float Number( string path, float without = 0 )
@@ -31,7 +38,12 @@ public sealed class VehicleData
 		}
 
 		public List<float> Numbers( string path ) => All( path ).Select( x => Parse( x, 0 ) ).ToList();
-		public bool Any( string path ) => _values.Keys.Any( x => x.StartsWith( path ) );
+		public bool Any( string path )
+		{
+			foreach ( var key in _values.Keys )
+				if ( key.StartsWith( path ) ) return true;
+			return false;
+		}
 		/// <summary>Something's x, y and z, in Guerrilla's axes and metres.</summary>
 		public Vec3 Vector( string path ) => new( Number( $"{path}/x" ), Number( $"{path}/y" ), Number( $"{path}/z" ) );
 

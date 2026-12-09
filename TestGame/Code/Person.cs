@@ -105,17 +105,21 @@ public sealed class Person : Component
 	/// <summary>Its weapon in its hand.</summary>
 	void Hold( Transform[] bones, int[] parents )
 	{
+		if ( !Hands( out int bone, out var place, out int otherBone, out var otherPlace ) ) return;
 		var root = WorldTransform;
-		Hold( x => root.ToWorld( bones[x] ) );
+		_held.Place( root.ToWorld( bones[bone] ).ToWorld( place ), root.ToWorld( bones[otherBone] ).ToWorld( otherPlace ), Time.Delta );
 	}
 
-	/// <summary>Its weapon in its hand, from where each bone is in the world.</summary>
-	void Hold( Func<int, Transform> bones )
+	/// <summary>
+	/// Which bones its weapon is held by, and where on them: the one it is in, then the other. Ours: no lambda made for where the bones are, as
+	/// one was each frame for each of fifty people.
+	/// </summary>
+	bool Hands( out int bone, out Transform place, out int otherBone, out Transform otherPlace )
 	{
-		if ( _held is null || _tags is null ) return;
-		string holds = _held.Data.InLeftHand ? "l-hand" : "r-hand", other = _held.Data.InLeftHand ? "r-hand" : "l-hand";
-		if ( !_tags.Find( holds, out int bone, out var place ) || !_tags.Find( other, out int otherBone, out var otherPlace ) ) return;
-		_held.Place( bones( bone ).ToWorld( place ), bones( otherBone ).ToWorld( otherPlace ), Time.Delta );
+		(bone, place, otherBone, otherPlace) = (-1, default, -1, default);
+		if ( _held is null || _tags is null ) return false;
+		bool left = _held.Data.InLeftHand;
+		return _tags.Find( left ? "l-hand" : "r-hand", out bone, out place ) && _tags.Find( left ? "r-hand" : "l-hand", out otherBone, out otherPlace );
 	}
 
 	static readonly string[] s_states = { "stand" };
@@ -131,7 +135,8 @@ public sealed class Person : Component
 		// Limp, its animations are off: the weapon stays in the hand the ragdoll moves
 		if ( GetComponent<BodyRagdoll>() is { Limp: true } && _body.IsValid() && _body.SceneModel is { } model )
 		{
-			Hold( x => model.GetBoneWorldTransform( x ) );
+			if ( Hands( out int bone, out var place, out int otherBone, out var otherPlace ) )
+				_held.Place( model.GetBoneWorldTransform( bone ).ToWorld( place ), model.GetBoneWorldTransform( otherBone ).ToWorld( otherPlace ), Time.Delta );
 			return;
 		}
 		if ( _mixed?.Mixer is not { } mixer || !_mixed.Enabled ) return;

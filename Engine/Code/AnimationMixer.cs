@@ -50,6 +50,8 @@ public sealed class AnimationMixer
 	float _changing;
 	readonly List<Playing> _states = new();
 	readonly List<Acting> _actions = new();
+	/// <summary>The actions as Update found them, gone through for their marks: one list kept, not a copy each frame.</summary>
+	List<Acting> _passing;
 	Playing _now;
 	float _fade = 0.4f;
 
@@ -135,7 +137,9 @@ public sealed class AnimationMixer
 		bool same = _now?.Entry.Id == id;
 		_fade = same ? _changing : seconds;
 		var before = _now;
-		_now = _states.FirstOrDefault( x => x.Entry == entry );
+		_now = null;
+		foreach ( var state in _states )
+			if ( state.Entry == entry ) _now = state;
 		// What it last faded out of it fades back to; what is played once starts again
 		if ( _now is not null && !once ) return;
 		if ( _now is null )
@@ -277,7 +281,9 @@ public sealed class AnimationMixer
 		float less = rate * Math.Max( 1, _states.Count - 1 );
 		foreach ( var state in _states )
 			if ( !state.Weighed ) state.Share = (state.Share + (state == _now ? rate : -less)).Clamp( 0, 1 );
-		_states.RemoveAll( x => x != _now && x.Share <= 0 );
+		// Loops rather than lambdas: one that reads _now is made anew at each call, for each of fifty people each frame
+		for ( int k = _states.Count - 1; k >= 0; k-- )
+			if ( _states[k] != _now && _states[k].Share <= 0 ) _states.RemoveAt( k );
 
 		float all = 0, length = 0, movement = 0;
 		foreach ( var state in _states )
@@ -315,13 +321,20 @@ public sealed class AnimationMixer
 			if ( action.Out > 0 ) action.OutFor += delta;
 		}
 		if ( Passed is not null )
-			foreach ( var action in _actions.ToArray() )
+		{
+			// What a mark does may start or stop actions: they are gone through as they were, in a list kept for the next time
+			// (made as first wanted: a mixer hotloaded with old code has none)
+			var passing = _passing ??= new();
+			passing.Clear();
+			passing.AddRange( _actions );
+			foreach ( var action in passing )
 			{
 				float from = action.Passed, to = MathF.Min( action.Time, action.Until );
 				action.Passed = to;
 				foreach ( var mark in action.Notes.Marks )
 					if ( mark.Time > from && mark.Time <= to ) Passed( action, mark );
 			}
+		}
 		_actions.RemoveAll( x => x.Time >= x.Until || x.Out > 0 && x.OutFor >= x.Out );
 	}
 

@@ -18,7 +18,14 @@ public sealed class WeaponData
 		}
 
 		public string Text( string path ) => _values.TryGetValue( path, out var list ) ? list[0] : null;
-		public bool Has( string path, string value ) => _values.TryGetValue( path, out var list ) && list.Any( x => string.Equals( x, value, StringComparison.OrdinalIgnoreCase ) );
+		/// <summary>Whether a path has a value. A loop, no lambda: flags are asked of each held weapon each frame.</summary>
+		public bool Has( string path, string value )
+		{
+			if ( !_values.TryGetValue( path, out var list ) ) return false;
+			foreach ( var each in list )
+				if ( string.Equals( each, value, StringComparison.OrdinalIgnoreCase ) ) return true;
+			return false;
+		}
 		public float Number( string path, float without = 0 ) => float.TryParse( Text( path ), NumberStyles.Float, CultureInfo.InvariantCulture, out float value ) ? value : without;
 
 		/// <summary>All the numbers at a path, in order; what isn't one is 0.</summary>

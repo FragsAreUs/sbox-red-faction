@@ -143,9 +143,13 @@ public sealed class VehicleBones
 		}
 	}
 
+	/// <summary>Where each wheel's hardpoint is this frame: one kept, not made each frame (made as first wanted, for one hotloaded with old code).</summary>
+	Dictionary<VehicleDynamics.Wheel, Vector3> _hardpoints;
+
 	void MoveWheels()
 	{
-		var hardpoints = new Dictionary<VehicleDynamics.Wheel, Vector3>();
+		var hardpoints = _hardpoints ??= new();
+		hardpoints.Clear();
 		foreach ( var wheel in _dynamics.Wheels ) hardpoints[wheel] = VehicleShape.FromGame( wheel.Hardpoint );
 		foreach ( var arm in _arms )
 		{
