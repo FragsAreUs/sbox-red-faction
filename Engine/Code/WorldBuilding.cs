@@ -21,7 +21,9 @@ public sealed partial class WorldBuilding
 		public int Part;
 		public PhysicsBody Body;
 		public List<int> Pieces;
-		public float Age;
+		/// <summary>How long it has been loose, in seconds: kept as when it came loose, as what lies isn't looked at each frame.</summary>
+		public float Age { get => Time.Now - _born; set => _born = Time.Now - value; }
+		float _born = Time.Now;
 		/// <summary>Whether it is held still, too far away for there to be ground under it.</summary>
 		public bool Held { get; private set; }
 		bool _moved;
@@ -68,17 +70,33 @@ public sealed partial class WorldBuilding
 		internal int LeansAgain;
 		internal Dictionary<(int, int, int), List<int>> Cells;
 		internal int CellsOf;
-		/// <summary>Whether it is held still and was looked at since, not leaning nor heavy: nothing of it is asked until it is let go or touched.</summary>
-		internal bool Lies;
-		/// <summary>For how many frames it has lain so, nothing asked of it.</summary>
-		internal int LiesFor;
+		/// <summary>
+		/// Whether it is held still and was looked at since, not leaning nor heavy: it is out of what its building updates (<see cref="Active"/>)
+		/// until it is let go, touched, turned or goes. And at which look over its building's heaps (_heapTurn) it began to lie.
+		/// </summary>
+		public bool Lies { get; private set; }
+		internal int LiesFrom;
+		/// <summary>What its building updates, and whether it is in that.</summary>
+		internal List<Chunk> Active;
+		internal bool Listed;
+
+		internal void Lie( int turn ) => (Lies, LiesFrom) = (true, turn);
+
+		/// <summary>Has its building update it again.</summary>
+		internal void Wake()
+		{
+			Lies = false;
+			if ( Listed || Active is null ) return;
+			Active.Add( this );
+			Listed = true;
+		}
 
 		/// <summary>Holds it still or lets it go again.</summary>
 		public void Hold( bool held )
 		{
 			if ( held == Held || !Body.IsValid() ) return;
 			Held = held;
-			Lies = false;
+			Wake();
 			if ( held )
 			{
 				_moved = !Body.Sleeping;
@@ -104,6 +122,23 @@ public sealed partial class WorldBuilding
 	public List<Chunk> Chunks { get; } = new();
 	/// <summary>The chunks as a frame began, for Update and GoOn to go through while chunks come and go: one list each, kept, not a new one a frame.</summary>
 	readonly List<Chunk> _updating = new(), _goingOn = new();
+	/// <summary>
+	/// The chunks Update goes through: all but those that lie (<see cref="Chunk.Lies"/>). Ours: of 16,500 loose parts in a town's rubble 16,000
+	/// were held still far away, and only going through them each frame, asking nothing of them, cost over a millisecond.
+	/// </summary>
+	List<Chunk> _active;
+
+	/// <summary>Made as it is first wanted, of all its chunks: an object hotloaded with old code has none.</summary>
+	List<Chunk> ActiveChunks
+	{
+		get
+		{
+			if ( _active is not null ) return _active;
+			_active = new( Chunks );
+			foreach ( var chunk in _active ) (chunk.Active, chunk.Listed) = (_active, true);
+			return _active;
+		}
+	}
 	readonly Dictionary<int, Chunk> _byPart = new();
 	/// <summary>Whether it is drawn in its parts.</summary>
 	public bool Broken { get; private set; }
@@ -259,7 +294,10 @@ public sealed partial class WorldBuilding
 		var chunk = new Chunk { Part = part, Body = body, Pieces = pieces, Large = longest > 3 || size.x * size.y * size.z > 10, Mass = mass, Largest = longest };
 		if ( !chunk.Large && pieces.Count < DebrisUnder )
 			foreach ( var shape in body.Shapes ) shape.Tags.Add( SmallDebrisTag );
+		var active = ActiveChunks;
 		Chunks.Add( chunk );
+		(chunk.Active, chunk.Listed) = (active, true);
+		active.Add( chunk );
 		_byPart[part] = chunk;
 		return chunk;
 	}
@@ -271,6 +309,7 @@ public sealed partial class WorldBuilding
 	public void LetGo( Chunk chunk )
 	{
 		chunk.Going = GoesFor;
+		chunk.Wake();
 		chunk.Hold( true );
 		chunk.Body.EnableSolidCollisions = false;
 	}
@@ -733,21 +772,13 @@ public sealed partial class WorldBuilding
 		Retire( _fading );
 		using ( Slow.Time( "growing" ) ) Grow( delta );
 		_updating.Clear();
-		_updating.AddRange( Chunks );
+		_updating.AddRange( ActiveChunks );
 		// Each step's time is added up over the parts and told once (Slow.Add): a timing of its own for each step of each of thousands of
 		// loose parts cost milliseconds a frame
 		long removing = 0, going = 0, drawing = 0, calming = 0, hits = 0, through = 0, leaning = 0, pressing = 0, lying = 0;
 		int removed = 0, gone = 0, drawn = 0, looked = 0, lain = 0;
 		foreach ( var chunk in _updating )
 		{
-			// One held still that nothing touched goes nowhere: nothing more is asked of it, its physics least of all, until it is let go or
-			// goes (ours: of 16,500 parts 16,000 were held far away, and asking each whether it slept and what held it cost 4 to 6 ms a frame)
-			if ( chunk.Lies && chunk.Going <= 0 )
-			{
-				chunk.Age += delta;
-				chunk.LiesFor++;
-				continue;
-			}
 			long at = Stopwatch.GetTimestamp(), now;
 			if ( !chunk.Body.IsValid() )
 			{
@@ -756,7 +787,6 @@ public sealed partial class WorldBuilding
 				removed++;
 				continue;
 			}
-			chunk.Age += delta;
 			if ( chunk.Going > 0 )
 			{
 				Goes( chunk, delta );
@@ -782,7 +812,10 @@ public sealed partial class WorldBuilding
 				(chunk.WasVelocity, chunk.WasSpin, chunk.WasMiddle) = (chunk.Velocity, chunk.Spin, chunk.Middle);
 				(chunk.Velocity, chunk.Spin) = (Vector3.Zero, Vector3.Zero);
 				Plough( chunk );
-				(chunk.Lies, chunk.LiesFor) = (chunk.Held, 0);
+				// One held still that nothing touched goes nowhere: nothing more is asked of it, its physics least of all, until it is let go,
+				// touched, turned or goes (ours: of 16,500 parts 16,000 were held far away, and asking each whether it slept and what held it
+				// cost 4 to 6 ms a frame)
+				if ( chunk.Held ) chunk.Lie( _heapTurn );
 				lying += Stopwatch.GetTimestamp() - at;
 				lain++;
 				continue;
@@ -808,8 +841,18 @@ public sealed partial class WorldBuilding
 			(chunk.WasVelocity, chunk.WasSpin, chunk.WasMiddle) = (chunk.Velocity, chunk.Spin, chunk.Middle);
 			(chunk.Velocity, chunk.Spin, chunk.Middle) = (chunk.Body.Velocity, chunk.Body.AngularVelocity, chunk.Body.MassCenter);
 			Plough( chunk );
-			(chunk.Lies, chunk.LiesFor) = (chunk.Held && chunk.Leans is null && chunk.Heavy == 0, 0);
+			if ( chunk.Held && chunk.Leans is null && chunk.Heavy == 0 ) chunk.Lie( _heapTurn );
 		}
+		// What lies now is out of what is gone through
+		var active = ActiveChunks;
+		int kept = 0;
+		for ( int k = 0; k < active.Count; k++ )
+		{
+			var chunk = active[k];
+			if ( chunk.Lies ) chunk.Listed = false;
+			else active[kept++] = chunk;
+		}
+		active.RemoveRange( kept, active.Count - kept );
 		Slow.Add( "removing", removing, removed );
 		Slow.Add( "going", going, gone );
 		Slow.Add( "parts drawn", drawing, drawn );
@@ -930,6 +973,8 @@ public sealed partial class WorldBuilding
 	public void Remove( Chunk chunk )
 	{
 		Chunks.Remove( chunk );
+		if ( chunk.Listed ) ActiveChunks.Remove( chunk );
+		(chunk.Active, chunk.Listed) = (null, false);
 		_byPart.Remove( chunk.Part );
 		foreach ( int n in chunk.Pieces )
 		{
@@ -953,6 +998,7 @@ public sealed partial class WorldBuilding
 			chunk.Body.Remove();
 		}
 		Chunks.Clear();
+		_active?.Clear();
 		foreach ( var shapes in _shapes.Values )
 			foreach ( var shape in shapes ) _held.Remove( shape );
 		foreach ( var ahead in _ahead.Values ) ahead.Delete();

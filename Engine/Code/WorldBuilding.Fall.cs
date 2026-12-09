@@ -67,7 +67,7 @@ public sealed partial class WorldBuilding
 			if ( chunk.Touches.Count >= MostHits || touch.Self.Shape is not { } shape || !_held.TryGetValue( shape, out var held ) ) return;
 			chunk.Touches.Add( (held.Piece, touch.Other.Shape, touch.Contact.Point, touch.Contact.Normal, first) );
 			// It is looked at again
-			chunk.Lies = false;
+			chunk.Wake();
 		}
 		void Rests( PhysicsIntersection touch )
 		{

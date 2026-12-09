@@ -315,7 +315,7 @@ public sealed partial class WorldBuilding
 	{
 		if ( drawn is not null || _pieces.ContainsKey( piece ) ) return false;
 		int part = Structure.PartOf( piece );
-		return part == 0 || part != Structure.Gone && ChunkOf( part ) is { Lies: true, Going: <= 0, LiesFor: > LookedSince };
+		return part == 0 || part != Structure.Gone && ChunkOf( part ) is { Lies: true, Going: <= 0 } chunk && _heapTurn - chunk.LiesFrom > LookedSince;
 	}
 
 	/// <summary>Within about 5 cm and 2 degrees: what a piece at rest creeps when something nudges it awake for a moment; in rubble the
