@@ -1044,7 +1044,7 @@ public sealed partial class WorldStreamer : Component
 		_updating.AddRange( Buildings );
 		foreach ( var building in _updating )
 		{
-			building.Update( this, Time.Delta );
+			using ( Slow.Time( "updating" ) ) building.Update( this, Time.Delta );
 			using var holding = Slow.Time( "holding" );
 			bool waits = Waits( building );
 			foreach ( var chunk in building.Chunks )

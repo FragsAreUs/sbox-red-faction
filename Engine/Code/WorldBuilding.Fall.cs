@@ -64,8 +64,10 @@ public sealed partial class WorldBuilding
 		chunk.Body.EnableCollisionSounds = false;
 		void Add( PhysicsIntersection touch, bool first )
 		{
-			if ( chunk.Touches.Count < MostHits && touch.Self.Shape is { } shape && _held.TryGetValue( shape, out var held ) )
-				chunk.Touches.Add( (held.Piece, touch.Other.Shape, touch.Contact.Point, touch.Contact.Normal, first) );
+			if ( chunk.Touches.Count >= MostHits || touch.Self.Shape is not { } shape || !_held.TryGetValue( shape, out var held ) ) return;
+			chunk.Touches.Add( (held.Piece, touch.Other.Shape, touch.Contact.Point, touch.Contact.Normal, first) );
+			// It is looked at again
+			chunk.Lies = false;
 		}
 		void Rests( PhysicsIntersection touch )
 		{

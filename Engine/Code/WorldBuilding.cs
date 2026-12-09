@@ -68,12 +68,15 @@ public sealed partial class WorldBuilding
 		internal int LeansAgain;
 		internal Dictionary<(int, int, int), List<int>> Cells;
 		internal int CellsOf;
+		/// <summary>Whether it is held still and was looked at since, not leaning nor heavy: nothing of it is asked until it is let go or touched.</summary>
+		internal bool Lies;
 
 		/// <summary>Holds it still or lets it go again.</summary>
 		public void Hold( bool held )
 		{
 			if ( held == Held || !Body.IsValid() ) return;
 			Held = held;
+			Lies = false;
 			if ( held )
 			{
 				_moved = !Body.Sleeping;
@@ -676,10 +679,17 @@ public sealed partial class WorldBuilding
 		_updating.AddRange( Chunks );
 		// Each step's time is added up over the parts and told once (Slow.Add): a timing of its own for each step of each of thousands of
 		// loose parts cost milliseconds a frame
-		long removing = 0, going = 0, drawing = 0, calming = 0, hits = 0, through = 0, leaning = 0, pressing = 0;
-		int removed = 0, gone = 0, drawn = 0, looked = 0;
+		long removing = 0, going = 0, drawing = 0, calming = 0, hits = 0, through = 0, leaning = 0, pressing = 0, lying = 0;
+		int removed = 0, gone = 0, drawn = 0, looked = 0, lain = 0;
 		foreach ( var chunk in _updating )
 		{
+			// One held still that nothing touched goes nowhere: nothing more is asked of it, its physics least of all, until it is let go or
+			// goes (ours: of 16,500 parts 16,000 were held far away, and asking each whether it slept and what held it cost 4 to 6 ms a frame)
+			if ( chunk.Lies && chunk.Going <= 0 )
+			{
+				chunk.Age += delta;
+				continue;
+			}
 			long at = Stopwatch.GetTimestamp(), now;
 			if ( !chunk.Body.IsValid() )
 			{
@@ -714,6 +724,9 @@ public sealed partial class WorldBuilding
 				(chunk.WasVelocity, chunk.WasSpin, chunk.WasMiddle) = (chunk.Velocity, chunk.Spin, chunk.Middle);
 				(chunk.Velocity, chunk.Spin) = (Vector3.Zero, Vector3.Zero);
 				Plough( chunk );
+				chunk.Lies = chunk.Held;
+				lying += Stopwatch.GetTimestamp() - at;
+				lain++;
 				continue;
 			}
 			looked++;
@@ -737,6 +750,7 @@ public sealed partial class WorldBuilding
 			(chunk.WasVelocity, chunk.WasSpin, chunk.WasMiddle) = (chunk.Velocity, chunk.Spin, chunk.Middle);
 			(chunk.Velocity, chunk.Spin, chunk.Middle) = (chunk.Body.Velocity, chunk.Body.AngularVelocity, chunk.Body.MassCenter);
 			Plough( chunk );
+			chunk.Lies = chunk.Held && chunk.Leans is null && chunk.Heavy == 0;
 		}
 		Slow.Add( "removing", removing, removed );
 		Slow.Add( "going", going, gone );
@@ -746,6 +760,7 @@ public sealed partial class WorldBuilding
 		Slow.Add( "going through", through, looked );
 		Slow.Add( "leaning", leaning, looked );
 		Slow.Add( "pressing", pressing, looked );
+		Slow.Add( "lying", lying, lain );
 		// Only one with something to test or settle: hundreds stand that nothing happens to
 		if ( Structure.StandingBroke || _testAt >= 0 || _under )
 			using ( Slow.Time( "carrying" ) ) Test();
