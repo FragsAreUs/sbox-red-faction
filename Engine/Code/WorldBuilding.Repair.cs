@@ -27,10 +27,10 @@ public sealed partial class WorldBuilding
 	void ComeBack( int n, int was )
 	{
 		_dissolving.Remove( n );
-		if ( was > 0 && ChunkOf( was ) is { } chunk )
+		if ( was > 0 && Lists( n, ChunkOf( was ) ) is { } chunk )
 		{
 			chunk.Pieces.Remove( n );
-			if ( chunk.Pieces.Count == 0 ) Remove( chunk );
+			if ( chunk.Pieces.Count == 0 ) Drop( chunk );
 			else
 			{
 				Weigh( chunk );

@@ -676,7 +676,7 @@ public sealed partial class WorldBuilding
 			using ( Slow.Time( "breaking" ) )
 			{
 				DrawBroken();
-				if ( pieces.Count > 0 ) MakeChunk( part, ChunkOf( was ), pieces );
+				if ( pieces.Count > 0 ) MakeChunk( part, was == 0 ? null : Lists( pieces[0], ChunkOf( was ) ), pieces, was != 0 );
 			}
 			if ( watch.Elapsed.TotalMilliseconds < BreakBudget ) continue;
 			// What else comes loose does in the frames after
@@ -690,7 +690,8 @@ public sealed partial class WorldBuilding
 	/// <summary>From how many pieces that come off so many what they come off is held still for it.</summary>
 	const int ManyOff = 100000;
 
-	void MakeChunk( int part, Chunk from, List<int> pieces )
+	/// <param name="loose">Whether its pieces were loose already: they leave whatever part lists them.</param>
+	void MakeChunk( int part, Chunk from, List<int> pieces, bool loose )
 	{
 		bool quiet = _quietParts.Remove( part );
 		if ( from is null && !quiet ) Lost?.Invoke( this, pieces );
@@ -718,11 +719,24 @@ public sealed partial class WorldBuilding
 			if ( asleep ) moves.Sleeping = true;
 		}
 		var place = from?.Body is { } old && old.IsValid() ? old.Transform : Place;
-		if ( from is not null )
+		if ( loose )
 		{
 			var off = pieces.ToHashSet();
-			from.Pieces.RemoveAll( off.Contains );
-			Weigh( from );
+			int left = from is null ? 0 : from.Pieces.RemoveAll( off.Contains );
+			// Ours: pieces another part lists still are taken out of it too, else that part, once awake, draws them where it is
+			if ( left < pieces.Count )
+				for ( int k = Chunks.Count - 1; k >= 0; k-- )
+				{
+					var other = Chunks[k];
+					if ( other == from || other.Pieces.RemoveAll( off.Contains ) == 0 ) continue;
+					if ( other.Pieces.Count == 0 ) Drop( other );
+					else Weigh( other );
+				}
+			if ( from is not null )
+			{
+				if ( from.Pieces.Count == 0 ) Drop( from );
+				else Weigh( from );
+			}
 		}
 		if ( pieces.All( _dissolving.Contains ) )
 		{
@@ -1155,7 +1169,32 @@ public sealed partial class WorldBuilding
 		chunk.Body.ApplyImpulseAt( place, impulse * M );
 	}
 
-	public void Remove( Chunk chunk )
+	/// <summary>
+	/// The loose part that lists a piece: mostly that of the part it was in (<paramref name="likely"/>), but not always (ours). A part that
+	/// came loose may fall apart again before it is made, and what comes off it then is listed by the part it came off first; and a piece
+	/// that came back to its building was left in that one. Such a part, once awake, drew pieces that were another's where it was, tens to
+	/// hundreds of metres off, and its own was gone.
+	/// </summary>
+	Chunk Lists( int n, Chunk likely )
+	{
+		if ( likely is not null && likely.Pieces.Contains( n ) ) return likely;
+		foreach ( var chunk in Chunks )
+			if ( chunk.Pieces.Contains( n ) ) return chunk;
+		return likely;
+	}
+
+	/// <summary>
+	/// A loose part none of whose pieces are left in it: its body goes, but not its part, whose number may be another's by now, nor any
+	/// piece's drawing (ours).
+	/// </summary>
+	void Drop( Chunk chunk )
+	{
+		Forget( chunk );
+		if ( chunk.Body.IsValid() ) chunk.Body.Remove();
+	}
+
+	/// <summary>A loose part out of what is gone through.</summary>
+	void Forget( Chunk chunk )
 	{
 		Chunks.Remove( chunk );
 		if ( chunk.Listed ) ActiveChunks.Remove( chunk );
@@ -1165,7 +1204,12 @@ public sealed partial class WorldBuilding
 			if ( !chunk.Large ) LyingSmall--;
 		}
 		(chunk.Of, chunk.Listed) = (null, false);
-		_byPart.Remove( chunk.Part );
+		if ( _byPart.TryGetValue( chunk.Part, out var listed ) && listed == chunk ) _byPart.Remove( chunk.Part );
+	}
+
+	public void Remove( Chunk chunk )
+	{
+		Forget( chunk );
 		foreach ( int n in chunk.Pieces )
 		{
 			if ( _shapes.Remove( n, out var shapes ) )
