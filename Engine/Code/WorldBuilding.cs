@@ -48,6 +48,8 @@ public sealed partial class WorldBuilding
 		public Rotation RestingAs;
 		/// <summary>Whether it was put to sleep there, having rested (WorldBuilding.Rest).</summary>
 		internal bool Rested;
+		/// <summary>For how long it has moved fast enough to keep those round it awake, in seconds (WorldBuilding.StirsFrom).</summary>
+		internal float Stirring;
 		internal List<(int Piece, PhysicsShape Other, Vector3 Place, Vector3 Normal, bool First)> Touches = new();
 		/// <summary>Whether it goes on hitting what it touches still, and where it did last.</summary>
 		internal bool Ploughs;
@@ -338,6 +340,7 @@ public sealed partial class WorldBuilding
 		if ( !chunk.Large && pieces.Count < DebrisUnder )
 			foreach ( var shape in body.Shapes ) shape.Tags.Add( SmallDebrisTag );
 		var active = ActiveChunks;
+		Stir( body.MassCenter );
 		Chunks.Add( chunk );
 		(chunk.Of, chunk.Listed) = (this, true);
 		active.Add( chunk );
@@ -867,6 +870,8 @@ public sealed partial class WorldBuilding
 			at = Stopwatch.GetTimestamp();
 			CalmDown( chunk, delta );
 			Rest( chunk, delta );
+			chunk.Stirring = !chunk.Body.Sleeping && chunk.Body.Velocity.Length / M >= StirsFrom ? chunk.Stirring + delta : 0;
+			if ( chunk.Stirring > 0 && chunk.Stirring < StirsFor ) Stir( chunk.Middle );
 			now = Stopwatch.GetTimestamp();
 			calming += now - at;
 			Hit( world, chunk );
@@ -926,6 +931,53 @@ public sealed partial class WorldBuilding
 	const float RestWithin = 0.03f, RestTurnWithin = 3, RestFor = 2;
 
 	/// <summary>
+	/// How long nothing within so many metres may have moved (faster than <see cref="StirsFrom"/>), been pushed or come loose, in seconds,
+	/// before a part is put to sleep: Box3D's B3_TIME_TO_SLEEP. Putting a body to sleep puts all it touches to sleep with it (b3Body_SetAwake,
+	/// b3TrySleepIsland), and parts a rocket threw stopped dead in the air as those still round them, of other buildings too, were put to sleep
+	/// again (ours). Looked at in cells of so many metres.
+	/// </summary>
+	const float CalmFor = 0.5f, CalmReach = 50, StirCell = 25;
+
+	/// <summary>
+	/// From how fast, in metres a second, a part keeps those round it awake, and for how long at most, in seconds: faster than a heap's
+	/// parts jostle, and not one that never stops: of thousands a few always jostle (between 0.3 and 1 m/s), a long thin one spins where it
+	/// lies, one rolls on in a hollow, and they held all of it awake. What a blast throws comes down sooner. Its spin isn't counted.
+	/// </summary>
+	const float StirsFrom = 1, StirsFor = 3;
+
+	/// <summary>When something last moved, was pushed or came loose in each cell, of all buildings.</summary>
+	static readonly Dictionary<(int, int, int), float> s_stirred = new();
+
+	static (int, int, int) StirCellOf( Vector3 at ) => ((int)MathF.Floor( at.x / (StirCell * M) ), (int)MathF.Floor( at.y / (StirCell * M) ), (int)MathF.Floor( at.z / (StirCell * M) ));
+
+	static void Stir( Vector3 at )
+	{
+		// What a game long gone stirred, or long ago, is let go of now and then
+		if ( s_stirred.Count > 4096 )
+		{
+			s_stale.Clear();
+			foreach ( var (cell, time) in s_stirred )
+				if ( Time.Now - time > CalmFor || time > Time.Now ) s_stale.Add( cell );
+			foreach ( var cell in s_stale ) s_stirred.Remove( cell );
+		}
+		s_stirred[StirCellOf( at )] = Time.Now;
+	}
+
+	static readonly List<(int, int, int)> s_stale = new();
+
+	/// <summary>Whether nothing near a place moved for a while (<see cref="CalmFor"/>).</summary>
+	static bool CalmAt( Vector3 at )
+	{
+		var (x, y, z) = StirCellOf( at );
+		int reach = (int)MathF.Ceiling( CalmReach / StirCell );
+		for ( int i = -reach; i <= reach; i++ )
+			for ( int j = -reach; j <= reach; j++ )
+				for ( int k = -1; k <= 1; k++ )
+					if ( s_stirred.TryGetValue( (x + i, y + j, z + k), out float time ) && Time.Now - time < CalmFor && time <= Time.Now ) return false;
+		return true;
+	}
+
+	/// <summary>
 	/// Puts to sleep a part that has stopped, by where it is rather than by its speed: lying among others the physics doesn't always do
 	/// it, one caught in something keeps a speed without going anywhere, and an awake one costs its physics and its drawing every frame.
 	/// A hit wakes it again. Not one leaning over, nor a heavy one: it may only just have begun to go over.
@@ -943,12 +995,12 @@ public sealed partial class WorldBuilding
 			|| Vector3.GetAngle( body.Rotation * Vector3.Up, chunk.RestingAs * Vector3.Up ) > RestTurnWithin;
 		// One put to sleep that woke where it was and isn't going anywhere sleeps again at once (ours): each sleeps by its own clock, and among
 		// others one still awake wakes those it touches, so of a building that came down 3,100 parts were still awake a minute after, each
-		// asleep for a frame every 2 s. What hits or pushes it gives it a speed, and it stays awake.
+		// asleep for a frame every 2 s. What hits or pushes it gives it a speed, and it stays awake; while others round it move it waits.
 		if ( chunk.Rested )
 		{
 			if ( !moved && body.Velocity.Length / M + body.AngularVelocity.Length * chunk.Largest / 2 < StillUnder )
 			{
-				Sleep( chunk );
+				if ( CalmAt( chunk.Middle ) ) Sleep( chunk );
 				return;
 			}
 			chunk.Rested = false;
@@ -959,7 +1011,7 @@ public sealed partial class WorldBuilding
 			return;
 		}
 		chunk.Resting += delta;
-		if ( chunk.Resting < RestFor ) return;
+		if ( chunk.Resting < RestFor || !CalmAt( chunk.Middle ) ) return;
 		Sleep( chunk );
 		chunk.Rested = true;
 	}
@@ -1025,6 +1077,7 @@ public sealed partial class WorldBuilding
 			var push = chunk.Body.Rotation * Structure.TakePush( chunk.Pieces, true );
 			float mass = chunk.Body.Mass;
 			if ( push.Length < 0.01f || mass <= 0 ) continue;
+			Stir( chunk.Middle );
 			chunk.Body.Sleeping = false;
 			chunk.Body.ApplyImpulseAt( at, push.Normal * MathF.Min( push.Length / mass, PushedAtMost ) * mass * M );
 			chunk.Velocity = chunk.Body.Velocity;
@@ -1035,6 +1088,7 @@ public sealed partial class WorldBuilding
 	public void Push( int piece, Vector3 place, Vector3 impulse )
 	{
 		if ( ChunkOf( Structure.PartOf( piece ) ) is not { Held: false, Going: <= 0 } chunk || !chunk.Body.IsValid() ) return;
+		Stir( place );
 		chunk.Body.Sleeping = false;
 		chunk.Body.ApplyImpulseAt( place, impulse * M );
 	}
