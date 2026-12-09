@@ -132,8 +132,22 @@ public sealed class VehicleDriver : Component
 		GuerrillaVehicle nearest = null;
 		float least = Near;
 		foreach ( var vehicle in Scene.GetAllComponents<GuerrillaVehicle>() )
-			if ( (vehicle.Dynamics is { CanDrive: true } || vehicle.Walker is { Ready: true }) && !vehicle.Driver.IsValid() && vehicle.GetComponent<VehicleHealth>() is not { Wrecked: true } && Away( vehicle ) is var away && away < least ) (nearest, least) = (vehicle, away);
+			if ( (vehicle.Dynamics is { CanDrive: true } || vehicle.Walker is { Ready: true }) && !vehicle.Driver.IsValid() && vehicle.GetComponent<VehicleHealth>() is not { Wrecked: true } && Away( vehicle ) is var away && away < least && Seen( vehicle ) ) (nearest, least) = (vehicle, away);
 		return nearest;
+	}
+
+	/// <summary>
+	/// Whether nothing solid is between him and it: vehicle_get_closest_vehicle (RM 0xB91F10), asked with its sight check by player_is_near_vehicle
+	/// (RM 0xAB304B), casts a ray from his middle (halfway from his feet to his head) to the vehicle's place 0.1 m up, a walker's halfway up its box,
+	/// against what stops people (COLLIDE_HUMAN_MINIMUM), and passes over a vehicle it hits. Ours: his middle is 0.9 m up, a walker's middle its sphere's;
+	/// people and the vehicle itself don't stop it.
+	/// </summary>
+	bool Seen( GuerrillaVehicle vehicle )
+	{
+		var from = WorldPosition + Vector3.Up * 0.9f * M;
+		var to = vehicle.Walker is { Ready: true } walker ? vehicle.WorldTransform.PointToWorld( walker.Middle ) : vehicle.WorldPosition + Vector3.Up * 0.1f * M;
+		var hit = Scene.Trace.Ray( from, to ).IgnoreGameObjectHierarchy( vehicle.GameObject ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "player", "person" ).Run();
+		return !hit.Hit;
 	}
 
 	/// <summary>How far he is from it, in metres; one whose interaction is flagged Player_prompt_only_at_entry (the bulldozer, the civilian and small
