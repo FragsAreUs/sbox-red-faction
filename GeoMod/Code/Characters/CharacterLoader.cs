@@ -126,13 +126,13 @@ public class CharacterLoader : ResourceLoader<CharacterMount>, IMadeAhead
 		}
 		Ragdoll.Add( builder, bones, names, Point, _character.Scale );
 
-		foreach ( var shown in file.Parts.Where( x => _character.Parts?.Contains( x.Part ) ?? true ) )
-			foreach ( var part in file.Submeshes[shown.Submesh] )
-				AddPart( builder, bodyFile, file, _character.ClothesInBody ? WithoutClothes( file, part, worn ) : part );
-		foreach ( var item in worn ) AddWorn( builder, item.Mesh + ".ccmesh_pc", item );
-		if ( _character.Head is { } head && Host.HasFile( head.Mesh + ".ccmesh_pc" ) ) AddHead( builder, head, bones, rig.Bones.Count );
+		// What it is drawn of: its body, what it wears, its head and its props, each with its detail levels
+		var drawn = new List<Drawn> { new( bodyFile, file, null, true ) };
+		drawn.AddRange( worn.Select( item => new Drawn( item.Mesh + ".ccmesh_pc", item.File, item, false ) ) );
+		if ( _character.Head is { } head && Host.HasFile( head.Mesh + ".ccmesh_pc" ) ) drawn.Add( Head( head, bones, rig.Bones.Count ) );
 		foreach ( var prop in _character.Props )
-			if ( Host.HasFile( prop.Mesh + ".csmesh_pc" ) ) AddProp( builder, prop, rig );
+			if ( Host.HasFile( prop.Mesh + ".csmesh_pc" ) && Prop( prop, rig ) is { } held ) drawn.Add( held );
+		AddLevels( builder, drawn, worn );
 
 		var cloths = worn.Select( x => Swinging( x, rig, names ) ).Prepend( Host.SharedBones > 0 ? SwingingBody( file, rig, names ) : null ).Where( x => x is not null ).ToArray();
 		if ( cloths.Length > 0 ) builder.WithData( cloths );
@@ -249,15 +249,56 @@ public class CharacterLoader : ResourceLoader<CharacterMount>, IMadeAhead
 		return Swinging( new Worn( _character.Mesh, file, rig, numbers, numbers.Select( x => true ).ToArray(), new Vec3[numbers.Length], null ), rig, names );
 	}
 
-	void AddWorn( ModelBuilder builder, string textures, Worn worn )
+	/// <summary>A mesh file a character is drawn of.</summary>
+	/// <param name="Textures">The file whose container has its textures.</param>
+	/// <param name="Worn">How it is put on the wearer's bones; null for the body and props.</param>
+	/// <param name="Body">Whether it is the character's own body.</param>
+	sealed record Drawn( string Textures, CharacterFile File, Worn Worn, bool Body );
+
+	/// <summary>
+	/// Guerrilla's detail levels as the model's LODs: each level of each file (a file with fewer keeps its last, as character_instance::update_render
+	/// clamps the level to the file's, RM 0x80BD34). s&amp;box never switches them by itself: the game picks the level (Guerrilla's rule is the
+	/// apparent distance, human::update_render RM 0xA9BFC0), so a model nothing picks for draws as it did with one level.
+	/// </summary>
+	void AddLevels( ModelBuilder builder, List<Drawn> drawn, List<Worn> worn )
 	{
-		foreach ( var shown in worn.File.Parts )
-			foreach ( var part in worn.File.Submeshes[shown.Submesh] )
-				AddPart( builder, textures, worn.File, part, worn );
+		int lods = Host.IsGuerrilla ? Math.Min( MostLevels, drawn.Max( x => x.File.Levels.Count ) ) : 1;
+		var made = new Dictionary<(CharacterFile, int), List<Mesh>>();
+		for ( int lod = 0; lod < lods; lod++ )
+		{
+			foreach ( var each in drawn )
+			{
+				foreach ( int submesh in Shown( each, lod ) )
+				{
+					if ( !made.TryGetValue( (each.File, submesh), out var meshes ) )
+					{
+						made[(each.File, submesh)] = meshes = each.File.Submeshes[submesh]
+							.Select( part => MakePart( each.Textures, each.File, each.Body && _character.ClothesInBody ? WithoutClothes( each.File, part, worn ) : part, each.Worn ) )
+							.Where( x => x is not null ).ToList();
+					}
+					foreach ( var mesh in meshes ) builder.AddMesh( mesh, lod );
+				}
+			}
+			if ( lod > 0 ) builder.WithLodDistance( lod, NeverSwitches );
+		}
+	}
+
+	/// <summary>The detail levels a character with any is given: Guerrilla's .ccmesh_pc have 1 or 3.</summary>
+	public const int MostLevels = 3;
+
+	/// <summary>A switch distance s&amp;box's own LOD choice never reaches, so only the game picks a level (SceneObject.LodOverride).</summary>
+	const float NeverSwitches = 1e9f;
+
+	/// <summary>A file's submeshes drawn at a level: the body's only the parts the character shows.</summary>
+	IEnumerable<int> Shown( Drawn each, int lod )
+	{
+		bool Keep( int part ) => !each.Body || (_character.Parts?.Contains( part ) ?? true);
+		if ( lod == 0 || each.File.Levels.Count < 2 ) return each.File.Parts.Where( x => Keep( x.Part ) ).Select( x => x.Submesh );
+		return Keep( 0 ) ? new[] { each.File.Levels[Math.Min( lod, each.File.Levels.Count - 1 )] } : Array.Empty<int>();
 	}
 
 	/// <summary>A head's skeleton is of the body's bones; its materials take the place of the mesh's own, and its face changes the mesh's shape.</summary>
-	void AddHead( ModelBuilder builder, Head head, List<RigBone> bones, int body )
+	Drawn Head( Head head, List<RigBone> bones, int body )
 	{
 		string meshFile = head.Mesh + ".ccmesh_pc", textures = meshFile, rig = head.Name + ".rig_pc";
 		var own = new Rig( Host.ReadFile( Host.HasFile( rig ) ? rig : head.Mesh + ".rig_pc" ) );
@@ -272,18 +313,18 @@ public class CharacterLoader : ResourceLoader<CharacterMount>, IMadeAhead
 				if ( at >= 0 ) file.Materials[at] = material;
 			}
 		}
-		AddWorn( builder, textures, PutOn( head.Mesh, own, file, bones, body ) );
+		return new Drawn( textures, file, PutOn( head.Mesh, own, file, bones, body ), false );
 	}
 
-	/// <summary>A mesh that doesn't bend, its tag put on the wearer's.</summary>
-	void AddProp( ModelBuilder builder, RigidProp prop, Rig rig )
+	/// <summary>A mesh that doesn't bend, its tag put on the wearer's; null if the wearer has no place for it.</summary>
+	Drawn Prop( RigidProp prop, Rig rig )
 	{
 		var c = Host.ReadFile( prop.Mesh + ".csmesh_pc" );
 		var file = new CharacterFile( c, Host.ReadFile( prop.Mesh + ".gsmesh_pc" ), null );
 		bool Named( string name ) => name.Equals( prop.Place, StringComparison.OrdinalIgnoreCase );
 		int bone = rig.Bones.FindIndex( x => Named( x.Name ) ), tag = rig.Tags.FindIndex( x => Named( x.Name ) );
 		var to = tag >= 0 ? rig.Tags[tag] : new RigTag( "", bone, Vec3.UnitX, Vec3.UnitY, Vec3.UnitZ, Vec3.Zero );
-		if ( to.Bone < 0 || to.Bone >= rig.Bones.Count ) return;
+		if ( to.Bone < 0 || to.Bone >= rig.Bones.Count ) return null;
 		// Without the tag it is put there as it is
 		var from = CharacterFile.ReadTags( c ).GetValueOrDefault( Bytes.Hash( prop.Tag ), new RigTag( "", 0, Vec3.UnitX, Vec3.UnitY, Vec3.UnitZ, Vec3.Zero ) );
 
@@ -295,9 +336,7 @@ public class CharacterLoader : ResourceLoader<CharacterMount>, IMadeAhead
 			file.Tangents[v] = Turned( file.Tangents[v] );
 			file.Bones[v * 4] = (byte)to.Bone;
 		}
-		foreach ( var shown in file.Parts )
-			foreach ( var part in file.Submeshes[shown.Submesh] )
-				AddPart( builder, prop.Mesh + ".csmesh_pc", file, part );
+		return new Drawn( prop.Mesh + ".csmesh_pc", file, null, false );
 	}
 
 	/// <summary>How a piece of clothing swings, on its wearer's bones. Null if the game doesn't move it.</summary>
@@ -324,8 +363,14 @@ public class CharacterLoader : ResourceLoader<CharacterMount>, IMadeAhead
 	/// <param name="bare">The model has no bones: its vertices carry none either, as a skinned vertex without bones to move it is drawn nowhere.</param>
 	protected void AddPart( ModelBuilder builder, string textures, CharacterFile file, CharacterFile.Part part, Worn worn = null, bool bare = false )
 	{
+		if ( MakePart( textures, file, part, worn, bare ) is { } mesh ) builder.AddMesh( mesh );
+	}
+
+	/// <summary>A part's mesh; null for one that draws nothing.</summary>
+	Mesh MakePart( string textures, CharacterFile file, CharacterFile.Part part, Worn worn = null, bool bare = false )
+	{
 		var from = part.Material < file.Materials.Count ? file.Materials[part.Material] : new GameMaterial();
-		if ( part.Triangles.Count == 0 || from.Texture( "Diffuse_Map" )?.StartsWith( "ch_com_gore", StringComparison.OrdinalIgnoreCase ) == true ) return;
+		if ( part.Triangles.Count == 0 || from.Texture( "Diffuse_Map" )?.StartsWith( "ch_com_gore", StringComparison.OrdinalIgnoreCase ) == true ) return null;
 
 		var vertices = new List<CharacterVertex>();
 		var indices = new List<int>();
@@ -359,7 +404,7 @@ public class CharacterLoader : ResourceLoader<CharacterMount>, IMadeAhead
 			mesh.CreateVertexBuffer<CharacterVertex>( vertices.Count, vertices );
 		mesh.CreateIndexBuffer( indices.Count, indices );
 		mesh.Bounds = BBox.FromPoints( vertices.Select( x => x.Position ) );
-		builder.AddMesh( mesh );
+		return mesh;
 	}
 
 	List<Clip> Clips( Rig rig, List<RigBone> bones )

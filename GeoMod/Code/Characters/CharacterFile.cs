@@ -35,6 +35,11 @@ public sealed class CharacterFile
 	public byte[] Weights { get; }
 	/// <summary>The submeshes of the most detailed level, and which part of the character each is.</summary>
 	public List<(int Submesh, int Part)> Parts { get; }
+	/// <summary>
+	/// Each detail level's submesh, the most detailed first: header field 3 how many, field 4 their table (<see cref="MeshBuffers.HeaderAt"/>),
+	/// as character_instance::update_render (RM 0x80BD2A) reads them. 233 of Re-Mars-tered's 255 .ccmesh_pc have 3; Armageddon's are read as one.
+	/// </summary>
+	public List<int> Levels { get; }
 	public List<List<Part>> Submeshes { get; } = new();
 	public List<GameMaterial> Materials { get; }
 
@@ -141,6 +146,17 @@ public sealed class CharacterFile
 		Materials = GameMaterial.ReadMesh( c, guerrilla ? 0x20 : 0x24, remastered );
 		Parts = guerrilla ? new() { (Bytes.I32( c, Bytes.I32( c, MeshBuffers.HeaderAt( 4, remastered ) ) ), 0) } : ReadParts( c );
 		if ( Parts.Any( x => x.Submesh < 0 || x.Submesh >= submeshes ) ) throw new InvalidDataException( "a detail level has a submesh there isn't" );
+		Levels = new() { Parts[0].Submesh };
+		if ( guerrilla )
+		{
+			int levels = Bytes.I32( c, MeshBuffers.HeaderAt( 3, remastered ) ), levelAt = Bytes.I32( c, MeshBuffers.HeaderAt( 4, remastered ) );
+			for ( int l = 1; l < Math.Min( levels, 8 ); l++ )
+			{
+				int submesh = Bytes.I32( c, levelAt + 4 * l );
+				if ( submesh < 0 || submesh >= submeshes ) throw new InvalidDataException( $"detail level {l} has submesh {submesh} of {submeshes}" );
+				Levels.Add( submesh );
+			}
+		}
 	}
 
 	/// <summary>The bone palettes: the skeleton's bone for each of the mesh's numbers.</summary>
