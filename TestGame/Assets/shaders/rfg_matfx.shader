@@ -3,8 +3,8 @@
 // RLPAM_ALPHA_ADDITIVE layers are (colour × alpha). Each kind is the maths of Guerrilla's own shader for it, read from its .fxo_kg
 // (side-session note material-effects-re.md): 0 rfg-mp-animated, 1 rfg-vfx-heal, 2 rfg-vfx-item-glint, 3 rfg-vfx-nano-damage,
 // 4 rfg-vfx-repair-dissolve's edge. Guerrilla draws them at the model's own depth (RLPZM_READ_EQUAL); this copy is the same model, posed the same.
-// Ours: the colours, Guerrilla's high numbers (to 100), go through its tone curve (1 - e^(-0.6 x)) on their brightest channel, their hue kept,
-// before they are added.
+// Ours: what each adds (colour × alpha), in Guerrilla's high numbers (to 100), goes through its tone curve (1 - e^(-0.6 x)) on its brightest
+// channel, its hue kept, before it is added: Guerrilla adds it, then curves the frame.
 
 // HEADER: Description = "Red Faction: Guerrilla material effects";
 
@@ -167,11 +167,12 @@ float4 Dissolve( float2 uv )
 	else if ( kind == 2 ) result = Glint( i.vPositionSs.xy * g_vInvViewportSize, normal );
 	else if ( kind == 3 ) result = Nano( uv, positionWs );
 	else result = Dissolve( uv );
-	// Ours: the curve on its brightest channel, its hue kept
-	float3 rgb = max( result.rgb, 0 );
+	// What Guerrilla adds, its colour times its alpha (a layer flagged 8), before the curve: it adds that and curves the sum. Ours: the curve on
+	// its brightest channel, its hue kept
+	float3 rgb = max( result.rgb, 0 ) * saturate( result.a );
 	float peak = max( max( rgb.r, rgb.g ), max( rgb.b, 1e-5 ) );
 	float3 color = rgb / peak * (1 - exp( -0.6 * peak )) * (1 - RfgFog( positionWs ));
-	return float4( color, saturate( result.a ) );
+	return float4( color, 1 );
 }
 
 #endif // PS
