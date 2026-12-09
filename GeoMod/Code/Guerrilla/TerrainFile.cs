@@ -156,6 +156,19 @@ public static class TerrainFile
 		return ground;
 	}
 
+	/// <summary>
+	/// The zone's navigation meshes (terrain_pf_data), right after the cliffs' materials; null if it has none (the scenery around the map). Offsets
+	/// in it are from the file's start.
+	/// </summary>
+	public static NavigationFile Navigation( byte[] t )
+	{
+		Materials( t, out _, out int at );
+		at = Bytes.Align( at, 4 );
+		if ( at + 12 > t.Length || Bytes.I32( t, at ) != 1 || Bytes.I32( t, at + 8 ) is not (> 0 and var layer) || layer > t.Length - 4 || Bytes.U32( t, layer ) != NavigationFile.Layer )
+			return null;
+		return NavigationFile.FromBlock( t, at, NavigationFile.GuerrillaCell );
+	}
+
 	/// <summary>The zone's undergrowth, null if it has none.</summary>
 	/// <param name="low">The zone's lowest x and z.</param>
 	public static UndergrowthFile Undergrowth( byte[] t, Vec3 low )

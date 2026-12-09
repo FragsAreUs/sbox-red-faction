@@ -6,7 +6,7 @@ namespace RfgMountTest;
 /// One of Guerrilla's people standing in the world, with no mind yet: character.xtbl's body and hit points, the weapon it was given in its hands, its
 /// set's stand. Hurt it flinches and cries out, an explosion near enough knocks it down, killed it goes limp (every Guerrilla human gets a ragdoll).
 /// </summary>
-public sealed class Person : Component
+public sealed partial class Person : Component
 {
 	const float M = 39.37f;
 
@@ -87,6 +87,8 @@ public sealed class Person : Component
 		_body.Sequence.Name = "stand";
 		float height = model.Bounds.Maxs.z;
 		_collider = AddComponent<CapsuleCollider>();
+		// What a walking person's own sweeps leave out: people go round each other by Guerrilla's rules, not by bumping
+		GameObject.Tags.Add( "person" );
 		_collider.Radius = Width * M;
 		_collider.Start = Vector3.Up * Width * M;
 		_collider.End = Vector3.Up * MathF.Max( Width, height / M - Width ) * M;
@@ -122,7 +124,7 @@ public sealed class Person : Component
 		return _tags.Find( left ? "l-hand" : "r-hand", out bone, out place ) && _tags.Find( left ? "r-hand" : "l-hand", out otherBone, out otherPlace );
 	}
 
-	static readonly string[] s_states = { "stand" };
+	static readonly string[] s_states = { "stand", "walk", "run" };
 	static readonly string[] s_actions =
 	{
 		"back getup", "fwd getup", "explosion flinch backwards", "explosion flinch forwards", "explosion flinch left", "explosion flinch right",
@@ -141,7 +143,10 @@ public sealed class Person : Component
 		}
 		if ( _mixed?.Mixer is not { } mixer || !_mixed.Enabled ) return;
 		if ( !_loaded ) _loaded = mixer.Load( s_states, s_actions );
-		mixer.Play( "stand", 0.4f );
+		Walk( Time.Delta );
+		// Walking or running as its pathfinding asks, played as fast as the clips are (move_speed -1); standing once it stops
+		mixer.Speed = -1;
+		mixer.Play( _speed > 0.05f ? _running ? "run" : "walk" : "stand", 0.4f );
 		mixer.Update( Time.Delta );
 	}
 

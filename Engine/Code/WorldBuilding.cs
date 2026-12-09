@@ -223,6 +223,11 @@ public sealed partial class WorldBuilding
 	/// <summary>Called for each part that comes off what of a building stands, with where its middle is: Guerrilla's salvage may come of it.</summary>
 	public static Action<WorldBuilding, Vector3> CameOff { get; set; }
 	/// <summary>
+	/// Called with the pieces that came off what stands, each part that does, as Guerrilla's rfg_destruction_event: what the game knows of the
+	/// world (people's ways along it) changes with it. Any number may listen.
+	/// </summary>
+	public static event Action<WorldBuilding, List<int>> PiecesOff;
+	/// <summary>
 	/// Called for each piece a nano swarm took as it fades, with what draws it, where it was hit in the world and for how long it fades, in
 	/// seconds: the game draws its effect on it. It is deleted after.
 	/// </summary>
@@ -648,6 +653,7 @@ public sealed partial class WorldBuilding
 				foreach ( int n in pieces ) middle += File.Pieces[n].Centre;
 				off( this, Place.PointToWorld( middle / pieces.Count ) );
 			}
+			if ( was == 0 && pieces.Count > 0 ) PiecesOff?.Invoke( this, pieces );
 			// What is loose but not there yet stays solid till it is made (MakeChunk takes its shapes): taking each shape out of the
 			// collision of what stands went through all that touches it, thousands of parts as a building comes down (Box3D's
 			// b3ResetProxy), and the shapes went twice, as MakeChunk takes them anyway: 108 ms in the frame a bridge's foot was blown up (ours)

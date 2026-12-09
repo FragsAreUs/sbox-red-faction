@@ -90,6 +90,7 @@ static partial class Kinds
 		long vertices = 0, triangles = 0, rocks = 0, far = 0, heights = 0, layers = 0, patches = 0, maps = 0, roads = 0, things = 0, drawn = 0, lost = 0, effects = 0;
 		double height = 0;
 		var ground = new SortedSet<string>();
+		long walkable = 0, walkCells = 0, walkOff = 0, outerEdges = 0, oneWay = 0;
 		int rows = 0;
 		Each( ".xtbl", () => $": {rows} different elements", k => rows += System.Xml.Linq.XDocument.Parse( game.Text( k )!.TrimStart( (char)0xFEFF ) ).Descendants().Select( x => x.Name ).Distinct().Count() );
 		int places2 = 0, nameless = 0;
@@ -112,9 +113,19 @@ static partial class Kinds
 		} );
 		triangles = 0;
 		if ( armageddon ) ArmageddonWorld( game );
-		else Each( ".cterrain_pc", () => $": {rocks} rocks, {far} triangles far off, {heights} with heights (middle {height / Math.Max( heights, 1 ):F3} m), {layers} layers of undergrowth in {patches} patches, {maps} with what they are made of ({string.Join( ", ", ground )})", k =>
+		else Each( ".cterrain_pc", () => $": {rocks} rocks, {far} triangles far off, {heights} with heights (middle {height / Math.Max( heights, 1 ):F3} m), {layers} layers of undergrowth in {patches} patches, {maps} with what they are made of ({string.Join( ", ", ground )}); {walkable} with a mesh for people, {walkCells} cells ({walkOff} off), {outerEdges} outer edges, {oneWay} neighbours not joined back", k =>
 		{
 			var t = Get( k );
+			if ( TerrainFile.Navigation( t )?.People is { } walk )
+			{
+				walkable++;
+				walkCells += walk.Cells.Length;
+				walkOff += walk.Cells.Count( c => c.Off );
+				outerEdges += walk.Edges.Length;
+				for ( int c = 0; c < walk.Cells.Length; c++ )
+					for ( int e = 0; e < 3; e++ )
+						if ( walk.Cells[c].Across( e ) is >= 0 and var n && walk.Cells[n].Across0 != c && walk.Cells[n].Across1 != c && walk.Cells[n].Across2 != c ) oneWay++;
+			}
 			TerrainFile.Materials( t, out var cliffs );
 			rocks += TerrainFile.Rocks( t ).Count;
 			far += TerrainFile.FarMeshes( t, Get( k.Replace( ".cterr", ".gterr" ) ) ).Sum( x => x.Triangles.Count / 3 );
@@ -513,8 +524,8 @@ static partial class Kinds
 		Count( game, ".navdata_pc", () => $": {people} with a mesh for people, {vehicles} for vehicles, {cells} cells", k =>
 		{
 			var navigation = new NavigationFile( Need( game, k ) );
-			if ( navigation.People is { } walk ) { people++; cells += walk.Cells; }
-			if ( navigation.Vehicles is { } drive ) { vehicles++; cells += drive.Cells; }
+			if ( navigation.People is { } walk ) { people++; cells += walk.Cells.Length; }
+			if ( navigation.Vehicles is { } drive ) { vehicles++; cells += drive.Cells.Length; }
 		} );
 
 		long lines = 0, most = 0;
