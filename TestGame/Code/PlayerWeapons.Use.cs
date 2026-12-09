@@ -104,10 +104,12 @@ public sealed partial class PlayerWeapons
 	/// Each shot of one that overheats heats it by its Overheat_Percent_Per_Shot (the repair tool's 0.1; weapon::fire RM 0xBEB2AA); at full it is
 	/// overheated and runs its Overheated_effect at the muzzle (0xBEB376). Every frame, firing or not, it cools by the frame's time over
 	/// Overheat_Cool_Down_Time (weapon::do_frame_post 0xBE6810), and it doesn't fire (weapon::can_fire 0xBE26D0) until it is cold again, at 0.
-	/// The repair tool's 0.5 a second against 1 / 2.45 overheats it after about 11 s of firing.
+	/// The repair tool's 0.5 a second against 1 / 2.45 overheats it after about 11 s of firing. Ours: with the developer menu's Unlimited ammo
+	/// (<see cref="DevMenu.UnlimitedAmmo"/>) nothing heats.
 	/// </summary>
 	void Heat( WeaponData data )
 	{
+		if ( DevMenu.UnlimitedAmmo ) return;
 		_heat = MathF.Min( 1, _heat + data.Values.Number( "overheat_percent_per_shot" ) );
 		if ( _heat < 1 || _overheated ) return;
 		_overheated = true;

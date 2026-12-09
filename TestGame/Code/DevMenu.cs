@@ -29,7 +29,8 @@ public sealed class DevMenu : GameObjectSystem<DevMenu>
 
 	/// <summary>
 	/// A testing option, not Guerrilla's: every weapon in his slots is kept full each frame, its magazine and its reserve as a weapon given has
-	/// them (<see cref="PlayerWeapons.Give"/>), so he never runs out and never needs to reload. Kept while the game runs, off at the start.
+	/// them (<see cref="PlayerWeapons.Give"/>), so he never runs out and never needs to reload; and what he holds doesn't heat, so the repair tool
+	/// never overheats. Kept while the game runs, off at the start.
 	/// </summary>
 	public static bool UnlimitedAmmo { get; set; }
 
