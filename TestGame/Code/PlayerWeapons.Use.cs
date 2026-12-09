@@ -27,6 +27,8 @@ public sealed partial class PlayerWeapons
 	readonly List<WeaponProjectile> _thrown = new();
 	readonly Random _random = new();
 	Task<GuerrillaLoop> _loop;
+	/// <summary>The muzzle flash of one whose effects go on while it fires (<see cref="Flash"/>).</summary>
+	GuerrillaEffect _flash;
 	float _refire;
 	bool _delayed, _quickTurn, _released, _blocked, _airBlow, _stopped, _secondDone, _askedBlow, _placing, _atWall, _marked;
 
@@ -45,6 +47,14 @@ public sealed partial class PlayerWeapons
 		if ( !held ) StopLoop();
 		if ( !held || _spunWith != data ) SpinDown();
 		else if ( _spin is not null ) _spin.Place = Muzzle;
+		// What goes on while it fires goes with him and where he aims
+		if ( _flash is not null ) _flash.Place = Muzzle;
+		if ( _swarm is not null && data.Class == "repair" )
+		{
+			var ahead = Ahead.Forward;
+			var from = ShotStart( ahead );
+			Swarm( data, RepairPoint( Current.Model.Tag( "muzzle_flash", out var muzzle ) ? muzzle.Position : from, from, ahead ), ahead, false );
+		}
 		if ( !data.IsFirearm )
 		{
 			if ( !pressed ) return;
@@ -91,9 +101,10 @@ public sealed partial class PlayerWeapons
 	GuerrillaEffect _overheat;
 
 	/// <summary>
-	/// Each shot of one that overheats heats it by its Overheat_Percent_Per_Shot (the repair tool's 0.1); at full, weapon::set_overheat_percent
-	/// marks it overheated and runs its Overheated_effect at the muzzle. It cools by all of it in Overheat_Cool_Down_Time seconds and fires
-	/// again once cool: both guesses, what cools Guerrilla's isn't read (set_overheat_percent's callers are turrets').
+	/// Each shot of one that overheats heats it by its Overheat_Percent_Per_Shot (the repair tool's 0.1; weapon::fire RM 0xBEB2AA); at full it is
+	/// overheated and runs its Overheated_effect at the muzzle (0xBEB376). Every frame, firing or not, it cools by the frame's time over
+	/// Overheat_Cool_Down_Time (weapon::do_frame_post 0xBE6810), and it doesn't fire (weapon::can_fire 0xBE26D0) until it is cold again, at 0.
+	/// The repair tool's 0.5 a second against 1 / 2.45 overheats it after about 11 s of firing.
 	/// </summary>
 	void Heat( WeaponData data )
 	{
@@ -115,6 +126,9 @@ public sealed partial class PlayerWeapons
 		_overheat = null;
 	}
 
+	/// <summary>How hot what he holds is, 0 to 1, and whether it overheated, for the HUD's overheat meter.</summary>
+	public (float Percent, bool Overheated) Hot => (_heat, _overheated);
+
 	static Task<float> s_repairRange, s_repairRadius;
 
 	/// <summary>A tweak_table number once it is read, what Guerrilla's exe starts with until then.</summary>
@@ -133,8 +147,67 @@ public sealed partial class PlayerWeapons
 	void Repair( WeaponData data, Vector3 at )
 	{
 		float radius = Tuned( ref s_repairRadius, "Repair_radius", 1 ) * M, amount = data.RefireTime * 1000 * 45;
+		if ( RepairsVehicles )
+		{
+			var mended = new HashSet<VehicleHealth>();
+			foreach ( var thing in Scene.FindInPhysics( new Sphere( at, radius ) ) )
+				if ( VehicleHealth.Of( thing ) is { } vehicle && mended.Add( vehicle ) ) vehicle.Mend( VehicleMended * vehicle.Most );
+		}
 		if ( World is not { } world ) return;
 		foreach ( var (building, _) in world.BuildingsNear( at, radius ) ) building.Repair( at, radius, amount );
+	}
+
+	/// <summary>
+	/// Ours, Guerrilla's repair tool doesn't: it repairs where what he aims at is, up to <see cref="AimedRepairReach"/>, and its swarm is there.
+	/// Aimed at nothing that near it repairs where Guerrilla's does. "rfg_repair_aim 1" turns it on.
+	/// </summary>
+	[ConVar( "rfg_repair_aim", ConVarFlags.Saved )]
+	public static bool RepairsAimed { get; set; }
+
+	/// <summary>How far ahead the repair tool reaches with <see cref="RepairsAimed"/>, in metres. Ours.</summary>
+	const float AimedRepairReach = 15;
+
+	/// <summary>
+	/// Ours, Guerrilla's repair tool doesn't (rfg_dyn_repair_sphere RM 0x714820 collects only buildings): each shot gives the vehicles within its
+	/// reach back <see cref="VehicleMended"/> of their hit points (<see cref="VehicleHealth.Mend"/>). "rfg_repair_vehicles 1" turns it on.
+	/// </summary>
+	[ConVar( "rfg_repair_vehicles", ConVarFlags.Saved )]
+	public static bool RepairsVehicles { get; set; }
+
+	/// <summary>What of a vehicle's hit points a shot gives back with <see cref="RepairsVehicles"/>: a tenth a second at 5 shots a second. Ours.</summary>
+	const float VehicleMended = 0.02f;
+
+	/// <summary>
+	/// Where the repair tool repairs: Repair_range (tweak_table's 2.5 m; the exe's own 3) ahead of the muzzle the way he aims (weapon::fire RM 0xBEBEB8),
+	/// or with <see cref="RepairsAimed"/> what he aims at.
+	/// </summary>
+	/// <param name="from">Where his shots start, beside him.</param>
+	Vector3 RepairPoint( Vector3 muzzle, Vector3 from, Vector3 ahead )
+	{
+		if ( RepairsAimed && Scene.Trace.Ray( from, from + ahead * AimedRepairReach * M ).IgnoreGameObjectHierarchy( GameObject ).Run() is { Hit: true } hit ) return hit.HitPosition;
+		return muzzle + ahead * Tuned( ref s_repairRange, "Repair_range", 3 ) * M;
+	}
+
+	/// <summary>
+	/// The repair tool's swarm: process_repair (RM 0xBEC320) keeps one of its Special_Effect going, looping, where it repairs, turned as the camera
+	/// looks, and moves it there every frame while the trigger is held; let go, it stops (0xBEC4EA). Its Secondary_Special_Effect each frame isn't
+	/// played: the repair tool has none. Ours: it stops too when the tool overheats.
+	/// </summary>
+	GuerrillaEffect _swarm;
+
+	void Swarm( WeaponData data, Vector3 at, Vector3 ahead, bool start )
+	{
+		var place = new Transform( at, Rotation.LookAt( ahead ) );
+		if ( _swarm is { Over: false } ) _swarm.Place = place;
+		else if ( start && data.Values.Text( "visuals/special_effect" ) is { Length: > 0 } name )
+			_swarm = Scene.GetSystem<EffectSystem>()?.Run( name, place, goes: true, lasts: float.MaxValue );
+	}
+
+	/// <summary>Where his shots start: as far along the way he looks as he is from the camera, beside him rather than behind.</summary>
+	Vector3 ShotStart( Vector3 ahead )
+	{
+		var eye = Scene.Camera.WorldPosition;
+		return eye + ahead * (WorldPosition - eye).WithZ( 0 ).Length;
 	}
 
 	/// <summary>One of upgrades.xtbl's values at its first level, what Guerrilla gives before any is bought.</summary>
@@ -166,10 +239,15 @@ public sealed partial class PlayerWeapons
 		if ( !string.IsNullOrEmpty( cue ) ) _ = GuerrillaSounds.Play( cue, WorldPosition, GameObject, true );
 	}
 
+	/// <summary>Firing stops: what goes on while it fires stops, its sound, muzzle flash and the repair tool's swarm.</summary>
 	void StopLoop()
 	{
 		if ( _loop is { } loop ) _ = Stop( loop );
 		_loop = null;
+		_flash?.Stop();
+		_flash = null;
+		_swarm?.Stop();
+		_swarm = null;
 	}
 
 	static async Task Stop( Task<GuerrillaLoop> loop )
@@ -284,16 +362,15 @@ public sealed partial class PlayerWeapons
 		_mixed.Mixer.Do( _set?.Action( Stance.Fire ) is not null ? Stance.Fire : "stand fire", 0, true );
 		Current.Model.Fire();
 		// One that goes on firing has a sound that goes on
-		if ( data.Flag( "looping effects" ) && data.Trigger == "automatic" )
+		if ( Loops( data ) )
 		{
 			if ( _loop is null && !string.IsNullOrEmpty( data.FireSound ) ) _loop = GuerrillaLoop.StartWith( data.FireSound, WorldPosition, GameObject, true );
 		}
 		else Play( data.FireSound );
 
 		var ahead = Ahead.Forward;
-		var eye = Scene.Camera.WorldPosition;
 		// From beside him on, not from the camera behind
-		var from = eye + ahead * (WorldPosition - eye).WithZ( 0 ).Length;
+		var from = ShotStart( ahead );
 		float reach = 250;
 		if ( !Current.Model.Tag( "muzzle_flash", out var muzzle ) ) muzzle = new Transform( from );
 		Flash( data, muzzle.Position, ahead );
@@ -311,11 +388,9 @@ public sealed partial class PlayerWeapons
 		}
 		else if ( data.Class == "repair" )
 		{
-			// weapon::fire repairs Repair_range ahead of the muzzle the way he aims (RM 0xBEBEB8), and process_repair has the swarm (Special_Effect)
-			// there (RM 0xBEC388): Guerrilla keeps one going and moves it, here one each shot
-			var at = muzzle.Position + ahead * Tuned( ref s_repairRange, "Repair_range", 3 ) * M;
+			var at = RepairPoint( muzzle.Position, from, ahead );
 			Fired?.Invoke( data, muzzle.Position, ahead );
-			if ( data.Values.Text( "visuals/special_effect" ) is { Length: > 0 } swarm ) Scene.GetSystem<EffectSystem>()?.Run( swarm, new Transform( at, Rotation.LookAt( ahead ) ) );
+			Swarm( data, at, ahead, true );
 			Repair( data, at );
 			Heat( data );
 		}
@@ -433,16 +508,26 @@ public sealed partial class PlayerWeapons
 	/// <summary>The muzzle smoke last started.</summary>
 	GuerrillaEffect _smoke;
 
+	/// <summary>Whether its sound and muzzle flash go on while it fires: flagged looping effects, and not one shot a pull (0xBE8D24).</summary>
+	static bool Loops( WeaponData data ) => data.Flag( "looping effects" ) && data.Trigger == "automatic";
+
 	/// <summary>
 	/// Its muzzle flash and smoke (Muzzle_Flash, Muzzle_Smoke), their forward (Guerrilla's z, which their flames and sparks fly along) along the shot.
-	/// The flash comes with each shot. The smoke is a whisp that goes on rising for seconds, so one is started only once the last has stopped puffing:
-	/// one with each shot of an automatic piles up into a cloud.
+	/// The flash comes with each shot, but one flagged looping effects that fires on its own (the assault rifle, the Enforcer, the arc welder, the
+	/// repair tool) has one, looping, for as long as it fires (weapon::play_individual_fire_effects RM 0xBE8D2D, start_looping_effects 0xBE2CB3),
+	/// which stops when it stops (end_looping_effects 0xBDCE60). The smoke is a whisp that goes on rising for seconds, so one is started only once
+	/// the last has stopped puffing: one with each shot of an automatic piles up into a cloud.
 	/// </summary>
 	void Flash( WeaponData data, Vector3 at, Vector3 way )
 	{
 		var effects = Scene.GetSystem<EffectSystem>();
 		var place = new Transform( at, Rotation.LookAt( way ) );
-		if ( data.Values.Text( "visuals/muzzle_flash" ) is { Length: > 0 } flash ) effects?.Run( flash, place );
+		if ( data.Values.Text( "visuals/muzzle_flash" ) is { Length: > 0 } flash )
+		{
+			if ( !Loops( data ) ) effects?.Run( flash, place );
+			else if ( _flash is { Over: false } ) _flash.Place = place;
+			else _flash = effects?.Run( flash, place, goes: true, lasts: float.MaxValue );
+		}
 		if ( data.Values.Text( "visuals/muzzle_smoke" ) is { Length: > 0 } smoke && _smoke is null or { Over: true } or { Visual.Simulation.Emitting: false } )
 			_smoke = effects?.Run( smoke, place );
 	}

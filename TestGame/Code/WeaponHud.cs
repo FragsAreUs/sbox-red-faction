@@ -177,7 +177,12 @@ public sealed class WeaponHud : Component
 		// weapons_read_table leaves it null, RM 0xBDDF50), so it shows no reticle and no ammunition. Of the player's only the propane tank.
 		if ( string.IsNullOrEmpty( data.Reticle ) ) return;
 
-		if ( !Weapons.Equipping ) DrawReticle( ref painter, Weapons.Stance.Fine ? data.FineReticle : data.Reticle, !empty );
+		// The heat is the player's, not each weapon's: only one that heats shows it
+		var (heat, overheated) = data.Values.Number( "overheat_percent_per_shot" ) > 0 ? Weapons.Hot : (0, false);
+		// can_fire: not while it is overheated (weapon::can_fire RM 0xBE26D0)
+		if ( !Weapons.Equipping ) DrawReticle( ref painter, Weapons.Stance.Fine ? data.FineReticle : data.Reticle, !empty && !overheated );
+		// fire_change's overheat meter, the repair tool's 14 right and 5 up (rfg_ui_hud_reticles.lua)
+		VehicleHud.DrawOverheat( ref painter, heat, overheated, data.Reticle, data.Name == "repair_tool" ? new Vector2( 14, -5 ) : Vector2.Zero );
 		if ( ShowSpread && data.IsFirearm )
 		{
 			float focal = Screen.Height / 2 / MathF.Tan( Scene.Camera.FieldOfView.DegreeToRadian() / 2 );

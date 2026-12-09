@@ -76,6 +76,12 @@ public static class VehicleHud
 	{
 		if ( VehicleGuns.Data( turret.Weapon ) is not { } data ) return;
 		var (heat, overheated) = Hot( turret, data );
+		DrawOverheat( ref painter, heat, overheated, reticle, Vector2.Zero );
+	}
+
+	/// <summary>The overheat meter of how hot a gun is; <paramref name="nudge"/> moves it from its place (fire_change's 14 right, 5 up for the repair tool).</summary>
+	public static void DrawOverheat( ref Painter painter, float heat, bool overheated, string reticle, Vector2 nudge )
+	{
 		int percent = (int)(heat * 100);
 		if ( percent <= 0 ) return;
 		var tint = overheated ? new Color( 0.92f, 0, 0 ) : percent < 50 ? Yellow : new Color( 0.92f, 0.8f * (1 - (percent - 50) / 50f), 0 );
@@ -84,7 +90,7 @@ public static class VehicleHud
 		float x = 702.18f;
 		if ( GuerrillaHud.Picture( reticle ) is { } picture ) x = 640 + picture.Size.x / (Edition.Ident == "rfgr" ? 4 : 1) / 2;
 		float unit = GuerrillaHud.Unit;
-		var meter = GuerrillaHud.AtMiddle( new Vector2( x, 350.51f ) ) + new Vector2( 8.05f, 5.67f ) * unit;
+		var meter = GuerrillaHud.AtMiddle( new Vector2( x, 350.51f ) ) + (new Vector2( 8.05f, 5.67f ) + nudge) * unit;
 		var fill = new Vector2( percent * 0.7f, 5 ) * unit;
 		GuerrillaHud.Fill( ref painter, new Rect( meter + new Vector2( 0.667f, 1 ) * unit, fill ), Color.Black.WithAlpha( alpha ) );
 		GuerrillaHud.Fill( ref painter, new Rect( meter, fill ), tint.WithAlpha( alpha ) );

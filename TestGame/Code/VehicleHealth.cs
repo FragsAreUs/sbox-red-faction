@@ -150,6 +150,23 @@ public sealed class VehicleHealth : Component, Component.ICollisionListener
 	}
 
 	/// <summary>
+	/// Ours, by the repair tool with rfg_repair_vehicles (<see cref="PlayerWeapons.RepairsVehicles"/>); Guerrilla's repairs only buildings: it gets so
+	/// many hit points back, up to all it has. Once over what it smokes at, its smoke stops and a fire goes out. A wreck isn't mended, nor parts that came off.
+	/// </summary>
+	public void Mend( float amount )
+	{
+		if ( _vehicle?.Data is null || Most <= 0 || Wrecked || _dissolvedAt is not null ) return;
+		Health = Math.Min( Most, Health + Math.Max( 1, (int)amount ) );
+		if ( Health <= Math.Max( (int)(SmokeShare * Most), SmokeLeast ) ) return;
+		Burns = _onlyFire = _nano = false;
+		_burnt = 0;
+		_fire?.Stop();
+		_fire = null;
+		_smoke?.Stop();
+		_smoke = null;
+	}
+
+	/// <summary>
 	/// It burns (vehicle_catch_fire RM 0xB8D340): set to 750, it loses its fire rate a second until it blows up. Ours: the smoke's amount (expression
 	/// variable 8, vehicle_update_smoke_value 0xB8B540) isn't handed to the effect.
 	/// </summary>
