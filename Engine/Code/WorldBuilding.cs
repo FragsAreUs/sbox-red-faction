@@ -71,13 +71,13 @@ public sealed partial class WorldBuilding
 		internal Dictionary<(int, int, int), List<int>> Cells;
 		internal int CellsOf;
 		/// <summary>
-		/// Whether it is held still and was looked at since, not leaning nor heavy: it is out of what its building updates (<see cref="Active"/>)
+		/// Whether it is held still and was looked at since, not leaning nor heavy: it is out of what its building updates (<see cref="WorldBuilding.Updated"/>)
 		/// until it is let go, touched, turned or goes. And at which look over its building's heaps (_heapTurn) it began to lie.
 		/// </summary>
 		public bool Lies { get; private set; }
 		internal int LiesFrom;
-		/// <summary>What its building updates, and whether it is in that.</summary>
-		internal List<Chunk> Active;
+		/// <summary>Its building, and whether it is in what that updates.</summary>
+		internal WorldBuilding Of;
 		internal bool Listed;
 
 		internal void Lie( int turn ) => (Lies, LiesFrom) = (true, turn);
@@ -86,9 +86,7 @@ public sealed partial class WorldBuilding
 		internal void Wake()
 		{
 			Lies = false;
-			if ( Listed || Active is null ) return;
-			Active.Add( this );
-			Listed = true;
+			if ( !Listed ) Of?.Relist( this );
 		}
 
 		/// <summary>Holds it still or lets it go again.</summary>
@@ -127,17 +125,60 @@ public sealed partial class WorldBuilding
 	/// were held still far away, and only going through them each frame, asking nothing of them, cost over a millisecond.
 	/// </summary>
 	List<Chunk> _active;
+	bool _activeMade;
 
-	/// <summary>Made as it is first wanted, of all its chunks: an object hotloaded with old code has none.</summary>
+	/// <summary>Made as it is first wanted, of all its chunks: an object hotloaded with old code has none, or chunks that don't know it.</summary>
 	List<Chunk> ActiveChunks
 	{
 		get
 		{
-			if ( _active is not null ) return _active;
+			if ( _active is not null && _activeMade ) return _active;
+			_activeMade = true;
 			_active = new( Chunks );
-			foreach ( var chunk in _active ) (chunk.Active, chunk.Listed) = (_active, true);
+			foreach ( var chunk in _active ) (chunk.Of, chunk.Listed) = (this, true);
+			(LyingCount, LyingSmall) = (0, 0);
 			return _active;
 		}
+	}
+
+	/// <summary>The chunks Update goes through, for the streamer to hold still or let go of (<see cref="WorldStreamer"/>.UpdateBuildings).</summary>
+	internal List<Chunk> Updated => ActiveChunks;
+
+	/// <summary>
+	/// How many of its chunks lie (out of <see cref="Updated"/>), how many of those aren't large, and a box round their middles, never smaller than
+	/// it: what lies is held still, and is looked at only once the viewer or a shot comes that near (ours: going through 16,000 of them each frame
+	/// to see whether to let go of them cost 0.7 ms).
+	/// </summary>
+	public int LyingCount { get; private set; }
+	public int LyingSmall { get; private set; }
+	public BBox LyingAround { get; private set; }
+
+	/// <summary>One that lay is updated again.</summary>
+	void Relist( Chunk chunk )
+	{
+		ActiveChunks.Add( chunk );
+		chunk.Listed = true;
+		LyingCount--;
+		if ( !chunk.Large ) LyingSmall--;
+	}
+
+	/// <summary>Its chunks that lie, into a list; the box round them made anew.</summary>
+	internal void TakeLying( List<Chunk> into )
+	{
+		BBox around = default;
+		foreach ( var chunk in Chunks )
+		{
+			if ( chunk.Listed ) continue;
+			around = into.Count == 0 ? new BBox( chunk.Middle, chunk.Middle ) : new BBox( Vector3.Min( around.Mins, chunk.Middle ), Vector3.Max( around.Maxs, chunk.Middle ) );
+			into.Add( chunk );
+		}
+		if ( into.Count > 0 ) LyingAround = around;
+	}
+
+	/// <summary>The chunk a piece is in, if any, is updated again: what a joint holds (<see cref="WorldStreamer"/>.UpdateJoint).</summary>
+	internal void Wake( int piece )
+	{
+		if ( piece >= 0 && piece < File.Pieces.Count && ChunkOf( Structure.PartOf( piece ) ) is { } chunk ) chunk.Wake();
 	}
 	readonly Dictionary<int, Chunk> _byPart = new();
 	/// <summary>Whether it is drawn in its parts.</summary>
@@ -296,7 +337,7 @@ public sealed partial class WorldBuilding
 			foreach ( var shape in body.Shapes ) shape.Tags.Add( SmallDebrisTag );
 		var active = ActiveChunks;
 		Chunks.Add( chunk );
-		(chunk.Active, chunk.Listed) = (active, true);
+		(chunk.Of, chunk.Listed) = (this, true);
 		active.Add( chunk );
 		_byPart[part] = chunk;
 		return chunk;
@@ -849,8 +890,15 @@ public sealed partial class WorldBuilding
 		for ( int k = 0; k < active.Count; k++ )
 		{
 			var chunk = active[k];
-			if ( chunk.Lies ) chunk.Listed = false;
-			else active[kept++] = chunk;
+			if ( !chunk.Lies )
+			{
+				active[kept++] = chunk;
+				continue;
+			}
+			chunk.Listed = false;
+			LyingAround = LyingCount == 0 ? new BBox( chunk.Middle, chunk.Middle ) : new BBox( Vector3.Min( LyingAround.Mins, chunk.Middle ), Vector3.Max( LyingAround.Maxs, chunk.Middle ) );
+			LyingCount++;
+			if ( !chunk.Large ) LyingSmall++;
 		}
 		active.RemoveRange( kept, active.Count - kept );
 		Slow.Add( "removing", removing, removed );
@@ -974,7 +1022,12 @@ public sealed partial class WorldBuilding
 	{
 		Chunks.Remove( chunk );
 		if ( chunk.Listed ) ActiveChunks.Remove( chunk );
-		(chunk.Active, chunk.Listed) = (null, false);
+		else if ( chunk.Of == this )
+		{
+			LyingCount--;
+			if ( !chunk.Large ) LyingSmall--;
+		}
+		(chunk.Of, chunk.Listed) = (null, false);
 		_byPart.Remove( chunk.Part );
 		foreach ( int n in chunk.Pieces )
 		{
@@ -999,6 +1052,7 @@ public sealed partial class WorldBuilding
 		}
 		Chunks.Clear();
 		_active?.Clear();
+		(LyingCount, LyingSmall) = (0, 0);
 		foreach ( var shapes in _shapes.Values )
 			foreach ( var shape in shapes ) _held.Remove( shape );
 		foreach ( var ahead in _ahead.Values ) ahead.Delete();

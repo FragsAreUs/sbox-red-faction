@@ -181,6 +181,9 @@ public sealed partial class WorldStreamer
 		}
 		_joinedBodies.Add( childBody );
 		_joinedBodies.Add( hostBody );
+		// What lies isn't looked at by UpdateBuildings till it is woken
+		child.Wake( joined.ChildPiece );
+		host.Wake( joined.HostPiece );
 		if ( joined.Joint.IsValid() && joined.Child == childBody && joined.Host == hostBody )
 		{
 			joined.Angle = joined.Joint.Angle;

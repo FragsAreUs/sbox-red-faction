@@ -1047,7 +1047,7 @@ public sealed partial class WorldStreamer : Component
 			using ( Slow.Time( "updating" ) ) building.Update( this, Time.Delta );
 			using var holding = Slow.Time( "holding" );
 			bool waits = Waits( building );
-			foreach ( var chunk in building.Chunks )
+			foreach ( var chunk in building.Updated )
 			{
 				// Further away there is no ground it could lie on, but round where a shot went off (Around); what flies goes on till it lands (Flies);
 				// what hangs on a joint needs none, and waits for what it hangs on (WorldStreamer.Joints)
@@ -1058,6 +1058,21 @@ public sealed partial class WorldStreamer : Component
 				if ( off > hold && !shot && !flies || waits ) chunk.Hold( true );
 				else if ( off < free || Joined( chunk ) || shot ) chunk.Hold( false );
 				if ( !chunk.Large ) loose++;
+			}
+			// What lies is held still, and stays so till the viewer or a shot comes near it (WorldBuilding.LyingCount); what a joint holds is woken
+			// by it (WorldStreamer.Joints), what waits is held anyway
+			loose += building.LyingSmall;
+			if ( building.LyingCount > 0 && !waits && (building.LyingAround.ClosestPoint( at ).Distance( at ) < free || Wanted( building.LyingAround )) )
+			{
+				_lying.Clear();
+				building.TakeLying( _lying );
+				foreach ( var chunk in _lying )
+				{
+					float off = chunk.Middle.Distance( at );
+					bool shot = off > hold && Wanted( chunk.Middle );
+					if ( off > hold && !shot ) continue;
+					if ( off < free || Joined( chunk ) || shot ) chunk.Hold( false );
+				}
 			}
 			float away = building.Box.ClosestPoint( at ).Distance( at );
 			// Ours: what was made ready for one is let go of once the viewer is far again (WorldBuilding.Release)
@@ -1079,6 +1094,7 @@ public sealed partial class WorldStreamer : Component
 	}
 
 	readonly List<WorldBuilding> _updating = new();
+	readonly List<WorldBuilding.Chunk> _lying = new();
 
 	/// <summary>
 	/// Ours. Whether a part farther than loose parts move still flies: one that was moving as it went there goes on, as in Guerrilla, whose world
