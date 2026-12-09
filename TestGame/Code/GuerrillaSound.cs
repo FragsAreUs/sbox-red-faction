@@ -42,6 +42,12 @@ public sealed class GuerrillaSound
 
 	public void Update( float delta )
 	{
+		// Ours: one that goes on stops with what it followed, which may have been taken away without stopping it
+		if ( Cue.Loops && Follow is not null && !Follow.IsValid() )
+		{
+			Stop( 0.2f );
+			return;
+		}
 		if ( Place is not null && Follow.IsValid() ) Place = Follow.WorldPosition;
 		float level = Cue.Gain * Volume * GuerrillaSounds.Volumes[Group.Volume.Clamp( 0, 5 )];
 		if ( Place is { } at )

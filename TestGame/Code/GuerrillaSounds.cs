@@ -169,6 +169,8 @@ public static class GuerrillaSounds
 		float late = away / Setting( "speed_of_sound", 343.5f ) + after;
 		if ( late > 0.02f ) await GameTask.DelaySeconds( late );
 		if ( !Game.IsPlaying ) return null;
+		// What it would follow went while it was loaded or on its way
+		if ( cue.Loops && follow is not null && !follow.IsValid() ) return null;
 
 		var sound = new GuerrillaSound { Cue = cue, Group = group, Follow = follow, Place = follow.IsValid() && place is not null ? follow.WorldPosition : place, Volume = volume, Rises = rises };
 		sound.Update( 0 );
