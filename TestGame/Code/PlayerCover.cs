@@ -21,13 +21,14 @@ public sealed class PlayerCover : Component
 	public static bool Allowed { get; set; } = true;
 
 	/// <summary>
-	/// Ours, the user's choice (on): firing in cover without leaning, popping up or firing along the wall fires blind, round the edge or over low
-	/// cover, by Guerrilla's own blind-fire code (player_process_cover_blindfire RM 0xA880D0) and its spread (the weapon's normal one,
-	/// human_weapons_get_spread RM 0xA83670). Guerrilla has it all but never starts it: combat_blindfire_timestamp is only ever set to 0, on entering.
-	/// Off, the shot is held as in Guerrilla. Its clips are there only for the remote charge; with a gun he fires from the pose he is in.
+	/// Ours, off (the user's choice: in cover he fires only peeking out, as in Guerrilla): on, firing in cover without leaning, popping up or firing
+	/// along the wall fires blind, round the edge or over low cover, by Guerrilla's own blind-fire code (player_process_cover_blindfire RM 0xA880D0)
+	/// and its spread (the weapon's normal one, human_weapons_get_spread RM 0xA83670). Guerrilla has it all but never starts it:
+	/// combat_blindfire_timestamp is only ever set to 0, on entering. Off, the shot is held as in Guerrilla. Its clips are there only for the remote
+	/// charge; with a gun he fires from the pose he is in.
 	/// </summary>
 	[ConVar( "rfg_cover_blindfire", ConVarFlags.Saved )]
-	public static bool BlindFire { get; set; } = true;
+	public static bool BlindFire { get; set; }
 
 	/// <summary>Ours: how long blind fire goes on after the trigger was last pulled, in seconds.</summary>
 	const float BlindFor = 1;
