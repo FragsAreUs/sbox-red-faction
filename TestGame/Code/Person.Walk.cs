@@ -250,12 +250,33 @@ public sealed partial class Person
 			from += free - move.Normal * 0.01f * M * (hit.Fraction > 0 ? 1 : 0);
 			move = rest - normal * rest.Dot( normal );
 		}
-		var next = from + move;
+		var next = OffPlayer( from, from + move );
 		var ground = Scene.Trace.Ray( next + Vector3.Up * StepUp * M, next + Vector3.Down * Down * M ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( BodyRagdoll.Tag ).WithoutTags( "person" ).Run();
 		if ( ground.Hit && ground.Normal.z >= Steep ) next = ground.EndPosition;
 		else if ( ground.Hit && ground.EndPosition.z < from.z ) next = ground.EndPosition;
 		else next.z = from.z;
 		return next;
+	}
+
+	/// <summary>
+	/// Ours, as Guerrilla's character proxies keep a human and the player apart (the player's controller here has no collider for its sweep to meet):
+	/// a step that would take it within his width and its own of the player, standing among the same heights, ends on that circle instead, so it slides
+	/// round him. One already nearer may only move away.
+	/// </summary>
+	Vector3 OffPlayer( Vector3 from, Vector3 next )
+	{
+		if ( Scene.GetAllComponents<GuerrillaPlayer>().FirstOrDefault() is not { } player || player.Thing is not { Dead: false } || player.Down ) return next;
+		var him = player.WorldPosition;
+		if ( MathF.Abs( next.z - him.z ) > 1.8f * M ) return next;
+		// His controller's capsule is 0.4 m across (GuerrillaPlayer.Radius)
+		float apart = (Width + 0.4f) * M;
+		var off = (next - him).WithZ( 0 );
+		if ( off.Length >= apart ) return next;
+		var was = (from - him).WithZ( 0 );
+		if ( off.Length > was.Length ) return next;
+		var way = off.Length > 0.01f ? off.Normal : was.Length > 0.01f ? was.Normal : WorldRotation.Backward;
+		var on = him + way * apart;
+		return was.Length < apart ? from : new Vector3( on.x, on.y, next.z );
 	}
 
 	static float Towards( float from, float to, float by ) => from < to ? MathF.Min( to, from + by ) : MathF.Max( to, from - by );
