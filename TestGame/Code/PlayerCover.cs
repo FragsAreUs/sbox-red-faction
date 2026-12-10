@@ -52,7 +52,7 @@ public sealed class PlayerCover : Component
 	/// <summary>Whether he dives out of cover: a vault or a roll, moved by its clip.</summary>
 	public bool Diving => _dive is not null;
 	/// <summary>How he moves in cover, in metres a second.</summary>
-	public Vector3 Wanted => InCover ? _steering * _speed : Vector3.Zero;
+	public Vector3 Wanted => InCover ? _steering * _speed + _toWall : Vector3.Zero;
 	/// <summary>What the cover state's blend goes by (blend tree input 0x409): the walk's speed, how far he leans, how high he pops up.</summary>
 	public float Blend { get; private set; }
 	/// <summary>What he does for a shot in cover (custom_fire_animation), or null.</summary>
@@ -356,6 +356,7 @@ public sealed class PlayerCover : Component
 	public void Movement( Vector2 stick )
 	{
 		if ( !InCover ) return;
+		_toWall = ToWall();
 		var look = Look;
 		// The stick in the wall's axes: along it to the right, and at it
 		var world = Rotation.FromYaw( _camera.Heading ) * new Vector3( stick.x, stick.y, 0 );
@@ -486,6 +487,24 @@ public sealed class PlayerCover : Component
 			_speed = 0;
 			_walking = false;
 		}
+	}
+
+	/// <summary>How he is moved to the wall, in metres a second (added to <see cref="Wanted"/>).</summary>
+	Vector3 _toWall;
+
+	/// <summary>
+	/// Ours: he goes up against the wall, as he is seen to in Re-Mars-tered; Guerrilla's code has no step for it that was found (cover_try_enter only turns
+	/// him, and his steering leans 0.25 into the wall only while he slides). Taken from as far as its rays allow (1.05 m from his middle), its slide and
+	/// wall-still-there rays (1.15 m and 0.95 m) would find no wall: he couldn't slide and would fall out of cover. Up to 2 m/s, slowing as he nears it.
+	/// </summary>
+	Vector3 ToWall()
+	{
+		var from = Feet + Vector3.Up * 0.5f * M;
+		var hit = Cast( from, from - Normal * 1.3f * M, 0 );
+		if ( !hit.Hit ) return Vector3.Zero;
+		// His capsule's radius is 0.4 m
+		float gap = hit.Distance / M - 0.4f;
+		return gap > 0.05f ? -Normal * MathF.Min( 2, gap * 8 ) : Vector3.Zero;
 	}
 
 	/// <summary>The stick pushes along the wall, toward side (1 right, -1 left): turning round, leaning out at the edge, or sliding (RM 0xA89124).</summary>
@@ -777,11 +796,13 @@ public sealed class PlayerCover : Component
 		bool aiming = _aim > 0;
 		InCover = false;
 		Mode = Modes.None;
-		SideFiring = _noReticle = _search = _use = false;
+		// The key held on from taking cover no longer stops a sprint once he is out of it
+		SideFiring = _noReticle = _search = _use = _keyHeld = false;
 		_speed = 0;
 		_walking = false;
 		Fire = null;
 		Blend = 0;
+		_toWall = Vector3.Zero;
 		_exiting = 0.3f;
 		if ( _player.Aiming ) _player.StopAiming();
 		if ( aiming ) Weapons?.ReadyFor( 3 );
@@ -1103,7 +1124,11 @@ public sealed class PlayerCover : Component
 		return true;
 	}
 
-	/// <summary>What cover's rays hit (COLLIDE_RAY_PLAYER_COVER): not him, people or what is limp. One that starts inside something misses it, as Havok's.</summary>
+	/// <summary>
+	/// What cover's rays hit (COLLIDE_RAY_PLAYER_COVER, layer 0x21): not him, people or what is limp, and not the world's ground, whose layer it doesn't
+	/// collide with (havok_system_init RM 0x83AB79), so a rise in the ground isn't cover; buildings, props and vehicles are. Here the ground (and the rocks
+	/// solid whole with it) is what is neither a building's piece nor an object of its own. One that starts inside something misses it, as Havok's.
+	/// </summary>
 	SceneTraceResult Cast( Vector3 from, Vector3 to, float sphere )
 	{
 		var trace = (sphere > 0 ? Scene.Trace.Sphere( sphere * M, from, to ) : Scene.Trace.Ray( from, to ))
@@ -1112,6 +1137,7 @@ public sealed class PlayerCover : Component
 		{
 			if ( hit.StartedSolid || !hit.Hit ) continue;
 			if ( WorldThing.Of( hit.GameObject ) is { Kind: ThingKind.Person or ThingKind.Player } ) continue;
+			if ( !hit.GameObject.IsValid() && World is { } world && world.PieceOf( hit.Shape ) is null ) continue;
 			return hit;
 		}
 		return default;
