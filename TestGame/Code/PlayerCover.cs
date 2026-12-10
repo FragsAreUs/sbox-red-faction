@@ -25,7 +25,7 @@ public sealed class PlayerCover : Component
 	/// along the wall fires blind, round the edge or over low cover, by Guerrilla's own blind-fire code (player_process_cover_blindfire RM 0xA880D0)
 	/// and its spread (the weapon's normal one, human_weapons_get_spread RM 0xA83670). Guerrilla has it all but never starts it:
 	/// combat_blindfire_timestamp is only ever set to 0, on entering. Off, the shot is held as in Guerrilla. Its clips are there only for the remote
-	/// charge; with a gun he fires from the pose he is in.
+	/// charge; with a gun the pose is made from the peeking clips (<see cref="Made"/>), and the shot leaves the gun's muzzle.
 	/// </summary>
 	[ConVar( "rfg_cover_blindfire", ConVarFlags.Saved )]
 	public static bool BlindFire { get; set; }
@@ -58,6 +58,10 @@ public sealed class PlayerCover : Component
 	public float Blend { get; private set; }
 	/// <summary>What he does for a shot in cover (custom_fire_animation), or null.</summary>
 	public string Fire { get; private set; }
+	/// <summary>Ours: firing a gun blind, which has no clips for it, what its made pose reaches to (<see cref="CoverBlindPose"/>), or null.</summary>
+	public CoverBlindPose.Peek? MadeBlind { get; private set; }
+	/// <summary>Ours: the made pose of firing a gun blind.</summary>
+	public CoverBlindPose Made { get; } = new();
 
 	GuerrillaPlayer _player;
 	GuerrillaCamera _camera;
@@ -144,6 +148,12 @@ public sealed class PlayerCover : Component
 				wait = true;
 				return false;
 			}
+		}
+		// Ours: a gun with no blind-fire clips waits until its made pose has it up over the wall or out round the edge
+		if ( _blind > 0 && MadeBlind is not null && !Made.Raised )
+		{
+			wait = true;
+			return false;
 		}
 		// Facing the wall he doesn't fire
 		if ( _noReticle && _blind <= 0 ) return false;
@@ -802,6 +812,7 @@ public sealed class PlayerCover : Component
 		_speed = 0;
 		_walking = false;
 		Fire = null;
+		MadeBlind = null;
 		Blend = 0;
 		_toWall = Vector3.Zero;
 		_exiting = 0.3f;
@@ -884,10 +895,29 @@ public sealed class PlayerCover : Component
 	{
 		fade = 0.3f;
 		state = Lookup( ref fade );
+		MadeBlind = null;
 		if ( Has( mixer, state ) ) return true;
+		if ( BlindFire && Mode is >= Modes.RightBlind && Weapons.Current?.Data is { IsFirearm: true } ) MadeBlind = Peek( mixer );
 		// Without the clip of the state Guerrilla chose, the plain one of the side
 		state = $"cover {(Crouched ? "crouch" : "stand")} {(IsLeft ? "left" : "right")}";
 		return Has( mixer, state );
+	}
+
+	/// <summary>
+	/// Ours: what the made blind-fire pose reaches to, the clip of peeking out that way: over low cover popped up, its blend as high as the camera has it
+	/// (<see cref="UpBlend"/>) and the gun's grip at least 0.25 m above the wall's top, 0.55 m in (a 0.05 m sphere down it), so the gun clears it; round
+	/// an edge leaning out as far as it goes, a quarter turn the other way on the left as <see cref="Facing"/> turns him for it, and the gun 0.15 m further
+	/// out that way, as his body stays behind. Null if he hasn't it.
+	/// </summary>
+	CoverBlindPose.Peek? Peek( AnimationMixer mixer )
+	{
+		string side = IsLeft ? "left" : "right";
+		var top = Feet - Normal * 0.55f * M + Vector3.Up * 2 * M;
+		var wall = Cast( top, top - Vector3.Up * 1.7f * M, 0.05f );
+		var peek = Mode is Modes.RightBlind2 or Modes.LeftBlind2
+			? new CoverBlindPose.Peek( $"cover crouch {side} leanup idle", Blend, 0, wall.Hit ? (wall.HitPosition.z - Feet.z) / M + 0.25f : 0, 0 )
+			: new CoverBlindPose.Peek( $"cover {(Crouched ? "crouch" : "stand")} {side} leaning idle", 0, IsLeft ? -90 : 0, 0, IsLeft ? -0.15f : 0.15f );
+		return Has( mixer, peek.State ) ? peek : null;
 	}
 
 	/// <summary>Asks for all it may play in cover, to have it loaded: an action not loaded when it is asked for isn't done.</summary>

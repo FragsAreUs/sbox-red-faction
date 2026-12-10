@@ -407,6 +407,7 @@ public sealed partial class PlayerWeapons
 		{
 			cover.Fired();
 			if ( cover.Fire is { } fire && _set?.Action( fire ) is not null ) _mixed.Mixer.Do( fire, 0, true );
+			if ( cover.Made.Weight > 0 ) cover.Made.Kick();
 		}
 		else _mixed.Mixer.Do( _set?.Action( Stance.Fire ) is not null ? Stance.Fire : "stand fire", 0, true );
 		Current.Model.Fire();
@@ -422,6 +423,13 @@ public sealed partial class PlayerWeapons
 		var from = ShotStart( ahead );
 		float reach = 250;
 		if ( !Current.Model.Tag( "muzzle_flash", out var muzzle ) ) muzzle = new Transform( from );
+		else if ( cover is { Made.Weight: > 0.5f } )
+		{
+			// Ours: fired blind with the made pose, the shot leaves the muzzle, over the wall or round its edge, for what he aims at
+			var aimed = Scene.Trace.Ray( from, from + ahead * reach * M ).IgnoreGameObjectHierarchy( GameObject ).Run().EndPosition;
+			from = muzzle.Position;
+			ahead = (aimed - from).Normal;
+		}
 		Flash( data, muzzle.Position, ahead );
 		if ( data.HasProjectile )
 		{

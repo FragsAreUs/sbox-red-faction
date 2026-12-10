@@ -493,6 +493,8 @@ public sealed partial class PlayerWeapons : Component
 			if ( from < 0 || _swing.Time < from ) return SpineBend.None;
 		}
 		if ( mixer.StateShare > 0.5f && mixer.StateNotes is { NoSpineBend: true } ) return SpineBend.None;
+		// Ours: firing blind the body stays hidden as the cover state has it
+		if ( _player.Cover?.Made.Weight > 0.5f ) return SpineBend.None;
 		foreach ( var action in mixer.Actions )
 			if ( action.Notes.NoSpineBend && !action.Fading ) return SpineBend.None;
 		if ( data is not { IsFirearm: true } || !ready ) return SpineBend.Head;
@@ -531,6 +533,7 @@ public sealed partial class PlayerWeapons : Component
 		var root = _player.WorldTransform;
 		string holds = data.InLeftHand ? "l-hand" : "r-hand", other = data.InLeftHand ? "r-hand" : "l-hand";
 		if ( !_tags.Find( holds, out int bone, out var place ) || !_tags.Find( other, out int otherBone, out var otherPlace ) ) return;
+		Blind( bones, parents, Arm( data.InLeftHand ? "l" : "r", bone ), place, Arm( data.InLeftHand ? "r" : "l", otherBone ), delta );
 		var hand = bones[bone].ToWorld( place );
 
 		_leftHand = HandIk.Strength( _leftHand, "left hand", _mixed.Mixer, delta );
@@ -539,7 +542,9 @@ public sealed partial class PlayerWeapons : Component
 		if ( Current.Model.Visible && (left || right) && Current.Model.TagIn( hand, "secondary_handle", out var grip ) )
 		{
 			string side = left ? "l" : "r";
-			HandIk.Reach( bones, parents, _bone( $"{side}-upperarmtwist1" ), _bone( $"{side}-foretwist" ), bones[otherBone].ToWorld( otherPlace ).Position, grip.Position, left ? _leftHand : _rightHand );
+			var end = bones[otherBone].ToWorld( otherPlace ).Position;
+			float strength = (left ? _leftHand : _rightHand) * (1 - (_player.Cover?.Made.LetsGo( bones, Arm( side, otherBone ), end, grip.Position ) ?? 0));
+			HandIk.Reach( bones, parents, _bone( $"{side}-upperarmtwist1" ), _bone( $"{side}-foretwist" ), end, grip.Position, strength );
 		}
 		var otherHand = root.ToWorld( bones[otherBone].ToWorld( otherPlace ) );
 		// Those that were put away are told once more, to be hidden
@@ -547,6 +552,18 @@ public sealed partial class PlayerWeapons : Component
 		// What he carries isn't among them
 		Carried?.Model.Place( root.ToWorld( hand ), otherHand, delta );
 	}
+
+	/// <summary>Ours: firing a gun blind from cover, with no clips for it, its arm takes it up over the wall or out round the edge (<see cref="CoverBlindPose"/>).</summary>
+	void Blind( Transform[] bones, int[] parents, CoverBlindPose.Arm holding, Transform place, CoverBlindPose.Arm other, float delta )
+	{
+		if ( _player.Cover is not { } cover ) return;
+		var peek = cover.InCover && Current.Model.Visible ? cover.MadeBlind : null;
+		var aim = _player.WorldRotation.Inverse * Ahead.Forward;
+		cover.Made.Apply( bones, parents, _mixed.Mixer, peek, holding, place, other, Current.Model, aim, delta );
+	}
+
+	/// <summary>An arm's bones by its side ("l" or "r"), with the bone its hand's place is on.</summary>
+	CoverBlindPose.Arm Arm( string side, int prop ) => new( prop, _bone( $"{side}-hand" ), _bone( $"{side}-upperarmtwist1" ), _bone( $"{side}-foretwist" ) );
 
 	/// <summary>Something he does passes one of its clip's marks.</summary>
 	void Mark( AnimationMixer.Acting action, ClipNotes.Mark mark )
