@@ -830,18 +830,35 @@ public sealed class GuerrillaPlayer : Component
 	bool _continued;
 	float _timeScaleWas = 1;
 
+	/// <summary>Real seconds since the death menu opened, and since Continue was chosen (null till then): its document's animations go by them (<see cref="IngameOptions"/>).</summary>
+	public float DeathMenuSince => RealTime.Now - _menuOpenedAt;
+	public float? DeathMenuChosen => _menuChosenAt < 0 ? null : RealTime.Now - _menuChosenAt;
+	float _menuOpenedAt, _menuChosenAt = -1;
+
 	void OpenDeathMenu()
 	{
 		Choosing = true;
 		_backAt = -1;
+		_menuOpenedAt = RealTime.Now;
+		_menuChosenAt = -1;
 		_timeScaleWas = Scene.TimeScale;
 		Scene.TimeScale = 1e-6f;
 	}
 
-	/// <summary>Continue: Enter, the use key, jump or a click.</summary>
+	/// <summary>
+	/// Continue: Enter, the use key, jump or a click, once the items have come in (the script's ig_io_fade_in_end); the menu acts on it when the items
+	/// have slid out (ig_io_tween_on_select_end).
+	/// </summary>
 	void Choose()
 	{
-		if ( !(Input.Keyboard.Pressed( "enter" ) || Input.Pressed( "use" ) || Input.Pressed( "jump" ) || Input.Pressed( "attack1" )) ) return;
+		if ( _menuChosenAt < 0 )
+		{
+			if ( DeathMenuSince < IngameOptions.FadedIn ) return;
+			if ( Input.Keyboard.Pressed( "enter" ) || Input.Pressed( "use" ) || Input.Pressed( "jump" ) || Input.Pressed( "attack1" ) ) _menuChosenAt = RealTime.Now;
+			return;
+		}
+		if ( DeathMenuChosen < IngameOptions.SlideOut ) return;
+		_menuChosenAt = -1;
 		Choosing = false;
 		Scene.TimeScale = _timeScaleWas;
 		_continued = true;

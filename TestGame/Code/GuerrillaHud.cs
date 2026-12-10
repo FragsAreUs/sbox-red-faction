@@ -75,7 +75,7 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 			}
 			if ( player.Choosing )
 			{
-				DrawDeathMenu( ref painter );
+				DrawDeathMenu( ref painter, player );
 				return;
 			}
 			// Guerrilla hides its HUD while the weapon cabinet is open (hud_ui_unload_items)
@@ -273,19 +273,29 @@ public sealed class GuerrillaHud : GameObjectSystem<GuerrillaHud>
 
 	/// <summary>A document's text at its anchor (<see cref="Fit"/>): its top left (auto_offset "nw"), or given an align, the middle of its height at its left, middle or right (-1, 0, 1).</summary>
 	/// <summary>
-	/// The death menu (player_death_options, in rfg_ui_ingame_options): MENU_YOU_DIED over its three items, Continue lit. Ours: a plain dark panel in the
-	/// middle with Guerrilla's words, not the options document's own pictures; Load Game and Quit Game greyed until saving and the menus are there.
+	/// The death menu: Guerrilla's in-game options screen (<see cref="IngameOptions"/>) as player_death_options_create_menu (RM 0x904370) makes it,
+	/// MENU_YOU_DIED in red over Continue (chosen), Load Game (disabled: there is no saving) and Quit Game, and the select hint. Its hint key is
+	/// CBA_MENU_SELECT's (0x49); ours shows Enter's picture (key_178 on ui_bms_pc_buttons, the "return" key's), as Enter continues. Its text,
+	/// MENU_SELECT_WITH_BUTTON, is only in Re-Mars-tered's texts ("[button:menu_accept]\sSELECT"): ours leaves out the button's mark, as hint_bmp shows
+	/// the key, and in the Steam Edition, which hasn't it, shows MENU_SELECT ("SELECT"). Ours: Quit Game is drawn disabled too, until quitting is there.
 	/// </summary>
-	void DrawDeathMenu( ref Painter painter )
+	static void DrawDeathMenu( ref Painter painter, GuerrillaPlayer player )
 	{
-		Fill( ref painter, new Rect( Vector2.Zero, Screen.Size ), Color.Black.WithAlpha( 0.55f ) );
-		var box = new Rect( Fit( new Vector2( 440, 250 ) ), new Vector2( 400, 220 ) * FitUnit );
-		Fill( ref painter, box, Color.Black.WithAlpha( 0.85f ) );
-		var orange = new Color( 0.89f, 0.55f, 0.13f );
-		Words( ref painter, "font_body", WeaponCabinet.GameWord( "MENU_YOU_DIED" ), new Vector2( 640, 268 ), new( 1.3f ), Color.White, 0.5f );
-		Words( ref painter, "font_body", WeaponCabinet.GameWord( "MENU_CONTINUE" ), new Vector2( 640, 330 ), new( 0.9f ), orange, 0.5f );
-		Words( ref painter, "font_body", WeaponCabinet.GameWord( "MENU_LOAD_GAME" ), new Vector2( 640, 370 ), new( 0.9f ), Color.Gray, 0.5f );
-		Words( ref painter, "font_body", WeaponCabinet.GameWord( "MENU_QUIT_GAME" ), new Vector2( 640, 410 ), new( 0.9f ), Color.Gray, 0.5f );
+		var items = new IngameOptions.Item[]
+		{
+			new( WeaponCabinet.GameWord( "MENU_CONTINUE" ), true ),
+			new( WeaponCabinet.GameWord( "MENU_LOAD_GAME" ), false ),
+			new( WeaponCabinet.GameWord( "MENU_QUIT_GAME" ), false ),
+		};
+		IngameOptions.Draw( ref painter, player.DeathMenuSince, player.DeathMenuChosen, WeaponCabinet.GameWord( "MENU_YOU_DIED" ), new Color( 1, 0, 0 ), new Color( 0.5f, 0, 0 ),
+			items, 0, "key_178", SelectHint() );
+	}
+
+	static string SelectHint()
+	{
+		string text = WeaponCabinet.GameWord( "MENU_SELECT_WITH_BUTTON" );
+		if ( text == "MENU_SELECT_WITH_BUTTON" ) return WeaponCabinet.GameWord( "MENU_SELECT" );
+		return System.Text.RegularExpressions.Regex.Replace( text, @"\[button:[^\]]*\]", "" ).Replace( "\\s", " " ).Trim();
 	}
 
 	public static void Words( ref Painter painter, string font, string text, Vector2 anchor, Vector2 scale, Color tint, float? align = null )
