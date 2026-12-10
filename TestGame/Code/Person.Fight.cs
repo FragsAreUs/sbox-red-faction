@@ -93,45 +93,81 @@ public sealed partial class Person
 				float reach = MagazineShare < 0.25f ? 5 : 3;
 				if ( dist <= reach && engage == Engage.Allowed ) Offer( Intent.Melee, dist <= 2.24f ? 3500 : 3200 );
 				int range = RangeOf( dist );
-				if ( engage == Engage.Allowed && (range == 3 || range == 2 && Time.Now >= _maneuverUntil) && Time.Now >= _noPathUntil ) Offer( Intent.Advance, 2600 );
+				// Advance: not within 3 s of leaving cover unless already advancing (advance_goal::get_fitness RM 0x6A10F1)
+				if ( engage == Engage.Allowed && (range == 3 || range == 2 && Time.Now >= _maneuverUntil) && Time.Now >= _noPathUntil
+					&& (Doing == Intent.Advance || Time.Now - _leftCoverAt >= 3) ) Offer( Intent.Advance, 2600 );
 				if ( engage == Engage.Allowed ) Offer( Intent.Kill, 2500 );
-				// Dodge (dodge_goal 3400: shot at in the last second; ours, struck by it): stepped in at a node that still shields
-				if ( Time.Now - belief.DamageAt < 1 && CoverNode is not null && InCover is CoverStep.In or CoverStep.Out ) Offer( Intent.Dodge, 3400 );
+				// Dodge (dodge_goal 3400: shot at in the last second; ours, struck by it): stepped in at a node that still shields; not while it covers
+				// someone (dodge_cover RM 0x6C26A3)
+				if ( Time.Now - belief.DamageAt < 1 && CoverNode is not null && InCover is CoverStep.In or CoverStep.Out && !Providing ) Offer( Intent.Dodge, 3400 );
 			}
-			else if ( belief.HasPosition && engage == Engage.Allowed ) Offer( Intent.Acquire, 1700 );
+			// Acquire: not while going to cover (acquire_target_goal::get_fitness RM 0x67C855); ours: unless going there for acquiring itself, which every
+			// replan would otherwise end
+			else if ( belief.HasPosition && engage == Engage.Allowed && (InCover != CoverStep.Going || Doing == Intent.Acquire) ) Offer( Intent.Acquire, 1700 );
 			if ( belief.HasPosition && engage == Engage.TooMany ) Offer( Intent.Support, 1300 );
 			if ( !belief.FirstContact && belief.Exists && !belief.InSight ) Offer( Intent.Search, 1100 );
 		}
 		if ( combatant && Target is null && _beliefs.Values.Any( x => x.Exists && x.Who.IsValid() && !x.Who.Dead && Regard( x.Who ) == Disposition.Hostile ) ) Offer( Intent.Search, 1100 );
 		if ( _homeSet && goal == Intent.None && WorldPosition.Distance( _home ) > 10 * M && Time.Now - _lastFought < 60 ) Offer( Intent.Return, 40 );
-		CoverPlan( goal );
-		return goal;
+		return CoverPlan( goal );
 	}
 
 	/// <summary>
-	/// Whether the goal is fought from cover, as the planner's cheapest plan is: killing the enemy from a node (go to 100 + slide in 20 + step out 20 +
-	/// attack 100) before standing to shoot (500); acquiring from a node against the believed place; reloading and dodging stepped in at the node it
-	/// holds (15 m defensive search for dodging); sides switched when the enemy crosses over (adjust_cover_stance_goal 2800). Any other goal leaves
-	/// the node.
+	/// Whether the goal is fought from cover, as the planner's cheapest plan is: killing the enemy beside a node that shields from another enemy, in the
+	/// open (attack /w def. cover 50), else from a node (go to 100 + slide in 20 + step out 20 + attack 100), before standing to shoot (500), asking
+	/// for covering fire on the way; advancing by cover (1000 + 120-140) before advancing in the open (2500), which in cover at long range it can't;
+	/// acquiring from a node against the believed place; reloading and dodging stepped in at the node it holds (15 m defensive search for dodging),
+	/// reloading at its node in the open; supporting stepped out at the node it is in; sides switched when the enemy crosses over
+	/// (adjust_cover_stance_goal 2800). Any other goal leaves the node. The goal, which may become killing.
 	/// </summary>
-	void CoverPlan( Intent goal )
+	Intent CoverPlan( Intent goal )
 	{
 		var target = Target;
 		Cover.Node node = null;
-		if ( target is { Dead: false } && goal is Intent.Kill ) node = CoverFor( target, false );
+		bool open = false;
+		if ( target is { Dead: false } && goal is Intent.Kill )
+		{
+			node = DefensiveNode( target );
+			open = node is not null;
+			node ??= CoverFor( target, false );
+		}
+		else if ( target is { Dead: false } && goal is Intent.Advance )
+		{
+			node = AdvanceCover( target );
+			// Plain advance can't be planned in cover at long range (advance RM 0x624250): it fights from where it is
+			if ( node is null && InCover is CoverStep.In or CoverStep.Out && RangeOf( WorldPosition.Distance( target.WorldPosition ) / M ) == 2 )
+			{
+				goal = Intent.Kill;
+				node = CoverFor( target, false );
+			}
+		}
 		// Acquire: from cover against where it was last believed (cover_last_location 500) before going there (go_to_believed_location 1600, RM 0x616CF5)
 		else if ( target is { Dead: false } && goal is Intent.Acquire && _beliefs.TryGetValue( target, out var belief ) && belief.HasPosition )
 			node = CoverFor( target, false, belief.Position );
 		else if ( target is { Dead: false } && goal is Intent.Dodge ) node = CoverFor( target, true );
-		else if ( goal is Intent.Reload or Intent.Support && CoverNode is not null && InCover is CoverStep.In or CoverStep.Out ) node = CoverNode;
+		else if ( goal is Intent.Reload && CoverNode is not null && InCover is CoverStep.In or CoverStep.Out or CoverStep.Open ) (node, open) = (CoverNode, _openNode);
+		else if ( target is { Dead: false } && goal is Intent.Support ) node = SupportNode( target );
 		if ( node is null )
 		{
 			if ( CoverNode is not null ) AbandonCover();
-			return;
+			return goal;
 		}
 		if ( node != CoverNode || goal != Doing ) _lastLocationUntil = -1;
-		if ( node != CoverNode ) Reserve( node );
-		else if ( target is not null ) SwitchSides( Navigation.FromWorld( Combat.HeadOf( target ) ) );
+		if ( node != CoverNode || goal != Doing ) _advanced = false;
+		if ( node != CoverNode )
+		{
+			Reserve( node );
+			_openNode = open;
+			if ( goal == Intent.Kill && !open && target is not null ) RequestCoveringFire( target );
+		}
+		else if ( open != _openNode )
+		{
+			// The same node used the other way: going there again (attack_defensive_cover's plan goes to it without the cover state; attack_cover's slides in)
+			_openNode = open;
+			InCover = CoverStep.Going;
+		}
+		else if ( target is not null && !open ) SwitchSides( Navigation.FromWorld( Combat.HeadOf( target ) ) );
+		return goal;
 	}
 
 	float _lastFought = -999;
@@ -161,7 +197,11 @@ public sealed partial class Person
 		{
 			case Intent.Kill when target is not null && CoverNode is not null:
 				_lastFought = Time.Now;
-				InCoverDo( target, true, false );
+				InCoverDo( target, _openNode ? CoverUse.Open : CoverUse.Attack );
+				break;
+			case Intent.Advance when target is not null && CoverNode is not null:
+				_lastFought = Time.Now;
+				InCoverDo( target, CoverUse.Advance );
 				break;
 			case Intent.Kill when target is not null:
 				_lastFought = Time.Now;
@@ -169,15 +209,17 @@ public sealed partial class Person
 				Attack( target );
 				break;
 			case Intent.Dodge when target is not null && CoverNode is not null:
-				InCoverDo( target, false, false );
+				InCoverDo( target, CoverUse.Dodge );
 				if ( Time.Now >= _dodgeUntil ) _replan = true;
 				break;
 			case Intent.Reload when CoverNode is not null:
-				InCoverDo( target ?? Thing, false, true );
+				InCoverDo( target ?? Thing, CoverUse.Reload );
 				break;
 			case Intent.Support when target is not null && CoverNode is not null:
+				// combat_support_cover (RM 0x679440): ready, never firing nor moving, until it may engage again
 				_lastFought = Time.Now;
-				InCoverDo( target, false, false );
+				InCoverDo( target, CoverUse.Support );
+				if ( MayEngage( target ) == Engage.Allowed ) _replan = true;
 				break;
 			case Intent.Advance when target is not null:
 				_lastFought = Time.Now;
@@ -187,7 +229,7 @@ public sealed partial class Person
 			case Intent.Acquire when target is not null && belief is { HasPosition: true } && CoverNode is { } node:
 				{
 					// cover_last_location (RM 0x6756E0, 0x675750): stepped out it aims at the place, combat ready; 3-5 s on, it leaves and the node is off 12 s
-					InCoverDo( target, true, false, belief.Position );
+					InCoverDo( target, CoverUse.Aim, belief.Position );
 					if ( InCover == CoverStep.Out && _lastLocationUntil < 0 ) _lastLocationUntil = Time.Now + Game.Random.Float( 3, 5 );
 					if ( _lastLocationUntil >= 0 && Time.Now >= _lastLocationUntil )
 					{
@@ -418,6 +460,8 @@ public sealed partial class Person
 		float dist = WorldPosition.Distance( target.WorldPosition ) / M;
 		float r = dist / MathF.Max( 1, data.Values.Number( "range_max", 35 ) );
 		var (mult, adj) = Combat.Alert <= 1 && pattern is not null ? pattern.Alert : (1f, 0f);
+		// Covering someone, its bursts and pauses go by Covering_Fire_Modifier as well (get_effective_range_percent RM 0x6576C8)
+		if ( Providing && pattern is not null ) (mult, adj) = (mult * pattern.Covering.Multiplier, adj + pattern.Covering.Adjustment);
 		r = r * mult + adj;
 		if ( pattern is not null ) r = MathF.Max( r, CombatTables.AmmoMinimum( pattern, MagazineShare ) );
 		var point = pattern is not null ? CombatTables.At( pattern, r ) : new CombatTables.Point( 0, 1, 1, 1, 1 );

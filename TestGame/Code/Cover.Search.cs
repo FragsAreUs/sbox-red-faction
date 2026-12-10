@@ -135,6 +135,48 @@ public sealed partial class Cover
 	}
 
 	/// <summary>
+	/// A node to advance to (get_cover_node_for_advance RM 0x6597A0): of at most 100 placed nodes in a box toward the target (10 m to each side and up
+	/// and down, from 5 m ahead out to the target's distance less the weapon's min_engagement_distance, at most 20 m; none if that is under 10 m),
+	/// on and not reached by a building's navpoints, looked at from one at random on: the first offensive against it (its line of fire and occupancy
+	/// looked at, not the range), else the last that is defensive only. With whether it is defensive only. Ours: a node with no cell can't be walked to.
+	/// </summary>
+	public (Node Node, bool DefensiveOnly) ForAdvance( Person asker, WorldThing target, Vec3 aim )
+	{
+		var data = asker.HeldData;
+		if ( data is null || data.IsThrown || data.IsMelee ) return (null, false);
+		var me = Navigation.FromWorld( asker.WorldPosition );
+		var t = Navigation.FromWorld( target.WorldPosition );
+		float d = Vec3.Distance( me, t );
+		if ( d < 1e-3f ) return (null, false);
+		var ahead = (t - me) / d;
+		var side = Vec3.Cross( Vec3.UnitY, ahead );
+		side = side.LengthSquared() > 1e-6f ? Vec3.Normalize( side ) : Vec3.UnitX;
+		var up = Vec3.Cross( ahead, side );
+		float half = MathF.Max( 10, MathF.Min( d, 20 ) ) / 2, depth = MathF.Min( d - data.Values.Number( "min_engagement_distance" ), 20 );
+		if ( depth < 10 ) return (null, false);
+		var found = new List<Node>();
+		foreach ( var node in Nodes )
+		{
+			if ( found.Count >= 100 ) break;
+			var off = node.Pos - me;
+			float z = Vec3.Dot( off, ahead );
+			if ( z < 5 || z > depth || MathF.Abs( Vec3.Dot( off, side ) ) > half || MathF.Abs( Vec3.Dot( off, up ) ) > half ) continue;
+			found.Add( node );
+		}
+		Node defensive = null;
+		int start = found.Count > 0 ? Game.Random.Int( 0, found.Count - 1 ) : 0;
+		for ( int k = 0; k < found.Count; k++ )
+		{
+			var node = found[(start + k) % found.Count];
+			if ( node.OnMover || node.Cell < 0 || !node.Enabled ) continue;
+			var gives = Check( node, aim, asker, true, true, false );
+			if ( gives == Gives.Offensive ) return (node, false);
+			if ( gives == Gives.DefensiveOnly ) defensive = node;
+		}
+		return (defensive, defensive is not null);
+	}
+
+	/// <summary>
 	/// do_secondary_cover_evaluation: occupied → no; something loose standing in it (a box 0.6 m across and 1.8 m high, 1.325 crouched without pop up:
 	/// cover_selection_node_is_obstructed_by_geometry RM 0x679390; ours: anything that moves, not the building it hangs on) → no; against the threat
 	/// none → no, defensive only → no unless allowed, then 5 m dearer for one armed. The extra cost, or null.

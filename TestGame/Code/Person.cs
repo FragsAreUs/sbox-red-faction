@@ -129,6 +129,7 @@ public sealed partial class Person : Component
 		"stand", "walk", "run", "stand ready", "walk ready", "run ready",
 		"cover stand left", "cover stand right", "cover crouch left", "cover crouch right", "cover stand left leaning idle", "cover stand right leaning idle",
 		"cover crouch left leaning idle", "cover crouch right leaning idle", "cover crouch left leanup idle", "cover crouch right leanup idle",
+		"crouch", "crouch ready",
 	};
 	static readonly string[] s_actions =
 	{

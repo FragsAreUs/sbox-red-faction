@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using Vec2 = System.Numerics.Vector2;
 using Vec3 = System.Numerics.Vector3;
 
@@ -7,12 +8,21 @@ namespace RfgMountTest;
 /// A person in cover, as Guerrilla's cover actions take one there and keep it (cover-research-npc.md §4-5): go to cover (cost 100, running and firing
 /// on the way: go_to_cover RM 0x694C50), slide in (20: transition_to_cover RM 0x657C50, its INTO action taking it onto the node, facing away from the
 /// threat side), step out (20, 300 ms: cover_step_out RM 0x658260) to lean or pop up and fire (attack from cover 100: attack_cover RM 0x6948A0), step
-/// back in (20, 300 ms: cover_step_in RM 0x6580B0) to reload or dodge, switch sides (cover_switch_stance RM 0x657F80) and leave (leave_cover RM
-/// 0x676E00). One person to a node (reserve RM 0xA9D190, abandon RM 0xA9D060).
+/// back in (20, 300 ms: cover_step_in RM 0x6580B0) to reload or dodge, and switch sides (cover_switch_stance RM 0x657F80). It leaves by abandoning
+/// the node: leave_cover's side step (RM 0x676E00) is in no plan, nothing wanting what it gives. One person to a node (reserve RM 0xA9D190, abandon
+/// RM 0xA9D060).
 /// </summary>
 public sealed partial class Person
 {
-	public enum CoverStep { None, Going, Into, In, Out }
+	/// <summary>Where it is with its node: going there, sliding in, stepped in, stepped out; or at it in the open (attack_defensive_cover).</summary>
+	public enum CoverStep { None, Going, Into, In, Out, Open }
+
+	/// <summary>
+	/// What it does at its node: attack from cover (attack_cover); aim at a place, not firing (cover_last_location); stay stepped in (dodge_cover);
+	/// reload stepped in (reload_cover); step out and look, not firing (combat_support_cover); go there and step out, then fight from it a while
+	/// (advance_using_cover); fight in the open beside it (attack_defensive_cover).
+	/// </summary>
+	enum CoverUse { Attack, Aim, Dodge, Reload, Support, Advance, Open }
 
 	public Cover.Node CoverNode { get; private set; }
 	public CoverStep InCover { get; private set; }
@@ -23,6 +33,10 @@ public sealed partial class Person
 	Vector3 _slideFrom;
 	Rotation _slideTurn;
 	float _slideFor;
+	/// <summary>When it last stopped using a node (not_using_cover_timer).</summary>
+	float _leftCoverAt = -999;
+	/// <summary>Whether its node is fought from in the open (attack_defensive_cover's), and whether advancing to it is done.</summary>
+	bool _openNode, _advanced;
 
 	/// <summary>Reserve a node (abandoning any other first).</summary>
 	void Reserve( Cover.Node node )
@@ -38,9 +52,12 @@ public sealed partial class Person
 	public void AbandonCover()
 	{
 		if ( CoverNode is { } node && node.Holder == this ) node.Holder = null;
+		if ( CoverNode is not null ) _leftCoverAt = Time.Now;
+		EndCoveringRequest();
 		CoverNode = null;
 		InCover = CoverStep.None;
 		_stance = Cover.Stance.None;
+		_openNode = _advanced = false;
 	}
 
 	bool Crouched => _stance is Cover.Stance.CrouchLeft or Cover.Stance.CrouchRight;
@@ -61,7 +78,69 @@ public sealed partial class Person
 			var gives = cover.Check( held, aim, this, false, InCover is CoverStep.None or CoverStep.Going, !defensive );
 			if ( gives == Cover.Gives.Offensive || gives == Cover.Gives.DefensiveOnly && defensive ) return held;
 		}
+		// Giving covering fire it may not go to cover (go_to_cover's -1, RM 0x657BF1)
+		if ( Providing ) return null;
 		return cover.Search( this, threat, defensive ? 15 : 20, false, CoverNode, place );
+	}
+
+	/// <summary>
+	/// A node to advance to (advance_using_cover's get_cost RM 0x677B90): not for Marauders; standing on the mesh, with a weapon, the target 20 to 75 m
+	/// off. In cover it looks for the next; going to one that is ahead and still offensive it keeps it; else a node in the box toward the target, an
+	/// offensive one before the one it holds if that is defensive only.
+	/// </summary>
+	Cover.Node AdvanceCover( WorldThing target )
+	{
+		if ( Team == "marauder" || _held is null || Scene.GetSystem<Cover>() is not { } cover || Scene.GetSystem<Navigation>() is not { } nav ) return null;
+		var me = Navigation.FromWorld( WorldPosition );
+		if ( nav.CellFrom( Asker.Hint, me, Navigation.Traversal.Enabled, false, out _ ) < 0 ) return null;
+		float d = WorldPosition.Distance( target.WorldPosition ) / M;
+		if ( d < 20 || d > 75 ) return null;
+		var aim = AimOf( target, null );
+		Cover.Node keep = null;
+		if ( CoverNode is { } held && InCover is CoverStep.None or CoverStep.Going or CoverStep.Open )
+		{
+			var ahead = Vec3.Dot( held.Pos - me, Navigation.FromWorld( target.WorldPosition ) - me ) > 0;
+			var gives = ahead ? cover.Check( held, aim, this, false, true, false ) : Cover.Gives.None;
+			if ( gives == Cover.Gives.Offensive ) return held;
+			if ( gives == Cover.Gives.DefensiveOnly ) keep = held;
+		}
+		var (node, defensiveOnly) = cover.ForAdvance( this, target, aim );
+		return defensiveOnly && keep is not null ? keep : node;
+	}
+
+	/// <summary>
+	/// A node to fight beside in the open (find_attack_defensive_cover_node RM 0x676800): one that doesn't shield from the target but from another enemy
+	/// it has met, been shot at or hurt by (at most the 3 nearest; none, no node): the one it holds, else the nearest free within 1.5 m that isn't more
+	/// than 0.7 m nearer the target than it is (evaluate_attack_defensive_cover_node RM 0x61FCF0). Ours: met is in sight now or hurt by in the last 1.5 s.
+	/// </summary>
+	Cover.Node DefensiveNode( WorldThing target )
+	{
+		if ( Scene.GetSystem<Cover>() is not { } cover ) return null;
+		var others = _beliefs.Values
+			.Where( x => x.Who != target && x.Who.IsValid() && !x.Who.Dead && x.Who.Kind is ThingKind.Player or ThingKind.Person && Regard( x.Who ) == Disposition.Hostile
+				&& (x.FirstContact || Time.Now - x.DamageAt < 1.5f) )
+			.OrderBy( x => x.Who.WorldPosition.DistanceSquared( WorldPosition ) ).Take( 3 ).Select( x => Navigation.FromWorld( x.Who.WorldPosition ) ).ToList();
+		if ( others.Count == 0 ) return null;
+		var t = Navigation.FromWorld( target.WorldPosition );
+		bool Fits( Cover.Node node ) => cover.Check( node, t, this, false, false, false ) == Cover.Gives.None && !cover.Occupied( node, this )
+			&& others.Any( o => cover.Check( node, o, this, false, false, false ) != Cover.Gives.None );
+		if ( CoverNode is { } held && Fits( held ) ) return held;
+		var me = Navigation.FromWorld( WorldPosition );
+		float d = Vec3.Distance( me, t );
+		return cover.Nodes.Where( n => Vec3.DistanceSquared( n.Pos, me ) <= 2.25f && Vec3.Distance( n.Pos, t ) >= d - 0.7f )
+			.OrderBy( n => Vec3.DistanceSquared( n.Pos, me ) ).Take( 10 ).FirstOrDefault( Fits );
+	}
+
+	/// <summary>
+	/// Support from cover (combat_support_cover RM 0x6BC990): only at the node it is in, while that still shields from the target (its search for another
+	/// could never be done, go_to_cover being barred from support).
+	/// </summary>
+	Cover.Node SupportNode( WorldThing target )
+	{
+		if ( CoverNode is not { } held || InCover is not (CoverStep.In or CoverStep.Out) || Scene.GetSystem<Cover>() is not { } cover ) return null;
+		_beliefs.TryGetValue( target, out var belief );
+		var aim = belief is { HasPosition: true } ? Navigation.FromWorld( belief.Position ) + new Vec3( 0, 1.6f, 0 ) : AimOf( target, null );
+		return cover.Check( held, aim, this, false, false, false ) != Cover.Gives.None ? held : null;
 	}
 
 	/// <summary>What it aims at in cover, in Guerrilla's axes: the threat's head, or 1.9 m over the place it is believed at.</summary>
@@ -70,9 +149,10 @@ public sealed partial class Person
 
 	/// <summary>
 	/// The cover chain, each frame, while its goal is fought from a node: there, in, and out to fire when it attacks; out and aiming, not firing, at a
-	/// place it believes the target at.
+	/// place it believes the target at; in to reload or dodge; out and looking in support; there and out, then a while fighting from it, advancing;
+	/// there and fighting in the open beside a node that shields from another enemy.
 	/// </summary>
-	void InCoverDo( WorldThing target, bool attack, bool reload, Vector3? place = null )
+	void InCoverDo( WorldThing target, CoverUse use, Vector3? place = null )
 	{
 		var node = CoverNode;
 		if ( node is null ) return;
@@ -82,11 +162,13 @@ public sealed partial class Person
 		{
 			case CoverStep.Going:
 				{
-					// Arrived within 0.8 m; on the way it runs, and fires at what it sees
+					// Arrived within 0.8 m; on the way it runs, and fires at what it sees unless advancing (go_to_cover.do_action RM 0x694DA0) or covered
 					if ( WorldPosition.WithZ( 0 ).Distance( at.WithZ( 0 ) ) <= 0.8f * M )
 					{
 						Stop();
-						StartInto( node, aim );
+						EndCoveringRequest();
+						if ( use == CoverUse.Open ) StartOpen( node );
+						else StartInto( node, aim );
 						break;
 					}
 					if ( !Going || Navigation.World( Goal ).Distance( at ) > 0.3f * M ) GoTo( at, true );
@@ -98,7 +180,8 @@ public sealed partial class Person
 						_replan = true;
 						break;
 					}
-					if ( _beliefs.TryGetValue( target, out var b ) && b.InSight ) FireAt( target, true );
+					KeepCoveringRequest();
+					if ( use != CoverUse.Advance && !Receiving && _beliefs.TryGetValue( target, out var b ) && b.InSight ) FireAt( target, true );
 					break;
 				}
 			case CoverStep.Into:
@@ -111,17 +194,22 @@ public sealed partial class Person
 				}
 			case CoverStep.In:
 				FaceAlong( -node.Forward );
-				if ( reload )
+				if ( use == CoverUse.Reload )
 				{
 					if ( !_reloading && _magazine < (_held?.Data.Magazine ?? 0) ) StartCoverReload();
 					break;
 				}
-				if ( attack && Time.Now >= _coverUntil ) StepOut( node, aim );
+				if ( Time.Now < _coverUntil || use == CoverUse.Dodge ) break;
+				// Advancing to a node it can't fire from is done once in (no step out in its plan)
+				if ( use == CoverUse.Advance && node.DefenseOnly ) { Advanced(); break; }
+				if ( use is CoverUse.Attack or CoverUse.Aim or CoverUse.Advance || use == CoverUse.Support && !node.DefenseOnly ) StepOut( node, aim );
 				break;
 			case CoverStep.Out:
 				FaceAlong( _popup ? node.Forward : RightSide ? node.Right : -node.Right );
 				if ( Time.Now < _coverUntil ) break;
-				if ( !attack || reload ) { StepIn(); break; }
+				if ( use is CoverUse.Dodge or CoverUse.Reload ) { StepIn(); break; }
+				if ( use == CoverUse.Advance ) { Advanced(); break; }
+				if ( use == CoverUse.Support ) break;
 				// attack_cover and cover_last_location: the node must stay offensive against it (the range looked at, not the line of fire), else replan
 				if ( Scene.GetSystem<Cover>()?.Check( node, aim, this, false, false, true ) != Cover.Gives.Offensive )
 				{
@@ -131,7 +219,100 @@ public sealed partial class Person
 				}
 				if ( place is null ) FireAt( target, false );
 				break;
+			case CoverStep.Open:
+				// attack_defensive_cover (RM 0x694AA0): aimed fire as in the open, the node not looked at again; reload_defensive_cover reloads there
+				Face( target.WorldPosition );
+				if ( use == CoverUse.Reload ) StartReload();
+				else FireAt( target, false );
+				break;
 		}
+	}
+
+	/// <summary>advance_using_cover.do_action (RM 0x5E6140): there, it fights from the node 3-5 s before advancing again (combat_maneuver_timestamp).</summary>
+	void Advanced()
+	{
+		if ( _advanced ) return;
+		_advanced = true;
+		_maneuverUntil = Time.Now + Game.Random.Float( 3, 5 );
+		_replan = true;
+	}
+
+	/// <summary>At a node to fight beside in the open (attack_defensive_cover.enter RM 0x694A10): stopped, out of the cover state, crouched by the node.</summary>
+	void StartOpen( Cover.Node node )
+	{
+		_stance = node.Crouch ? Cover.Stance.CrouchRight : Cover.Stance.StandRight;
+		InCover = CoverStep.Open;
+	}
+
+	// Covering fire (cover-research-npc-3.md §2): the one going to cover and the one covering it, linked 3 s at a time
+	Person _coveredBy, _covering;
+	float _coveredUntil, _coveringUntil;
+
+	/// <summary>Whether it gives someone covering fire, and whether someone gives it covering fire.</summary>
+	bool Providing => _covering.IsValid() && _covering.Thing is { Dead: false } && Time.Now < _coveringUntil;
+	bool Receiving => _coveredBy.IsValid() && _coveredBy.Thing is { Dead: false } && Time.Now < _coveredUntil;
+
+	/// <summary>
+	/// Going to cover to fight, it asks for covering fire (go_to_cover.enter RM 0x676B80, ai_combat_should_request_covering_fire RM 0x61E0E0): the node at
+	/// least 5 m off, the threat facing it, it or the node within the threat's max_engagement_distance; of the people within 15 m who may give it, the
+	/// nearest (ai_combat_find_someone_to_cover_me RM 0x657770). Its request is heard ("cover me"), and answered.
+	/// </summary>
+	void RequestCoveringFire( WorldThing threat )
+	{
+		if ( CoverNode is not { } node || Receiving || Providing ) return;
+		var at = Navigation.World( node.Pos );
+		if ( WorldPosition.Distance( at ) < 5 * M ) return;
+		if ( Vector3.Dot( threat.WorldRotation.Forward, WorldPosition - threat.WorldPosition ) < 0 ) return;
+		var theirs = threat.GetComponent<Person>()?.HeldData ?? threat.GetComponent<PlayerWeapons>()?.Current?.Data;
+		float reach = (theirs?.Values.Number( "max_engagement_distance", 20 ) ?? 20) * M;
+		if ( WorldPosition.Distance( threat.WorldPosition ) > reach && at.Distance( threat.WorldPosition ) > reach ) return;
+		var helper = Scene.GetAllComponents<Person>().Where( p => p != this && p.WorldPosition.Distance( WorldPosition ) <= 15 * M && p.MayCover( this ) )
+			.MinBy( p => p.WorldPosition.DistanceSquared( WorldPosition ) );
+		if ( helper is null ) return;
+		_coveredBy = helper;
+		_coveredUntil = Time.Now + 3;
+		helper._covering = this;
+		helper._coveringUntil = Time.Now + 3;
+		// request_covering_fire RM 0x674420: its magazine full, and it replans
+		if ( helper._held?.Data is { } data ) helper._magazine = Math.Max( helper._magazine, data.Magazine );
+		helper._replan = true;
+		_ = AskCover( helper );
+	}
+
+	/// <summary>"Cover me" (VOICE_LINE_COMBAT_REQUEST_COVER_ME), and the helper's yes only if it was heard.</summary>
+	async Task AskCover( Person helper )
+	{
+		var asked = await GuerrillaSounds.Say( Persona, "com_req_cover_fire", WorldPosition + Vector3.Up * 1.6f * M, GameObject );
+		if ( asked is not null && helper.IsValid() && helper.Thing is { Dead: false } )
+			_ = GuerrillaSounds.Say( helper.Persona, "com_req_cover_fire_res_pos", helper.WorldPosition + Vector3.Up * 1.6f * M, helper.GameObject );
+	}
+
+	/// <summary>
+	/// Whether it may cover someone (can_provide_covering_fire RM 0x64EDD0): allied, on foot, a loaded gun, neither covering nor covered, not limp, after
+	/// the same target, and in cover or in sight of that target.
+	/// </summary>
+	bool MayCover( Person asker )
+	{
+		if ( Thing is not { Dead: false } || GetComponent<BodyRagdoll>() is { Limp: true } || Combat.Between( Team, asker.Team ) != Disposition.Allied ) return false;
+		if ( _held?.Data is not { IsFirearm: true } || _magazine <= 0 || _reloading || Providing || Receiving ) return false;
+		if ( Target is null || Target != asker.Target ) return false;
+		return InCover is CoverStep.In or CoverStep.Out || _beliefs.TryGetValue( Target, out var b ) && b.FirstContact;
+	}
+
+	/// <summary>Renewed each frame it goes (request_covering_fire(null) from go_to_cover.do_action).</summary>
+	void KeepCoveringRequest()
+	{
+		if ( !Receiving ) return;
+		_coveredUntil = Time.Now + 3;
+		_coveredBy._coveringUntil = Time.Now + 3;
+	}
+
+	/// <summary>Ended when it stops going (end_covering_fire_request RM 0x60B730).</summary>
+	void EndCoveringRequest()
+	{
+		if ( _coveredBy.IsValid() && _coveredBy._covering == this ) _coveredBy._coveringUntil = 0;
+		_coveredBy = null;
+		_coveredUntil = 0;
 	}
 
 	/// <summary>
@@ -234,6 +415,8 @@ public sealed partial class Person
 		CoverStep.In or CoverStep.Into => CoverName,
 		CoverStep.Out when _popup => $"cover crouch {(RightSide ? "right" : "left")} leanup idle",
 		CoverStep.Out => $"{CoverName} leaning idle",
+		// Beside a crouch node in the open (human_set_stance CROUCH), ready where the set has it
+		CoverStep.Open when Crouched => _mixed?.Mixer?.Has( "crouch ready" ) == true ? "crouch ready" : "crouch",
 		_ => null,
 	};
 
