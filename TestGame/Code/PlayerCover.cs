@@ -52,8 +52,12 @@ public sealed class PlayerCover : Component
 	public bool Blind => InCover && _blind > 0;
 	/// <summary>Whether he dives out of cover: a vault or a roll, moved by its clip.</summary>
 	public bool Diving => _dive is not null;
-	/// <summary>How he moves in cover, in metres a second.</summary>
-	public Vector3 Wanted => InCover ? _steering * _speed + _toWall : Vector3.Zero;
+	/// <summary>
+	/// How he moves in cover, in metres a second: along the wall as his steering has him, and to the wall (<see cref="ToWall"/>). Ours: the steering's
+	/// lean into the wall (0.25 of it, cover_slide) is left out, as it kept Guerrilla's capsule on the wall, which ToWall does here; pushed into the wall,
+	/// this controller took it for a step to climb and held him where he was.
+	/// </summary>
+	public Vector3 Wanted => InCover ? (_steering - Normal * _steering.Dot( Normal )) * _speed + _toWall : Vector3.Zero;
 	/// <summary>What the cover state's blend goes by (blend tree input 0x409): the walk's speed, how far he leans, how high he pops up.</summary>
 	public float Blend { get; private set; }
 	/// <summary>What he does for a shot in cover (custom_fire_animation), or null.</summary>
@@ -125,6 +129,8 @@ public sealed class PlayerCover : Component
 		_blind -= delta;
 		_hold -= delta;
 		_sinceFired += delta;
+		// The body is drawn 0.1 m back toward the wall in cover, a metre a second (cover_root_offset, player_do_frame RM 0xAE66B0), and OffWall more
+		_back = InCover ? MathF.Min( 0.1f, _back + delta ) : MathF.Max( 0, _back - delta );
 	}
 
 	/// <summary>Whether he may fire now in cover (player_firearm_attack_start RM 0xACDA1B asks player_cover_search_for_edge RM 0xA11580); wait: the
@@ -500,6 +506,22 @@ public sealed class PlayerCover : Component
 		}
 	}
 
+	float _back;
+	Vector3 _backFrom;
+
+	/// <summary>Ours: how far off the wall he stops, in metres; his body is drawn that much further back, as if he touched it.</summary>
+	const float OffWall = 0.05f;
+
+	/// <summary>Where his body is drawn from where he is, in s&amp;box's units: back toward the wall in cover (cover_root_offset).</summary>
+	public Vector3 BodyOffset
+	{
+		get
+		{
+			if ( InCover ) _backFrom = Normal;
+			return -_backFrom * (_back + _back * 10 * OffWall) * M;
+		}
+	}
+
 	/// <summary>How he is moved to the wall, in metres a second (added to <see cref="Wanted"/>).</summary>
 	Vector3 _toWall;
 
@@ -515,7 +537,8 @@ public sealed class PlayerCover : Component
 		if ( !hit.Hit ) return Vector3.Zero;
 		// His capsule's radius is 0.4 m
 		float gap = hit.Distance / M - 0.4f;
-		return gap > 0.05f ? -Normal * MathF.Min( 2, gap * 8 ) : Vector3.Zero;
+		// 5 cm off it: touching, this controller's traces start inside the wall and lift him out of it (GuerrillaPlayer.Unstick)
+		return gap > OffWall + 0.02f ? -Normal * MathF.Min( 2, (gap - OffWall) * 8 ) : Vector3.Zero;
 	}
 
 	/// <summary>The stick pushes along the wall, toward side (1 right, -1 left): turning round, leaning out at the edge, or sliding (RM 0xA89124).</summary>

@@ -526,6 +526,12 @@ public sealed partial class PlayerWeapons : Component
 	/// <summary>Puts the weapon in the hand, the other hand on the weapon and what that holds in it.</summary>
 	void Hold( Transform[] bones, int[] parents )
 	{
+		// In cover the body is drawn back toward the wall (PlayerCover.BodyOffset), the weapon with it
+		if ( _player.Cover?.BodyOffset is { } back && !back.IsNearZeroLength )
+		{
+			var local = _player.WorldRotation.Inverse * back;
+			for ( int b = 0; b < bones.Length; b++ ) bones[b].Position += local;
+		}
 		// Put away (player::hide_weapon), they stay hidden: placing them would show the one in his hands again
 		if ( Current is null || _tags is null || Away ) return;
 		var data = Current.Data;
