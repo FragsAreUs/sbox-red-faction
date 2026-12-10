@@ -136,8 +136,8 @@ public sealed partial class GuerrillaMap : GameObjectSystem<GuerrillaMap>
 	{
 		foreach ( var vehicle in scene.GetAllComponents<GuerrillaVehicle>() )
 		{
-			// The player's own is under his arrow
-			if ( vehicle.Driver is { Drives: true } ) continue;
+			// The player's own is under his arrow; wrecks aren't shown (collect_vehicles RM 0x86D590: vehicle_flags.m_corpse)
+			if ( vehicle.Driver is { Drives: true } || vehicle.GetComponent<VehicleHealth>() is { Wrecked: true } ) continue;
 			yield return new MapIcon( vehicle.WorldPosition, "ui_map_icon_vehicle", new Color32( 200, 200, 200 ), HeadingOf( vehicle.WorldRotation.Forward ), 9.75f );
 		}
 	}

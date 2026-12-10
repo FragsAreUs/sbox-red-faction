@@ -344,6 +344,28 @@ public sealed class Districts : GameObjectSystem<Districts>
 		}
 	}
 
+	/// <summary>
+	/// The EDF's important buildings near a place, for the minimap's icons: collect_structures (RM 0x872E80) takes the buildings in a box of so many
+	/// metres each way round the map's middle, and get_structure_importance_icon (RM 0x862D30) gives one of medium or high importance an icon if it is
+	/// alive, of team EDF and not a child piece. Alive here: not game-destroyed; team and parent as <see cref="DropControl"/> takes them, so a building
+	/// waits for its zone's movers to be read. Not read: mover_type_bit_flags bit 0, which takes the icon away too.
+	/// </summary>
+	public static void Important( Scene scene, Vector3 near, float metres, List<(Vector3 Place, int Importance)> into )
+	{
+		into.Clear();
+		if ( Now is not { } tables || scene.GetAllComponents<WorldStreamer>().FirstOrDefault() is not { } world ) return;
+		foreach ( var building in world.Buildings )
+		{
+			if ( building.Use is null || !tables.Uses.TryGetValue( building.Use, out var use ) || use.Importance < 2 ) continue;
+			var place = building.Thing.Place.Position;
+			if ( MathF.Abs( place.x - near.x ) > metres * M || MathF.Abs( place.y - near.y ) > metres * M || s_gameDestroyed.Contains( building.Thing.Handle ) ) continue;
+			if ( Zone( scene, place ) is not { IsCompletedSuccessfully: true } zone ) continue;
+			var mover = zone.Result.GetValueOrDefault( building.Thing.Handle );
+			if ( mover is not null && zone.Result.ContainsKey( mover.Parent ) ) continue;
+			if ( Is( mover?.Team ?? use.Team, "EDF" ) ) into.Add( (place, use.Importance) );
+		}
+	}
+
 	/// <summary>object_mover::set_control_value (RM 0xA13AF0): the control code as points by the importance.</summary>
 	static float Points( int importance, float code ) => importance switch
 	{

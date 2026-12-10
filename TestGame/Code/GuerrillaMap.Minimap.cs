@@ -76,6 +76,9 @@ public sealed partial class GuerrillaMap
 		float heading = HeadingOf( Scene.Camera.WorldRotation.Forward );
 		var here = PlaceOf( player );
 
+		// The alert light, under the map (alert_level_group's depth 1, map_overlay's -1)
+		DrawAlert( ref painter, unit );
+
 		ComposeLater( Metres( here ), heading, radius );
 		if ( _minimap is not null ) GuerrillaHud.Texture( ref painter, _minimap, frame, Color.White );
 
@@ -89,16 +92,28 @@ public sealed partial class GuerrillaMap
 			return new( d.x * cosine - d.y * sine, -d.x * sine - d.y * cosine );
 		}
 		float zoomedOut = ((_radius - NearRadius) / (FarRadius - NearRadius)).Clamp( 0, 1 );
-		float iconUnits = IconUnits * (1 - (1 - LeastIconScale) * zoomedOut);
+		float zoom = 1 - (1 - LeastIconScale) * zoomedOut;
+		float iconUnits = IconUnits * zoom;
 
-		// Things drawn to scale (vehicles), inside the octagon only
-		foreach ( var icon in icons )
+		// Inside the octagon, as Guerrilla draws them through its mask (render_alpha_mask): the vehicles within the reach across (collect_vehicles RM
+		// 0x86D590), drawn to scale and fading behind the sweep, the people's blips over them, and the sweep's line
+		MoveSweep();
+		GatherBlips( here, radius, InFrame );
+		if ( HudPictures.Get( "textures/map_mini_mask" ) is { } mask )
 		{
-			if ( !icon.OnMinimap || icon.Metres <= 0 ) continue;
-			var at = InFrame( icon.Place );
-			if ( !InOctagon( at ) ) continue;
-			float size = MathF.Max( icon.Metres * scale, 4 ) * unit;
-			GuerrillaHud.Picture( ref painter, HudPictures.Get( PicturePath( icon.Picture ) ), middle + at * unit, size, (icon.Heading ?? heading) - heading, icon.Tint );
+			using ( painter.BeginLayer( frame, 1, null, new Painter.Mask( mask, frame ) ) )
+			{
+				float reach = radius * M;
+				foreach ( var icon in icons )
+				{
+					if ( !icon.OnMinimap || icon.Metres <= 0 || (icon.Place - here).WithZ( 0 ).LengthSquared > reach * reach ) continue;
+					var at = InFrame( icon.Place );
+					float size = MathF.Max( icon.Metres * scale, 4 ) * unit;
+					GuerrillaHud.Picture( ref painter, HudPictures.Get( PicturePath( icon.Picture ) ), middle + at * unit, size, (icon.Heading ?? heading) - heading, icon.Tint.WithAlphaMultiplied( 1 - Behind( at.y + Frame / 2 ) ) );
+				}
+				DrawBlips( ref painter, middle, unit, zoom );
+				DrawSweep( ref painter, frame, unit );
+			}
 		}
 
 		GuerrillaHud.Texture( ref painter, HudPictures.Get( "pictures/ui_map_overlay" ), frame, Color.White );
@@ -106,12 +121,19 @@ public sealed partial class GuerrillaMap
 		// Guerrilla's north marker on the rim
 		GuerrillaHud.Picture( ref painter, HudPictures.Get( "pictures/ui_map_icon_north" ), middle + new Vector2( -sine, -cosine ) * NorthRim * unit, NorthUnits * unit, 0, Color.White );
 
-		// Icons, upright and over the frame; sticky ones further than the rim sit on it
+		// The EDF's important buildings, then the icons, upright and over the frame; sticky ones further than the rim sit on it
+		DrawBuildings( ref painter, here, middle, unit, iconUnits, InFrame );
+		StickyIcons( here, _sticky );
+		foreach ( var icon in _sticky )
+			if ( OnMinimap( InFrame( icon.Place ), true ) is { } at )
+				GuerrillaHud.Picture( ref painter, HudPictures.Get( PicturePath( icon.Picture ) ), middle + at * unit, iconUnits * unit, 0, icon.Tint );
 		foreach ( var icon in icons )
 			if ( icon.OnMinimap && icon.Metres <= 0 && OnMinimap( InFrame( icon.Place ), icon.Sticky ) is { } at )
 				GuerrillaHud.Picture( ref painter, HudPictures.Get( PicturePath( icon.Picture ) ), middle + at * unit, iconUnits * unit, 0, icon.Tint );
 		if ( Beacon is { } beacon && OnMinimap( InFrame( beacon ), true ) is { } beaconAt )
 			GuerrillaHud.Picture( ref painter, HudPictures.Get( "pictures/ui_map_icon_end_point" ), middle + beaconAt * unit, iconUnits * Bob * unit, 0, BeaconColour );
+
+		DrawPlayer( ref painter, player, middle, unit, heading );
 	}
 
 	/// <summary>Where an icon at a point of the frame (from its middle) is drawn: a sticky one further than the rim on it, another only inside the octagon.</summary>
