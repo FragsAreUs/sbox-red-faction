@@ -209,13 +209,34 @@ static class Checker
 			if ( d.GetType().GetProperty( "Severity" )!.GetValue( d )!.ToString() == "Error" ) { problems++; Console.WriteLine( $"{name}: {d}" ); }
 		Console.WriteLine( $"{name}: {files.Length - 1} files, {problems} compile errors" );
 
-		// s&box's code rules, over each file
+		// s&box's generator, run before the rules as its compiler does (Compiler.RunGenerators): it sends some calls to safe versions,
+		// such as new DeflateStream to SafeDeflateStream and OfType to SafeOfType, and denies the raw ones
+		Assembly generator = Assembly.LoadFrom( Path.Combine( managed, "Sandbox.Generator.dll" ) );
+		Type processorType = generator.GetType( "Sandbox.Generator.Processor" )!;
+		object processor = Activator.CreateInstance( processorType )!;
+		processorType.GetProperty( "AddonName" )!.SetValue( processor, "package.local." + name );
+		processorType.GetProperty( "EnableCorelibPolyfills" )!.SetValue( processor, true );
+		// It names each member's file relative to the project, as s&box's compiler maps them
+		var fileMap = (IDictionary)processorType.GetProperty( "AddonFileMap" )!.GetValue( processor )!;
+		foreach ( string folder in folders )
+			foreach ( string file in Directory.GetFiles( folder, "*.cs", SearchOption.AllDirectories ) )
+				fileMap[file] = Path.GetRelativePath( Path.GetDirectoryName( folder )!, file ).Replace( '\\', '/' );
+		fileMap[globals] = "globals.cs";
+		MethodInfo run = processorType.GetMethods().First( m => m.Name == "Run" && m.GetParameters()[0].ParameterType == compilation );
+		run.Invoke( processor, run.GetParameters().Select( ( p, i ) => i == 0 ? compiled : Default( p ) ).ToArray() );
+		if ( processorType.GetProperty( "Exception" )!.GetValue( processor ) is Exception failed ) { problems++; Console.WriteLine( $"{name}: generator: {failed}" ); }
+		foreach ( object d in (IEnumerable)processorType.GetField( "Diagnostics" )!.GetValue( processor )! )
+			if ( d.GetType().GetProperty( "Severity" )!.GetValue( d )!.ToString() == "Error" ) { problems++; Console.WriteLine( $"{name}: generator: {d}" ); }
+		compiled = processorType.GetProperty( "Compilation" )!.GetValue( processor )!;
+		var generated = ((IEnumerable)compilation.GetProperties().First( p => p.Name == "SyntaxTrees" ).GetValue( compiled )!).Cast<object>().ToList();
+
+		// s&box's code rules, over each file the generator left
 		Type? walkerType = compiling.GetTypes().FirstOrDefault( t => t.Name == "AccessWalker" );
 		if ( walkerType is null ) { Console.WriteLine( $"{name}: this s&box has no AccessWalker; rules NOT checked" ); return problems + 1; }
 		ConstructorInfo walkerMake = walkerType.GetConstructors( BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic ).First();
 		MethodInfo model = compilation.GetMethods().First( m => m.Name == "GetSemanticModel" && m.ReturnType.Name == "SemanticModel" );
 		int broken = 0;
-		foreach ( object tree in trees )
+		foreach ( object tree in generated )
 		{
 			object semantic = model.Invoke( compiled, model.GetParameters().Select( ( p, i ) => i == 0 ? tree : Default( p ) ).ToArray() )!;
 			object walker = walkerMake.Invoke( walkerMake.GetParameters().Select( ( p, i ) => i == 0 ? semantic : p.HasDefaultValue ? p.DefaultValue : p.ParameterType.IsValueType ? Activator.CreateInstance( p.ParameterType ) : null ).ToArray() );
