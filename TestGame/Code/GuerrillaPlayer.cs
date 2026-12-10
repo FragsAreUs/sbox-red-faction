@@ -98,6 +98,8 @@ public sealed class GuerrillaPlayer : Component
 
 	GuerrillaCamera _camera;
 	SkinnedModelRenderer _body;
+	/// <summary>His drawn body.</summary>
+	public SkinnedModelRenderer Drawn => _body;
 	MixedAnimation _mixed;
 	PlayerWeapons _weapons;
 	Vector3 _moving;

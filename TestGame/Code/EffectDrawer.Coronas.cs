@@ -29,10 +29,12 @@ public sealed partial class EffectDrawer
 	/// </summary>
 	const float OwnCoronas = 2;
 	/// <summary>
-	/// The player's capsule that hides coronas, in metres (ours): he has no collider for traces to hit, so rays are tested against
-	/// an upright capsule as he stands (GuerrillaPlayer's radius and standing height).
+	/// The player's capsule, in metres (ours): he has no collider for traces to hit, so a ray that passes within it is tested against
+	/// his posed body (<see cref="HidesBehindPlayer"/>). GuerrillaPlayer's radius and standing height.
 	/// </summary>
 	const float PlayerRadius = 0.4f, PlayerHeight = 1.8f;
+	/// <summary>How far from that capsule's middle line his limbs may reach, leaning out of cover or drawn back to its wall (ours).</summary>
+	const float PlayerReach = 1;
 	/// <summary>
 	/// How a corona's seen part follows what is seen, each frame (render_corona_internal, RM 0x52AB19-0x52ABDD): while what is seen is
 	/// between 0.05 and 0.99 it moves by rate × |was - seen| × (seen - was), else it is taken as it is; held to 0-1. Its rate:
@@ -75,6 +77,7 @@ public sealed partial class EffectDrawer
 		var player = _player.IsValid() ? _player.GetComponent<GuerrillaPlayer>() : null;
 		_playerFoot = player is { Enabled: true, Flying: false, Down: false } ? _player.WorldPosition + Vector3.Up * PlayerRadius * M : null;
 		_playerTop = _player.IsValid() ? _player.WorldPosition + Vector3.Up * (PlayerHeight - PlayerRadius) * M : default;
+		PoseLimbs( _playerFoot is null ? null : player.Drawn );
 		_coronaKept.Clear();
 		BeginSun( camera.WorldPosition );
 	}
@@ -179,13 +182,61 @@ public sealed partial class EffectDrawer
 				all++;
 				if ( sky ) point = _eye + (point - _eye).Normal * Scene.Camera.ZFar;
 				float away = (point - _eye).Length;
-				if ( !overPlayer && _playerFoot is { } foot && Crosses( _eye, point, foot, _playerTop, PlayerRadius * M ) ) continue;
+				if ( !overPlayer && HidesBehindPlayer( point ) ) continue;
 				var trace = Scene.Trace.Ray( _eye, point );
 				if ( _player.IsValid() ) trace = trace.IgnoreGameObjectHierarchy( _player );
 				var hit = trace.Run();
 				if ( !hit.Hit || hit.Distance >= away - SeenMargin ) seen++;
 			}
 		return all == 0 ? 0 : seen / (float)all;
+	}
+
+	/// <summary>
+	/// How thick his body is about each bone, in metres, from the bone's parent to it (ours, by the look of the player's model): a bone
+	/// not named here hides nothing.
+	/// </summary>
+	static readonly Dictionary<string, float> s_limbs = new()
+	{
+		["spine"] = 0.15f, ["spine1"] = 0.16f, ["spine2"] = 0.17f, ["neck"] = 0.12f, ["head"] = 0.08f, ["l-eye"] = 0.1f, ["r-eye"] = 0.1f,
+		["l-clavicle"] = 0.08f, ["r-clavicle"] = 0.08f, ["l-upperarmtwist1"] = 0.07f, ["r-upperarmtwist1"] = 0.07f,
+		["l-upperarmtwist2"] = 0.07f, ["r-upperarmtwist2"] = 0.07f, ["l-foretwist"] = 0.06f, ["r-foretwist"] = 0.06f,
+		["l-foretwist1"] = 0.05f, ["r-foretwist1"] = 0.05f, ["l-hand"] = 0.05f, ["r-hand"] = 0.05f,
+		["l-thigh"] = 0.1f, ["r-thigh"] = 0.1f, ["l-calf"] = 0.09f, ["r-calf"] = 0.09f, ["l-foot"] = 0.07f, ["r-foot"] = 0.07f,
+		["l-toe0"] = 0.05f, ["r-toe0"] = 0.05f,
+	};
+
+	/// <summary>The player's model these were made for, each limb's bone and its parent's, and its thickness.</summary>
+	Model _limbModel;
+	readonly List<(int Bone, int Parent, float Radius)> _limbs = new();
+	/// <summary>Each limb as he is posed this frame, ends and thickness in inches.</summary>
+	readonly List<(Vector3 From, Vector3 To, float Radius)> _posedLimbs = new();
+
+	/// <summary>Where his limbs are drawn this frame; none if he hides nothing (or isn't drawn).</summary>
+	void PoseLimbs( SkinnedModelRenderer body )
+	{
+		_posedLimbs.Clear();
+		if ( !body.IsValid() || body.Model is not { } model || body.SceneModel is not { } scene || !scene.IsValid() ) return;
+		if ( model != _limbModel )
+		{
+			_limbModel = model;
+			_limbs.Clear();
+			foreach ( var bone in model.Bones.AllBones )
+				if ( bone.Parent is { } parent && s_limbs.TryGetValue( bone.Name, out var radius ) ) _limbs.Add( (bone.Index, parent.Index, radius) );
+		}
+		foreach ( var (bone, parent, radius) in _limbs )
+			_posedLimbs.Add( (scene.GetBoneWorldTransform( parent ).Position, scene.GetBoneWorldTransform( bone ).Position, radius * M) );
+	}
+
+	/// <summary>
+	/// Whether the player is between the eye and a point: rays near him are tested against his posed limbs, as Guerrilla's hiding is by
+	/// what is drawn (ours: thicknesses for his pixels).
+	/// </summary>
+	bool HidesBehindPlayer( Vector3 point )
+	{
+		if ( _playerFoot is not { } foot || !Crosses( _eye, point, foot, _playerTop, PlayerReach * M ) ) return false;
+		foreach ( var (from, to, radius) in _posedLimbs )
+			if ( Crosses( _eye, point, from, to, radius ) ) return true;
+		return false;
 	}
 
 	/// <summary>Whether a line from one point to another comes within a distance of a line between two others.</summary>
@@ -196,7 +247,7 @@ public sealed partial class EffectDrawer
 		float a = d1.Dot( d1 ), e = d2.Dot( d2 ), f = d2.Dot( r ), c = d1.Dot( r ), b = d1.Dot( d2 );
 		float denominator = a * e - b * b;
 		float s = denominator > 0.0001f ? Math.Clamp( (b * f - c * e) / denominator, 0, 1 ) : 0;
-		float t = Math.Clamp( (b * s + f) / e, 0, 1 );
+		float t = e > 0.0001f ? Math.Clamp( (b * s + f) / e, 0, 1 ) : 0;
 		s = Math.Clamp( (b * t - c) / a, 0, 1 );
 		return (from + d1 * s - (bottom + d2 * t)).LengthSquared < radius * radius;
 	}
